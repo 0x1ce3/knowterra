@@ -20,13 +20,13 @@ def offset(x,y,z):
     return Matrix.Translation((x,-z,y))
 
 
-def build(stem,subject=None):
+def build(stem,subject=None,mid=False):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     land=load(stem)
     objects=[]
     for o in land:
         if o.name in ('Seeds','Breeze','Mist','Ford'):continue
-        objects.append((o,.29 if o.name!='Woodland' else .38))
+        objects.append((o,.64 if mid else .29 if o.name!='Woodland' else .38))
     if subject:
         whale=subject=='L01'
         matrix=offset(.39,1.32 if whale else 1.39,-1.28)@Matrix.Rotation(.18 if whale else -.16,4,'Z')
@@ -38,7 +38,7 @@ def build(stem,subject=None):
                 local=offset(-.48,2.498,.09+s*1.09)@Matrix.Rotation(.22*s,4,'X')
             if o.name=='Whale':local=offset(0,.118,0)
             o.matrix_world=matrix@local@o.matrix_world
-            objects.append((o,.52))
+            objects.append((o,.87 if mid else .52))
     bpy.ops.object.select_all(action='DESELECT')
     mat=land[0].data.materials[0]
     for o,ratio in objects:
@@ -55,7 +55,7 @@ def build(stem,subject=None):
     obj.data.validate(clean_customdata=False)
     assert not obj.data.validate(clean_customdata=False)
     obj.name='Overview'
-    key=subject or stem
+    key=('mid-' if mid else '')+(subject or stem)
     print('LOD',key,len(obj.data.polygons),flush=True)
     bpy.ops.export_scene.gltf(filepath=str(out/('atlas-'+key+'.glb')),use_selection=True,
        export_format='GLB',export_vertex_color='ACTIVE',export_normals=False,export_animations=False)
@@ -87,8 +87,13 @@ def paper_cape():
 
 
 from mathutils import Vector
+if '--mid-only' not in sys.argv:
+    if '--paper-only' not in sys.argv:
+        for land in ('fjord','mesa','grove'):build(land)
+        build('grove','L01')
+    paper_cape()
+    build('paper-cape','L02')
 if '--paper-only' not in sys.argv:
-    for land in ('fjord','mesa','grove'):build(land)
-    build('grove','L01')
-paper_cape()
-build('paper-cape','L02')
+    for land in ('fjord','mesa','grove'):build(land,mid=True)
+    build('grove','L01',True)
+build('paper-cape','L02',True)

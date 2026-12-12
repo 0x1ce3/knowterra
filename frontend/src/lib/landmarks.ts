@@ -14,7 +14,7 @@ export type Study = keyof typeof studies
 export function stageLandmark(
   id: Study,
   parent: T.Group,
-  sites: Atlas3DSiteInput[],
+  sites: Pick<Atlas3DSiteInput,'status'>[],
   gained: boolean,
   refresh: () => void,
 ) {
@@ -140,6 +140,11 @@ export function stageLandmark(
     }
   }
   return {
+    async still(){
+      await load(false)
+      if(failed)throw new Error('Landmark unavailable: '+id)
+      update?.(0,true)
+    },
     frame(pixelWidth: number, t: number, still: boolean) {
       if (!pending && !failed && (far === undefined || (far ? pixelWidth > 165 : pixelWidth < 132)))
         void load(pixelWidth < 150)

@@ -1,6 +1,8 @@
 import type { Island, District } from './island-plan'
 import {
   regrowth,
+  detailAt,
+  type Detail,
   coastalReefs,
   relief,
   seaCurrent,
@@ -41,7 +43,15 @@ export type Site = Atlas3DSiteInput & {
   output?: string[]
 }
 type CameraPose = { target: T.Vector3; eye: T.Vector3; zoom: number }
-type Item = { site: Site; root: T.Group; quality?: boolean; busy?: boolean; failed?: boolean }
+type Item = {
+  site: Site
+  root: T.Group
+  quality?: boolean
+  detail?: Detail
+  spare?: { detail: Detail; group: T.Group }
+  busy?: boolean
+  failed?: boolean
+}
 type Line = T.Line<T.BufferGeometry, T.LineDashedMaterial>
 
 const ease = (n: number) => n * n * (3 - 2 * n)
@@ -152,7 +162,9 @@ export function createWorld(
       viewCamera = camera
       return
     }
-    const distance = (width < 640 ? 118 : 76) * Math.max(1, home().zoom / camera.zoom)
+    const distance = immersive()
+      ? Math.max(16, height / (2 * scale * camera.zoom * Math.tan((21 * Math.PI) / 180)))
+      : (width < 640 ? 118 : 76) * Math.max(1, home(true).zoom / camera.zoom)
     lens.aspect = width / height
     lens.fov = T.MathUtils.radToDeg(2 * Math.atan(height / (2 * scale * camera.zoom * distance)))
     lens.position.copy(camera.position).sub(controls.target).setLength(distance).add(controls.target)
@@ -349,7 +361,27 @@ export function createWorld(
         obscured ? 500 : delay,
       )
   }
-  function home(): CameraPose {
+  function immersive() {
+    return (
+      outer &&
+      width >= 800 &&
+      width / height >= 1.18 &&
+      items.length === 4 &&
+      items.every((i) => i.site.island)
+    )
+  }
+  function home(overview = false): CameraPose {
+    if (outer && !overview && !immersive() && width >= 800 && width / height >= 1.18) {
+      const all = home(true)
+      all.eye.copy(all.target).add(new T.Vector3(15, 61, 85))
+      all.zoom *= items.length <= 3 ? 1.27 : 1.11
+      return all
+    }
+    if (immersive() && !overview) {
+      const target = new T.Vector3(0, 0.34, 0.65)
+      const zoom = Math.min(width / 24.2, height / 14.5) / scale
+      return { target, eye: target.clone().add(new T.Vector3(15, 55, 85)), zoom }
+    }
     if (clay) {
       if (district?.region !== undefined) {
         const target = new T.Vector3(...anchorsOf(district.island)[district.region])
@@ -410,7 +442,7 @@ export function createWorld(
       (width - 32) / Math.max(7, size.x),
       (height - top - (width < 640 ? 154 : 67)) / Math.max(6, size.z * 0.64 + 3),
     )
-    const zoom = Math.max(1, fit) / scale
+    const zoom = (Math.max(1, fit) / scale) * (immersive() ? 0.85 : 1)
     if (outer) mid.applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
     mid.z -= (top - (width < 640 ? 145 : 45)) / (2 * 0.64 * zoom * scale)
     return {
@@ -458,6 +490,7 @@ export function createWorld(
     }
   }
   function adjust() {
+    const wasImmersive = immersive()
     const mobile = width < 640
 
     width = host.clientWidth
@@ -472,7 +505,7 @@ export function createWorld(
     })
     camera.updateProjectionMatrix()
     renderer.setSize(width, height, false)
-    if (items.length && mobile !== width < 640) {
+    if (items.length && (mobile !== width < 640 || wasImmersive !== immersive())) {
       poses.clear()
       arrange()
       trails()
@@ -495,7 +528,8 @@ export function createWorld(
     waitingForGround = false
     freeInstance(bridges)
     bridges.clear()
-    for (const { root } of items) {
+    for (const { root, spare } of items) {
+      if (spare) freeInstance(spare.group)
       scene.remove(root)
       freeInstance(root)
     }
@@ -507,17 +541,22 @@ export function createWorld(
     items = []
     roads = []
   }
-  async function populate(item: Item, far: boolean) {
+  async function populate(item: Item, far: boolean, detail: Detail) {
     const token = epoch
     item.busy = true
     const { site, root } = item
     try {
-      const obj = site.island
-        ? await overviewIsland(site.island, overviewClock, query.get('weather') !== 'off')
-        : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
-            status: site.status,
-            id: site.family ?? 'K02',
-          })
+      // Cache one alternative per island, never across maps or progress snapshots.
+      const cached = item.spare?.detail === detail ? item.spare.group : undefined
+      if (cached) item.spare = undefined
+      const obj =
+        cached ??
+        (site.island
+          ? await overviewIsland(site.island, overviewClock, query.get('weather') !== 'off', detail)
+          : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
+              status: site.status,
+              id: site.family ?? 'K02',
+            }))
       if (disposed || token !== epoch) {
         freeInstance(obj)
         return
@@ -525,16 +564,24 @@ export function createWorld(
       const old = root.getObjectByName('specimen')
       if (old instanceof T.Group) {
         root.remove(old)
-        freeInstance(old)
+        if (site.island && item.detail) {
+          if (item.spare) freeInstance(item.spare.group)
+          item.spare = { detail: item.detail, group: old }
+        } else freeInstance(old)
       }
       obj.name = 'specimen'
       if (!site.terrain) obj.scale.setScalar(0.76)
       else if (!site.island) obj.rotation.y = -0.21
       root.add(obj)
       item.quality = far
+      if (site.island) item.detail = detail
     } catch {
       if (token === epoch && !disposed) {
         item.failed = true
+        if (site.island && item.detail) {
+          host.dataset.lodError = site.id
+          return
+        }
         host.dataset.assetError = site.id
         fail('asset')
       }
@@ -564,7 +611,7 @@ export function createWorld(
           pulses.push(dot)
         }
         const key = Array.from({ length: 11 }, (_, k) => {
-          const pos = curve.getPoint(0.36 + k * 0.028).project(viewCamera)
+          const pos = curve.getPoint(0.405 + k * 0.019).project(viewCamera)
           return {
             transform:
               'translate3d(' +
@@ -590,8 +637,12 @@ export function createWorld(
   function render() {
     projectWorld()
     // Spend fewer pixels during motion, return to full resolution after settling.
-    const budget = outer && (interacting || flight) ? 650000 : outer ? 1900000 : 2600000
-    const dpr = Math.min(devicePixelRatio, outer ? 1.2 : 1.45, Math.sqrt(budget / (width * height)))
+    const budget = outer && (interacting || flight) ? 880000 : outer ? 4600000 : 2600000
+    const dpr = Math.min(
+      outer ? Math.max(1.25, devicePixelRatio) : devicePixelRatio,
+      outer ? 2 : 1.45,
+      Math.sqrt(budget / (width * height)),
+    )
 
     const shown = new Set<HTMLButtonElement>()
     const drawn: { x: number; y: number; w: number; h: number }[] = []
@@ -666,11 +717,15 @@ export function createWorld(
       const visible = x > -extent && x < width + extent && center > -extent && center < height + extent
       root.visible = visible
 
-      if (!visible && !site.island) continue
-      const far = !!site.island || (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
-      if (!clay && !item.failed && item.quality !== far) {
-        pending++
-        if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far)
+      if (!visible) continue
+      const detail = detailAt(extent, item.detail)
+      const far = site.island
+        ? detail === 'far' || detail === 'horizon'
+        : (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
+      const needs = site.island ? item.detail !== detail : item.quality !== far
+      if (!clay && !item.failed && needs && (!item.detail || (!interacting && !flight))) {
+        if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far, detail)
+        if (!site.island || item.detail !== detail) pending++
       }
       if (!outer)
         root.scale.setScalar(
@@ -737,10 +792,11 @@ export function createWorld(
               : center + Math.min(34, extent * 0.18)
             : clay
               ? center - h / 2
-              : center + extent * (site.terrain ? 0.399 : 0.322)
-      let top = Math.max(4, Math.min(height - h - 6, y))
-      // Leave the mobile tutor launcher and its touch target clear.
-      if (outer && width < 640 && top + h > height - 158) left = Math.max(6, Math.min(left, width - w - 74))
+              : center + extent * (site.island && immersive() ? 0.289 : site.terrain ? 0.399 : 0.322)
+      let top = Math.max(4, Math.min(height - h - (immersive() ? 25 : 6), y))
+      // Reserve both controls even when a foreground coast extends out of frame.
+      if (outer && top + h > height - 158) left = Math.max(6, Math.min(left, width - w - 74))
+      if (outer && left < 210) top = Math.min(top, height - h - 66)
       const overlaps = (t: number) =>
         drawn.some((r) => left < r.x + r.w + 4 && left + w + 4 > r.x && t < r.y + r.h + 4 && t + h + 4 > r.y)
       if ((site.island || site.district) && overlaps(top)) {
@@ -783,11 +839,18 @@ export function createWorld(
       if (level === 'loading') pending++
     }
     // Keep the previous complete frame while the next ground is in transit.
-    if (!waitingForGround && !(outer && pending)) {
+    if (
+      !waitingForGround &&
+      !(outer && pending && items.some((it) => it.root.visible && it.quality === undefined && !it.failed))
+    ) {
       if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr)
       renderer.render(scene, viewCamera)
     }
     animateTides()
+    host.dataset.detail = items
+      .filter((it) => it.site.island)
+      .map((it) => (it.root.visible ? it.detail : 'off'))
+      .join('/')
     host.dataset.lens = outer ? 'perspective' : 'orthographic'
     host.dataset.renderedMap = map
     host.dataset.landscape = district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
@@ -812,7 +875,7 @@ export function createWorld(
     locked = true
     const original = pose()
     poses.set(map, original)
-    tween(zoomed(id, outer ? Math.min(2.3, 1.18 / home().zoom) : 1.76), 360, () => {
+    tween(zoomed(id, outer ? Math.max(1.05, Math.min(2.3, 1.54 / camera.zoom)) : 1.76), 360, () => {
       if (!items.find((i) => i.site.id === id)?.site.terrain) {
         apply(original)
         locked = false
@@ -856,7 +919,7 @@ export function createWorld(
       if (outer) {
         const dx = b.x - a.x,
           dz = b.z - a.z
-        mid.set((a.x + b.x) * 0.5 - dz * 0.16, (a.y + b.y) * 0.5 + 2.15, (a.z + b.z) * 0.5 + dx * 0.16)
+        mid.set((a.x + b.x) * 0.5 - dz * 0.16, (a.y + b.y) * 0.5 + 0.37, (a.z + b.z) * 0.5 + dx * 0.16)
       }
       const curve = new T.QuadraticBezierCurve3(a, mid, b)
       const length = a.distanceTo(b)
@@ -900,7 +963,7 @@ export function createWorld(
         ? seaCurrent(
             curve,
             overviewClock,
-            items.map(({ root }) => ({ center: root.position, radius: 3.57 * root.scale.x })),
+            items.map(({ root }) => ({ center: root.position, radius: 4.12 * root.scale.x })),
             width < 640,
           )
         : new T.Line(
@@ -1131,6 +1194,12 @@ export function createWorld(
           { ...pose(), zoom: T.MathUtils.clamp(camera.zoom * factor, controls.minZoom, controls.maxZoom) },
           210,
         )
+      }
+    },
+    overview() {
+      if (!locked) {
+        viewChanged = true
+        tween(home(true), 440)
       }
     },
     reset() {

@@ -2,7 +2,19 @@ import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { Island, District } from './island-plan'
 import { atmosphere } from './atmosphere'
-import { folioTree } from './grove'
+import { folioTree, riverCrystal } from './grove'
+import { stageLandmark } from './landmarks'
+import { freeInstance } from '../asset-lab/studio'
+import { animateMeadow } from './meadow'
+import fullGrove from '../asset-lab/models/grove.glb?url'
+import fullCape from '../asset-lab/models/paper-cape.glb?url'
+import fullIce from '../asset-lab/models/fjord.glb?url'
+import fullMesa from '../asset-lab/models/mesa.glb?url'
+import midIce from '../asset-lab/models/atlas-mid-fjord.glb?url'
+import midMesa from '../asset-lab/models/atlas-mid-mesa.glb?url'
+import midGrove from '../asset-lab/models/atlas-mid-grove.glb?url'
+import midWhale from '../asset-lab/models/atlas-mid-L01.glb?url'
+import midCape from '../asset-lab/models/atlas-mid-L02.glb?url'
 import { Parts } from '../asset-lab/parts'
 
 import climates from '../asset-lab/models/climates.json'
@@ -35,28 +47,22 @@ export function landing(d: District, total: number) {
 export function islandPosition(i: number, n: number, narrow: boolean, seed: number) {
   // Coordinates in the camera's horizontal plane. A tidal channel separates
   // the near and far banks; in portrait keep labels in two staggered lanes.
-  const coast = [
-    [-10, 0.6, 1.56],
-    [2.5, -9, -0.52],
-    [11.2, 1.45, -1.18],
-    [-0.3, 12.7, 0.42],
+  // Frame a passage between two banks. Keep a navigable gap even when
+  // the front coast overlaps the far shore in projection.
+  const banks = [
+    [-6.15, 4.95, 0.12],
+    [-6.55, -6.4, 1.19],
+    [5.76, -5.55, 1.14],
+    [6.3, 5.34, 0.53],
   ]
-  const ridge = [
-    [-12, -6, 0.1],
-    [-1, 5, -0.68],
-    [11, -6, 0.97],
-    [12, 10, 0.4],
-  ]
-  const saddle = [
-    [-9, -6, -0.3],
-    [6, -5, 1.14],
-    [9, 10, 0.2],
-    [-7, 10, 1],
+  const bend = [
+    [-6.35, -5.8, 0.9],
+    [-5.75, 5.05, 0.05],
+    [6.25, 6.3, 1.28],
+    [5.9, -6, 0.68],
   ]
   const pattern = (seed >>> 12) % 4
-  let [x, z, y] = (
-    n === 4 && !narrow && pattern === 1 ? ridge : n === 4 && !narrow && pattern === 2 ? saddle : coast
-  )[i % 4]
+  let [x, z, y] = (pattern < 2 ? bend : banks)[i % 4]
   if (narrow) {
     const row = Math.floor(i / 2)
     const lane = n === 4 && row === 1 ? 1 - (i % 2) : i % 2
@@ -80,12 +86,12 @@ export function islandPosition(i: number, n: number, narrow: boolean, seed: numb
   // Mirror the watershed and vary the ridge line, independent of learning state.
   if (!narrow) {
     const wave = Math.sin((seed % 127) * 0.45 + i * 2.1)
-    x = (x + wave * 0.73) * (seed & 1 ? -1 : 1)
-    z += wave * 1.45
+    x = (x + wave * (n === 4 ? 0.32 : 0.73)) * (seed & 1 ? -1 : 1)
+    z += wave * (n === 4 ? 0.47 : 1.45)
     y += Math.sin((seed % 97) + i * 1.7) * 0.74
-    if (n === 4 && pattern === 3) {
-      x += z * 0.28
-      z -= x * 0.31
+    if (n === 4 && pattern === 2) {
+      x += z * 0.1
+      z -= x * 0.12
     }
   }
   return new T.Vector3(x, y, z).applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
@@ -110,7 +116,7 @@ export function seaCurrent(
     const clearance = Math.min(
       ...coasts.map((c) => Math.hypot(p.x - c.center.x, p.z - c.center.z) - c.radius),
     )
-    const width = (narrow ? 1.1 : 0.91) * T.MathUtils.smoothstep(clearance, -0.8, 0.55)
+    const width = (narrow ? 1.1 : 0.68) * T.MathUtils.smoothstep(clearance, -0.18, 0.68)
     for (const side of [-1, 1]) {
       pos.push(p.x + side * dir.z * width, p.y, p.z - side * dir.x * width)
       uv.push(t, side)
@@ -157,21 +163,64 @@ export function seaCurrent(
 
 export function relief(i: number, n: number, narrow: boolean) {
   if (narrow) return n > 4 ? 1 : [1.06, 0.91, 1, 0.99][i]
-  if (n === 4) return [1.36, 0.84, 1.05, 1.22][i]
+  if (n === 4) return [1.13, 1.06, 1.08, 1.14][i]
   return n === 1 ? 1.29 : n === 2 ? [1.24, 0.96][i] : [1.16, 0.85, 1.04, 0.95, 1.12, 1.03, 0.88, 1.08][i]
 }
 export const overviewScale = 0.321
 const models = { fjord, mesa, grove, L01: whale, L02: book }
-export async function overviewIsland(island: Island, clock: { value: number }, weather: boolean) {
-  const { scene } = await new GLTFLoader().loadAsync(models[island.landmark ?? island.climate])
+const middle = { fjord: midIce, mesa: midMesa, grove: midGrove, L01: midWhale, L02: midCape }
+const full = { fjord: fullIce, mesa: fullMesa, grove: fullGrove, L01: fullGrove, L02: fullCape }
+export type Detail = 'near' | 'mid' | 'far' | 'horizon'
+// Hysteresis avoids repeated decoding when the orbit sits on a threshold.
+export function detailAt(px: number, previous?: Detail): Detail {
+  if (px >= (previous === 'near' ? 470 : 530)) return 'near'
+  if (px >= (previous === 'mid' ? 237 : 278)) return 'mid'
+  return px < (previous === 'horizon' ? 112 : 92) ? 'horizon' : 'far'
+}
+export async function overviewIsland(
+  island: Island,
+  clock: { value: number },
+  weather: boolean,
+  detail: Detail,
+) {
+  const source = detail === 'near' ? full : detail === 'mid' ? middle : models
+  const { scene } = await new GLTFLoader().loadAsync(source[island.landmark ?? island.climate])
   scene.traverse((o) => {
     if (o instanceof T.Mesh) o.userData.unique = true
   })
+  if (detail === 'near') {
+    animateMeadow(scene)
+    if (island.landmark) {
+      const states = island.slots.map((_, i) => ({
+        status: (['unseen', 'explored', 'complete'] as const)[island.progress?.[i] ?? 0],
+      }))
+      try {
+        await stageLandmark(island.landmark, scene, states, false, () => {}).still()
+      } catch (error) {
+        freeInstance(scene)
+        throw error
+      }
+    }
+  }
+  if (detail === 'horizon') {
+    scene.scale.setScalar(overviewScale)
+    return scene
+  }
   if (island.climate === 'grove' && !island.landmark) scene.add(folioTree())
   const p = new Parts()
   for (const [j, i] of island.slots.entries()) {
     const [x, y, z] = anchorsOf(island)[i]
     const level = island.progress?.[j] ?? 0
+    if (detail === 'near') {
+      const crystal = riverCrystal(
+        { status: level === 2 ? 'complete' : level === 1 ? 'explored' : 'unseen', next: false },
+        i,
+        island.climate,
+      )
+      crystal.position.set(x, y, z)
+      scene.add(crystal)
+      continue
+    }
     const hue =
       level === 2
         ? '#ffda64'

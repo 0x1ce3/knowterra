@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { ListTree, LocateFixed, Plus, Minus, ChevronRight } from 'lucide-react'
+import { Scan, ListTree, LocateFixed, Plus, Minus, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -224,12 +224,14 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                 />
               )}
               <span className="flex w-full min-w-0 items-center justify-center gap-1.5">
-                {s.island && focus && focus!==s.id && (
-                  edges.some(e=>e.source===s.id && e.target===focus)
-                    ? <span className="text-amber-200">先修</span>
-                    : edges.some(e=>e.source===focus && e.target===s.id)
-                      ? <span className="text-teal-200">后续</span> : null
-                )}
+                {s.island &&
+                  focus &&
+                  focus !== s.id &&
+                  (edges.some((e) => e.source === s.id && e.target === focus) ? (
+                    <span className="text-amber-200">先修</span>
+                  ) : edges.some((e) => e.source === focus && e.target === s.id) ? (
+                    <span className="text-teal-200">后续</span>
+                  ) : null)}
                 {s.next && (
                   <span className="text-amber-200" aria-label="推荐下一站">
                     ◆
@@ -260,6 +262,9 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               [
                 ['放大视角', Plus, () => engine.current?.zoom(1.25)],
                 ['缩小视角', Minus, () => engine.current?.zoom(0.8)],
+                ...(sites.some((s) => s.island)
+                  ? [['全景总览', Scan, () => engine.current?.overview()] as const]
+                  : []),
                 ['复位视角', LocateFixed, () => engine.current?.reset()],
                 ['本层目录', ListTree, () => setDirectory((v) => !v)],
               ] as const

@@ -134,7 +134,7 @@ function shard(p: Parts, [x, y, z]: Point, h: number, r: number, lean: number, p
   }
 }
 
-export function riverCrystal(site: Atlas3DSiteInput, index: number, climate: Climate) {
+export function riverCrystal(site: Pick<Atlas3DSiteInput, "status" | "next">, index: number, climate: Climate) {
   const group = new T.Group(),
     p = new Parts(),
     gem = new Parts(),
