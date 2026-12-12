@@ -1,5 +1,5 @@
 import type { Island, District } from './island-plan'
-import { overviewIsland, overviewScale, islandPosition, landing, anchorsOf } from './archipelago'
+import { seaCurrent, overviewIsland, overviewScale, islandPosition, landing, anchorsOf } from './archipelago'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { animateMeadow } from './meadow'
@@ -7,8 +7,9 @@ import { folioTree, riverCrystal } from './grove'
 import fjordURL from '../asset-lab/models/fjord.glb?url'
 import mesaURL from '../asset-lab/models/mesa.glb?url'
 import climates from '../asset-lab/models/climates.json'
-import { atmosphere } from './atmosphere'
+import { cloudBank, atmosphere } from './atmosphere'
 import { stageLandmark } from './landmarks'
+import paperURL from '../asset-lab/models/paper-cape.glb?url'
 import groveURL from '../asset-lab/models/grove.glb?url'
 import meadowURL from '../asset-lab/models/meadow.glb?url'
 import valleyURL from '../asset-lab/models/valley.glb?url'
@@ -141,7 +142,9 @@ export function createWorld(
           : variant === 'mesa'
             ? mesaURL
             : grove && !bare
-              ? groveURL
+              ? study === 'L02'
+                ? paperURL
+                : groveURL
               : meadow
                 ? meadowURL
                 : valleyURL,
@@ -166,7 +169,7 @@ export function createWorld(
         clock ??= { value: 0 }
       } else if (grove && !variant && !bare) landscape.add(folioTree())
       if (grove && clock && query.get('weather') !== 'off')
-        landscape.add(atmosphere(variant ?? 'grove', clock))
+        landscape.add(atmosphere(variant ?? 'grove', clock, false, study === 'L02'))
     } catch {
       if (!disposed && token === epoch) fail('asset')
     } finally {
@@ -273,7 +276,7 @@ export function createWorld(
         for (const item of items)
           if (item.root.visible && item.quality === false) animateScenery(item.root, now / 1000)
         for (const road of roads)
-          if (road.edge.recommended) road.line.material.dashSize = 0.39 + 0.13 * Math.sin(now / 630)
+          if (!outer && road.edge.recommended) road.line.material.dashSize = 0.39 + 0.13 * Math.sin(now / 630)
       }
       render()
       last = now
@@ -490,14 +493,24 @@ export function createWorld(
         if (source === selected) related.add(target)
         if (target === selected) related.add(source)
       }
+    let routeCount = 0
     for (const { edge, line, lit } of roads) {
       const focus = edge.source === selected || edge.target === selected
+      if (outer) line.visible = selected ? focus : routeCount++ < Math.min(5, items.length)
       if (focus) {
         related.add(edge.source)
         related.add(edge.target)
       }
       line.material.color.set(focus ? '#a0deff' : lit ? '#6eebbd' : edge.recommended ? '#ffda87' : '#8ebbd4')
-      line.material.opacity = focus ? 0.99 : selected ? 0.1 : lit || edge.recommended ? 0.86 : 0.36
+      line.material.opacity = focus
+        ? 0.99
+        : selected
+          ? 0.1
+          : outer
+            ? 0.93
+            : lit || edge.recommended
+              ? 0.86
+              : 0.36
     }
     const active = items
       .slice()
@@ -625,9 +638,11 @@ export function createWorld(
     }
     // Keep the previous complete frame while the next ground is in transit.
     if (!waitingForGround && !(outer && pending)) renderer.render(scene, camera)
+    host.dataset.renderedMap = map
     host.dataset.landscape = district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
     host.dataset.phase = pending || flight || waitingForGround ? 'loading' : 'ready'
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
+    host.dataset.routes = String(roads.filter((r) => r.line.visible).length)
     host.dataset.frames = String(renderer.info.render.frame)
     host.dataset.draws = String(renderer.info.render.calls)
     host.dataset.resources = [
@@ -677,7 +692,8 @@ export function createWorld(
     roads = []
     if (clay) return
     const byId = new Map(items.map((item) => [item.site.id, item]))
-    for (const edge of paths) {
+    const routes = outer ? [...paths].sort((a, b) => Number(b.recommended) - Number(a.recommended)) : paths
+    for (const edge of routes) {
       const start = byId.get(edge.source),
         end = byId.get(edge.target)
       if (!start || !end) continue
@@ -686,6 +702,11 @@ export function createWorld(
       const mid = a.clone().lerp(b, 0.5)
       mid.x += 0.71
       mid.y = -0.52
+      if (outer) {
+        const dx = b.x - a.x,
+          dz = b.z - a.z
+        mid.set((a.x + b.x) * 0.5 - dz * 0.16, (a.y + b.y) * 0.5 + 1.05, (a.z + b.z) * 0.5 + dx * 0.16)
+      }
       const curve = new T.QuadraticBezierCurve3(a, mid, b)
       const length = a.distanceTo(b)
       if (
@@ -724,11 +745,26 @@ export function createWorld(
           }
         }
       }
-      const geometry = new T.BufferGeometry().setFromPoints(curve.getPoints(40))
-      const line = new T.Line(
+      const vertices = curve.getPoints(outer ? 80 : 40)
+      if (outer) {
+        // End at the coasts. Split around intervening islands to avoid
+        // suggesting a dependency on a third island.
+        const segments: T.Vector3[] = []
+        for (let k = 1; k < vertices.length; k++) {
+          const p = vertices[k]
+          if (!items.some(({ root }) => Math.hypot(p.x - root.position.x, p.z - root.position.z) < 3.62))
+            segments.push(vertices[k - 1], p)
+        }
+        if (!segments.length) continue
+        vertices.splice(0, vertices.length, ...segments)
+      }
+      const geometry = new T.BufferGeometry().setFromPoints(vertices)
+      const Trail = outer ? T.LineSegments : T.Line
+      const line = new Trail(
         geometry,
         new T.LineDashedMaterial({ transparent: true, dashSize: 0.36, gapSize: 0.21 }),
       )
+      if (outer) seaCurrent(line.material, overviewClock)
       line.computeLineDistances()
       scene.add(line)
       roads.push({ edge, line, lit: start.site.status === 'complete' || start.site.status === 'explored' })
@@ -789,6 +825,7 @@ export function createWorld(
     renderer.toneMapping = (meadow && clay) || outer ? T.NeutralToneMapping : T.AgXToneMapping
     renderer.toneMappingExposure = (meadow && clay) || outer ? 0.87 : 1.31
     controls.minPolarAngle = clay ? 0.001 : 0.53
+    if (outer && query.get('weather') !== 'off') landscape.add(cloudBank(overviewClock))
     if (clay) void loadGround(epoch)
     paths = clay && !grove ? [] : edges
     for (const site of sites) {

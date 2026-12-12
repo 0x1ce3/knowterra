@@ -4,14 +4,14 @@ import { seeded, tau } from '../asset-lab/parts'
 export type Climate = 'fjord' | 'mesa' | 'grove'
 // Transparent ribbons sit outside the playable area. World-space depth testing
 // hides the far halves behind the cliffs. No screen filter or animation loop.
-export function atmosphere(kind: Climate, clock: { value: number }, distant = false) {
+export function atmosphere(kind: Climate, clock: { value: number }, distant = false, paper = false) {
   const ice = kind === 'fjord',
     hot = kind === 'mesa'
   const group = new T.Group()
   const uniforms = {
     time: clock,
-    high: { value: new T.Color(ice ? '#85ffe7' : hot ? '#fff0a5' : '#e1ffb2') },
-    low: { value: new T.Color(ice ? '#786cff' : hot ? '#ff752f' : '#43cdb2') },
+    high: { value: new T.Color(paper ? '#fff1bb' : ice ? '#85ffe7' : hot ? '#fff0a5' : '#e1ffb2') },
+    low: { value: new T.Color(paper ? '#e57aa0' : ice ? '#786cff' : hot ? '#ff752f' : '#43cdb2') },
     rise: { value: ice ? 4.25 : hot ? 1.6 : 1.92 },
     speed: { value: ice ? 0.144 : hot ? 0.284 : 0.173 },
     density: { value: ice ? 0.8 : hot ? 0.75 : 0.55 },
@@ -133,4 +133,43 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
     group.add(mesh)
   }
   return group
+}
+
+// A single low cloud bank below the islands. Fixed world coordinates give
+// parallax on orbit, with no screen overlay and no extra animation loop.
+export function cloudBank(clock: { value: number }) {
+  const mesh = new T.Mesh(
+    new T.PlaneGeometry(86, 96, 52, 64),
+    new T.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { time: clock },
+      vertexShader: `
+    varying vec4 cloud;
+    uniform float time;
+    void main(){
+      vec2 surface=position.xy;
+      gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      vec2 p=surface*.24-vec2(time*.047,time*.015);
+      float d=p.y+.29*p.x+.47*sin(.93*p.x+time*.12)+.19*sin(p.x*2.3+p.y);
+      float w=.54+.23*sin(1.71*p.x+.52*p.y)+.13*sin(3.1*p.y-p.x);
+      float veil=pow(.5+.5*cos(2.12*d),4.)+ .25*pow(.5+.5*cos(4.24*d+.42*sin(5.*p.x)),6.);
+      float edge=1.-smoothstep(15.,42.,length(surface));
+      cloud=vec4(mix(vec3(.115,.19,.44),vec3(.33,.78,.85),w),.22*w*edge*veil);
+    }
+   `,
+      fragmentShader: `
+    varying vec4 cloud;
+    void main(){
+      gl_FragColor=cloud;
+      #include <colorspace_fragment>
+    }
+   `,
+    }),
+  )
+  mesh.rotation.x = -Math.PI / 2
+  mesh.position.y = -3.8
+  mesh.userData.unique = true
+  mesh.raycast = () => {}
+  return mesh
 }

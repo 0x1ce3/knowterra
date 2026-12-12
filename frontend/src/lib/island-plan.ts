@@ -23,14 +23,15 @@ export function planIslands(
   const result = new Map<string, Island>()
   const size = (m: ExplorationMap) => m.children.length + (scopes.get(m.id)?.visibleIds.length ?? 0)
   if (root.children.length > 8 || scopes.get(root.id)?.visibleIds.length) return result
+  // Deeper sections share the geographic district selected at the chapter boundary.
+  const fits = (m: ExplorationMap): boolean => size(m) > 0 && size(m) <= 4 && m.children.every(fits)
   const used = new Set<number>()
   root.children.forEach((m, i) => {
     const saved = savedSlot(m)
     let key = saved !== undefined && Number.isInteger(saved) && saved >= 0 ? saved % presets.length : i
     while (used.has(key)) key = (key + 1) % presets.length
     used.add(key)
-    if (!size(m) || size(m) > 4 || m.children.some((c) => c.children.length || !size(c) || size(c) > 4))
-      return
+    if (!fits(m)) return
     const forced = query.get('map') === m.id ? query.get('terrain') : null
     const selected = query.get('landmark')
     const recipe =

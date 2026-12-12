@@ -61,5 +61,34 @@ def build(stem,subject=None):
        export_format='GLB',export_vertex_color='ACTIVE',export_normals=False,export_animations=False)
 
 
-for land in ('fjord','mesa','grove'):build(land)
-for subject in ('L01','L02'):build('grove',subject)
+def paper_cape():
+    # Preserve the book clearing and four crystal pads. Fold the outer
+    # shelves into two capes and lower the ridge to reveal the folio.
+    import math
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    land=load('grove')
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in land:
+        o.select_set(True)
+        world=o.matrix_world.copy()
+        local=world.inverted()
+        for v in o.data.vertices:
+            x,z,y=world @ v.co
+            u=min(1,max(0,(math.hypot(x,z)-8)/4))
+            w=u*u*(3-2*u)
+            angle=math.atan2(z,x)
+            fan=1+w*(.16*math.cos(3*angle+.55)+.055*math.sin(5*angle)-.05)
+            y-=max(0,y-2.5)*(.47+.21*math.sin(x*.79))*min(1,max(0,(z-3)/3))
+            v.co=local @ Vector((-x*fan,z*fan+1.6*w*math.sin(2*angle),y))
+        o.data.flip_normals()
+        o.data.update()
+    bpy.ops.export_scene.gltf(filepath=str(out/'paper-cape.glb'),use_selection=True,
+       export_format='GLB',export_vertex_color='ACTIVE',export_normals=False,export_animations=False)
+
+
+from mathutils import Vector
+if '--paper-only' not in sys.argv:
+    for land in ('fjord','mesa','grove'):build(land)
+    build('grove','L01')
+paper_cape()
+build('paper-cape','L02')

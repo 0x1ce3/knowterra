@@ -13,7 +13,9 @@ import grove from '../asset-lab/models/atlas-grove.glb?url'
 import whale from '../asset-lab/models/atlas-L01.glb?url'
 import book from '../asset-lab/models/atlas-L02.glb?url'
 
-export function anchorsOf({ climate }: Island) {
+const capePads = valley.anchors.map(([x, y, z]) => [-x, y, z])
+export function anchorsOf({ climate, landmark }: Island) {
+  if (landmark === 'L02') return capePads
   return climate === 'grove' ? valley.anchors : climates[climate]
 }
 
@@ -31,23 +33,57 @@ export function landing(d: District, total: number) {
 }
 
 export function islandPosition(i: number, n: number, narrow: boolean) {
-  // Stagger the shores along a bent channel; compensate for the shared camera bearing.
-  if (!narrow && n === 4) {
-    const [x, z] = [
-      [-8.7, -1.4],
-      [5.7, -0.3],
-      [-5.4, 13.2],
-      [9.1, 14.9],
-    ][i]
-    return new T.Vector3(x, 0, z).applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
+  // Coordinates in the camera's horizontal plane. A tidal channel separates
+  // the near and far banks; in portrait keep labels in two staggered lanes.
+  const coast = [
+    [-10, -1, 0.12],
+    [2, -7, -0.76],
+    [10, 6, 0.84],
+    [-3, 11, -0.35],
+  ]
+  let [x, z, y] = coast[i % 4]
+  if (narrow) {
+    const row = Math.floor(i / 2)
+    const lane = n === 4 && row === 1 ? 1 - (i % 2) : i % 2
+    x =
+      n <= 2 || (n % 2 && i === n - 1)
+        ? i % 2
+          ? 1
+          : -1
+        : (lane ? 5.35 : -5.35) + 0.62 * Math.sin(row * 3 + 1)
+    z = (n <= 2 ? i : row) * 17.8 + (lane ? 1 : -1) * 1.36
+    y *= 0.42
+  } else if (n < 4) {
+    x = (i - (n - 1) / 2) * 12.2
+    z = i === 1 ? -4 : 2 + i
+  } else if (n > 4) {
+    const columns = Math.ceil(n / 2)
+    const row = Math.floor(i / columns)
+    x = ((i % columns) - ((row ? n - columns : columns) - 1) / 2) * 12.4 + (row ? 2 : -2)
+    z = row * 17 + 2.7 * Math.sin((i % columns) * 1.7 + 0.4) + 1.1 * Math.cos(i)
   }
-  const cols = narrow ? (n <= 2 ? 1 : 2) : n <= 4 ? 2 : n <= 6 ? 3 : 4
-  const row = Math.floor(i / cols),
-    col = i % cols
-  const count = Math.min(cols, n - row * cols)
-  const x = (col - (count - 1) / 2) * (narrow ? 10.6 : 12.5) + (row % 2 ? 1 : -1) * (narrow ? 0.38 : 1.06)
-  const z = row * (narrow ? 17.5 : 15.4) + Math.sin(i * 2.6 + 0.48) * 1.49 + (i % 2 ? 1.28 : -1.28)
-  return new T.Vector3(x, 0, z).applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
+  return new T.Vector3(x, y, z).applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
+}
+
+// One directed current per distinct pair. The existing render clock drives
+// both the dash and its long bright crest, including reduced-motion mode.
+export function seaCurrent(line: T.LineDashedMaterial, clock: { value: number }) {
+  line.depthWrite = false
+  line.dashSize = 0.24
+  line.gapSize = 0.17
+  line.onBeforeCompile = (shader) => {
+    shader.uniforms.tideTime = clock
+    shader.fragmentShader =
+      'uniform float tideTime;\n' +
+      shader.fragmentShader
+        .replace('mod( vLineDistance, totalSize )', 'mod( vLineDistance - tideTime*.49, totalSize )')
+        .replace(
+          'outgoingLight = diffuseColor.rgb;',
+          `float crest=pow(.5+.5*cos(vLineDistance*.97-tideTime*1.63),9.);
+    outgoingLight = diffuseColor.rgb + vec3(.58,.73,.8)*crest;
+    diffuseColor.a *= .62+.38*crest;`,
+        )
+  }
 }
 export const overviewScale = 0.321
 const models = { fjord, mesa, grove, L01: whale, L02: book }
@@ -80,7 +116,7 @@ export async function overviewIsland(island: Island, clock: { value: number }, w
   const gems = p.finish()
   gems.userData.unique = true
   scene.add(gems)
-  if (weather) scene.add(atmosphere(island.climate, clock, true))
+  if (weather) scene.add(atmosphere(island.climate, clock, true, island.landmark === 'L02'))
   scene.scale.setScalar(overviewScale)
   return scene
 }

@@ -291,13 +291,13 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const scope = scopes.get(current.id)!
   const islands = useMemo(() => {
     const params = new URLSearchParams(window.location.search)
-    const enabled = params.get('archipelago') ?? (project.format === 'example' ? '1' : '0')
+    const enabled = params.get('archipelago') ?? '1'
     if (!world || enabled !== '1' || ['clay', 'meadow'].includes(params.get('terrain') ?? '')) return undefined
     return planIslands(root, scopes, params, map => atlas?.islands[atlas.by_map[map.id]]?.slot)
-  }, [world, project.format, atlas, root, scopes])
+  }, [world, atlas, root, scopes])
   const island = islands?.get(path[1]?.id ?? '')
   const region = island && path.length > 2
-    ? island.slots[path[1].children.findIndex(child => child.id === current.id)] : undefined
+    ? island.slots[path[1].children.findIndex(child => child.id === path[2].id)] : undefined
   const climate = island?.climate ?? forcedClimate
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
@@ -450,7 +450,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     const recommendedSite = nextId ? owners.get(nextId) : undefined
     const edgeMap = new Map<string, Atlas3DEdgeInput>()
     for (const edge of project.edges) {
-      if (crossEdges.has(`${edge.source}->${edge.target}`)) continue
+      if (!(current === root && islands?.size) && crossEdges.has(`${edge.source}->${edge.target}`)) continue
       const source = owners.get(edge.source)
       const target = owners.get(edge.target)
       if (!source || !target || source === target) continue
