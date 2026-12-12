@@ -32,7 +32,7 @@ export function landing(d: District, total: number) {
   return { slot, p }
 }
 
-export function islandPosition(i: number, n: number, narrow: boolean) {
+export function islandPosition(i: number, n: number, narrow: boolean, seed: number) {
   // Coordinates in the camera's horizontal plane. A tidal channel separates
   // the near and far banks; in portrait keep labels in two staggered lanes.
   const coast = [
@@ -41,7 +41,22 @@ export function islandPosition(i: number, n: number, narrow: boolean) {
     [11.2, 1.45, -1.18],
     [-0.3, 12.7, 0.42],
   ]
-  let [x, z, y] = coast[i % 4]
+  const ridge = [
+    [-12, -6, 0.1],
+    [-1, 5, -0.68],
+    [11, -6, 0.97],
+    [12, 10, 0.4],
+  ]
+  const saddle = [
+    [-9, -6, -0.3],
+    [6, -5, 1.14],
+    [9, 10, 0.2],
+    [-7, 10, 1],
+  ]
+  const pattern = (seed >>> 12) % 4
+  let [x, z, y] = (
+    n === 4 && !narrow && pattern === 1 ? ridge : n === 4 && !narrow && pattern === 2 ? saddle : coast
+  )[i % 4]
   if (narrow) {
     const row = Math.floor(i / 2)
     const lane = n === 4 && row === 1 ? 1 - (i % 2) : i % 2
@@ -61,6 +76,17 @@ export function islandPosition(i: number, n: number, narrow: boolean) {
     const row = Math.floor(i / columns)
     x = ((i % columns) - ((row ? n - columns : columns) - 1) / 2) * 12.4 + (row ? 2 : -2)
     z = row * 17 + 2.7 * Math.sin((i % columns) * 1.7 + 0.4) + 1.1 * Math.cos(i)
+  }
+  // Mirror the watershed and vary the ridge line, independent of learning state.
+  if (!narrow) {
+    const wave = Math.sin((seed % 127) * 0.45 + i * 2.1)
+    x = (x + wave * 0.73) * (seed & 1 ? -1 : 1)
+    z += wave * 1.45
+    y += Math.sin((seed % 97) + i * 1.7) * 0.74
+    if (n === 4 && pattern === 3) {
+      x += z * 0.28
+      z -= x * 0.31
+    }
   }
   return new T.Vector3(x, y, z).applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
 }
@@ -143,10 +169,17 @@ export async function overviewIsland(island: Island, clock: { value: number }, w
   })
   if (island.climate === 'grove' && !island.landmark) scene.add(folioTree())
   const p = new Parts()
-  for (const i of island.slots) {
+  for (const [j, i] of island.slots.entries()) {
     const [x, y, z] = anchorsOf(island)[i]
+    const level = island.progress?.[j] ?? 0
     const hue =
-      i === 0 && island.climate === 'mesa' ? '#ff4063' : ['#ffc14c', '#29e1af', '#9058ff', '#32b8fd'][i]
+      level === 2
+        ? '#ffda64'
+        : level === 1
+          ? '#50fff0'
+          : i === 0 && island.climate === 'mesa'
+            ? '#ff4063'
+            : ['#ffc14c', '#29e1af', '#9058ff', '#32b8fd'][i]
     p.rock(
       [x, y + 0.1, z],
       [0.89, 0.34, 0.73],
@@ -162,6 +195,8 @@ export async function overviewIsland(island: Island, clock: { value: number }, w
         [0.28, 0.69, 0.29],
       )
   }
+  coastalReefs(p, island)
+  if (island.progress?.some(Boolean)) scene.add(regrowth(island))
   const gems = p.finish()
   gems.userData.unique = true
   scene.add(gems)
@@ -170,43 +205,82 @@ export async function overviewIsland(island: Island, clock: { value: number }, w
   return scene
 }
 
-// Uninhabited spires live below the cloud deck, outside the playable coast.
-// All clusters share a mesh; none are pick targets or prerequisite markers.
-export function drownedPeaks() {
+// Each completed field has its own growth, independent of node visit order.
+// Both detail and overview share the same anchors and progress snapshot.
+export function regrowth(island: Island) {
   const p = new Parts()
-  for (const [x, z, r] of [
-    [-19, -15, 2.5],
-    [-11, -22, 1.05],
-    [13, -22, 2],
-    [19, -15, 0.8],
-    [-15, 6, 1.2],
-    [16, 8, 2.5],
-    [8, 13, 0.88],
-    [-21, 2, 0.7],
-  ]) {
-    for (let k = 0; k < 5; k++) {
-      const t = k === 0 ? 1 : 0.26 + 0.32 * Math.sin(k * 3.45 + x) ** 2
-      const radius = t * r
-      const px = x + Math.cos(k * 2.4) * k * r * 0.53,
-        pz = z + Math.sin(k * 2.4) * k * r * 0.4
-      const h = radius * (1.2 + 0.4 * Math.sin(px))
-      const y = -6.2 + 0.44 * Math.cos(px)
-      p.column([px, y - 0.54 * radius, pz], 0.05 * radius, 0.69 * radius, 1.55 * radius, '#263651', 6)
-      p.column([px, y + 0.19 * radius, pz], 0.73 * radius, 0.66 * radius, 0.14 * radius, '#426581', 7)
-      for (let j = -1; j <= 1; j++) {
-        const height = h * (j ? 0.45 + 0.23 * Math.cos(px + j) : 1)
-        const x1 = px + radius * j * 0.33
-        p.column([x1, y + height * 0.5, pz + j * 0.13], radius * 0.37, 0.02, height, '#33537b', 5)
-        p.column([x1, y + height * 0.89, pz + j * 0.13], radius * 0.107, 0.01, height * 0.25, '#87abb8', 5)
+  island.slots.forEach((slot, j) => {
+    const stage = island.progress?.[j] ?? 0
+    if (!stage) return
+    const [x, y, z] = anchorsOf(island)[slot]
+    const tint = island.climate === 'mesa' ? '#fd7950' : island.climate === 'fjord' ? '#84f9ff' : '#ffe693'
+    for (let k = 0; k < (stage === 2 ? 11 : 5); k++) {
+      const angle = k * 2.4,
+        radius = 1.06 + 0.32 * Math.sin(3 * k)
+      const a = x + radius * Math.cos(angle),
+        b = z + radius * Math.sin(angle)
+      p.rock([a, y + 0.03, b], [0.25, 0.17, 0.19], '#20af87', angle)
+      p.add(new T.OctahedronGeometry(), tint, [a, y + 0.21, b], undefined, [0.15, 0.28, 0.15])
+    }
+    if (stage === 2) {
+      // A landmark grows out of the rim opposite the label, leaving the
+      // selectable crystal at the centre clear.
+      const side = x > 0 ? 1 : -1
+      const tx = x + 1.14 * side,
+        tz = z - 0.69
+      if (island.climate === 'grove') {
+        p.column([tx, y + 0.62, tz], 0.13, 0.09, 1.48, '#81452a', 6)
+        p.rock([tx, y + 1.57, tz], [0.74, 0.61, 0.65], '#ff7978')
+        p.rock([tx + 0.38, y + 1.78, tz], [0.5, 0.49, 0.55], '#ffaea3')
+        p.rock([tx - 0.32, y + 1.93, tz], [0.46, 0.51, 0.39], '#ffd78b')
+      } else {
+        for (let i = -1; i <= 1; i++) {
+          const h = i === 0 ? 1.32 : 0.82
+          p.add(
+            new T.OctahedronGeometry(),
+            i === 0 ? '#fff5b0' : tint,
+            [tx + i * 0.37, y + h * 0.72, tz + 0.16 * i],
+            undefined,
+            [0.38, h, 0.37],
+          )
+        }
       }
+      p.ring([x, y + 0.66, z], 1.09, 0.045, '#ffcd52')
+      p.add(new T.OctahedronGeometry(), '#fff2ac', [x, y + 2.72, z], undefined, [0.31, 0.49, 0.31])
+    }
+  })
+  const crown = p.finish()
+  crown.userData.unique = true
+  crown.material.emissive.setHex(0x552707)
+  return crown
+}
+
+// The shoals are part of the coast, not additional sites. Attach the same
+// coloured strata to the near and far meshes in island-local coordinates.
+export function coastalReefs(p: Parts, island: Island) {
+  const ice = island.climate === 'fjord',
+    sand = island.climate === 'mesa'
+  const rock = ice ? '#3985b6' : sand ? '#c35327' : '#66558d'
+  const cap = ice ? '#ccf7ff' : sand ? '#ffbd63' : '#82c54b'
+  const angle = (island.seed % 41) * 0.11 + (island.landmark === 'L02' ? 2.5 : ice ? 0.7 : sand ? 3.8 : 1.2)
+  for (let i = 0; i < 5; i++) {
+    const a = angle + i * 0.14 + (i >= 3 ? 2.2 : 0)
+    const r = [0.91, 0.48, 0.28, 0.67, 0.39][i]
+    const x = (15.6 + 0.91 * Math.sin(i * 2)) * Math.cos(a),
+      z = 13.8 * Math.sin(a),
+      y = -1.85 - 0.35 * Math.sin(i)
+    p.column([x, y - r * 0.64, z], 0.16 * r, 0.91 * r, r * 1.5, rock, 6)
+    p.rock([x, y + 0.08 * r, z], [1.07 * r, 0.37 * r, 0.82 * r], cap, i)
+    if (r > 0.56) {
+      p.column(
+        [x, y + 0.76 * r, z],
+        0.36 * r,
+        0.02,
+        1.26 * r,
+        ice ? '#80edff' : sand ? '#e77b23' : '#158a75',
+        6,
+      )
+      p.column([x + 0.31 * r, y + 0.57 * r, z + 0.12 * r], 0.23 * r, 0.04, 0.76 * r, cap, 5)
     }
   }
-  const mesh = p.finish()
-  mesh.userData.unique = true
-  mesh.material.transparent = true
-  mesh.material.opacity = 0.34
-  mesh.material.depthWrite = true
-  mesh.renderOrder = -3
-  mesh.raycast = () => {}
-  return mesh
 }

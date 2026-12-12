@@ -1,6 +1,7 @@
 import type { Island, District } from './island-plan'
 import {
-  drownedPeaks,
+  regrowth,
+  coastalReefs,
   relief,
   seaCurrent,
   overviewIsland,
@@ -16,7 +17,8 @@ import { folioTree, riverCrystal } from './grove'
 import fjordURL from '../asset-lab/models/fjord.glb?url'
 import mesaURL from '../asset-lab/models/mesa.glb?url'
 import climates from '../asset-lab/models/climates.json'
-import { cloudBank, atmosphere } from './atmosphere'
+import { skyRiver } from './sky-river'
+import { atmosphere } from './atmosphere'
 import { stageLandmark } from './landmarks'
 import paperURL from '../asset-lab/models/paper-cape.glb?url'
 import groveURL from '../asset-lab/models/grove.glb?url'
@@ -78,7 +80,7 @@ export function createWorld(
   const renderer = new T.WebGLRenderer({ canvas: surface, context, alpha: true, antialias: true })
   const canvas = renderer.domElement
   host.appendChild(canvas)
-  canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none'
+  canvas.style.cssText = 'position:relative;display:block;width:100%;height:100%;touch-action:none'
   renderer.setPixelRatio(Math.min(1.55, window.devicePixelRatio))
   renderer.toneMapping = T.AgXToneMapping
   renderer.toneMappingExposure = 1.31
@@ -138,7 +140,27 @@ export function createWorld(
   let district: District | undefined,
     outer = false
   const overviewClock = { value: 0 }
-  const drift = new T.Vector2()
+  let sky: HTMLCanvasElement | undefined
+  let skySeed: number | undefined
+  const lens = new T.PerspectiveCamera(30, 1, 0.1, 600)
+  let viewCamera: T.Camera = camera
+  // Retain the orbit target and pan/zoom semantics. Use a real perspective
+  // projection for the archipelago, including picking and label projection.
+  function projectWorld() {
+    camera.updateMatrixWorld()
+    if (!outer) {
+      viewCamera = camera
+      return
+    }
+    const distance = (width < 640 ? 118 : 76) * Math.max(1, home().zoom / camera.zoom)
+    lens.aspect = width / height
+    lens.fov = T.MathUtils.radToDeg(2 * Math.atan(height / (2 * scale * camera.zoom * distance)))
+    lens.position.copy(camera.position).sub(controls.target).setLength(distance).add(controls.target)
+    lens.quaternion.copy(camera.quaternion)
+    lens.updateProjectionMatrix()
+    lens.updateMatrixWorld()
+    viewCamera = lens
+  }
   const landscape = new T.Group()
   scene.add(landscape)
   let clay = false
@@ -168,6 +190,14 @@ export function createWorld(
       }
       if (meadow && query.get('weather') !== 'off') clock = animateMeadow(model)
       landscape.add(model)
+      if (district) {
+        const shoals = new Parts()
+        coastalReefs(shoals, district.island)
+        const mesh = shoals.finish()
+        mesh.userData.unique = true
+        landscape.add(mesh)
+      }
+      if (district?.island.progress?.some(Boolean)) landscape.add(regrowth(district.island))
       if (study === 'L01' || study === 'L02') {
         showcase = stageLandmark(
           study,
@@ -200,7 +230,12 @@ export function createWorld(
     dirty = true
   let selected: string | null = null
   let items: Item[] = [],
-    roads: { edge: Atlas3DEdgeInput; line: Line | ReturnType<typeof seaCurrent>; lit: boolean }[] = []
+    roads: {
+      edge: Atlas3DEdgeInput
+      line: Line | ReturnType<typeof seaCurrent>
+      lit: boolean
+      curve: T.QuadraticBezierCurve3
+    }[] = []
   let ambient = 0
   let raf = 0,
     last = 0,
@@ -231,7 +266,19 @@ export function createWorld(
     dirty = true
     request()
   }
+  let interacting = false
+  let settle = 0
+  function settleView() {
+    if (!interacting) return
+    window.clearTimeout(settle)
+    settle = window.setTimeout(() => {
+      interacting = false
+      changed()
+    }, 150)
+  }
   function moved() {
+    interacting = true
+    settleView()
     if (!flight) viewChanged = true
     changed()
   }
@@ -272,22 +319,14 @@ export function createWorld(
     const motion =
       !reduce.matches &&
       !document.hidden &&
+      !outer &&
       items.length <= 12 &&
       (clock ||
-        (outer && query.get('weather') !== 'off') ||
         items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
         roads.some((r) => r.edge.recommended))
     const delay = clock ? (width < 640 ? 76 : 48) : 86
     const obscured = (clock || outer) && !!document.querySelector('[role=dialog]')
     if (dirty || (motion && !obscured && now - last >= delay - 6)) {
-      if (outer) {
-        overviewClock.value = motion ? now / 1000 : 0
-        if (landscape.children[1]) landscape.children[1].visible = width >= 640
-        if (motion && width >= 640) {
-          landscape.position.x += (drift.x - landscape.position.x) * 0.16
-          landscape.position.z += (drift.y - landscape.position.z) * 0.16
-        } else landscape.position.set(0, 0, 0)
-      }
       if (clock) clock.value = motion ? now / 1000 : 0
       if (motion) {
         for (const item of items)
@@ -390,8 +429,9 @@ export function createWorld(
       return
     }
     if (outer) {
+      const seed = items.find((item) => item.site.island)?.site.island?.seed ?? 0
       items.forEach(({ root, site }, i) => {
-        root.position.copy(islandPosition(i, items.length, width < 640))
+        root.position.copy(islandPosition(i, items.length, width < 640, seed))
         root.scale.setScalar(site.island ? relief(i, items.length, width < 640) : 1)
       })
       return
@@ -450,7 +490,7 @@ export function createWorld(
     freeInstance(landscape)
     landscape.clear()
     landscape.position.set(0, 0, 0)
-    drift.set(0, 0)
+
     clock = undefined
     waitingForGround = false
     freeInstance(bridges)
@@ -503,8 +543,56 @@ export function createWorld(
       changed()
     }
   }
+  const pulses: HTMLElement[] = []
+  function animateTides() {
+    const enabled = outer && !reduce.matches && query.get('weather') !== 'off' && !document.hidden
+    if (sky)
+      for (const motion of sky.getAnimations()) {
+        if (enabled && motion.playState === 'paused') motion.play()
+        else if (!enabled && motion.playState === 'running') motion.pause()
+      }
+    let count = 0
+    if (enabled && !flight && !interacting)
+      for (const { line, curve, lit } of roads) {
+        if (!line.visible || count >= 8) continue
+        let dot = pulses[count]
+        if (!dot) {
+          dot = document.createElement('span')
+          dot.style.cssText =
+            'position:absolute;top:0;left:0;pointer-events:none;width:6px;height:6px;border-radius:50%;box-shadow:0 0 9px 3px #a6feff'
+          host.appendChild(dot)
+          pulses.push(dot)
+        }
+        const key = Array.from({ length: 11 }, (_, k) => {
+          const pos = curve.getPoint(0.36 + k * 0.028).project(viewCamera)
+          return {
+            transform:
+              'translate3d(' +
+              ((1 + pos.x) * width * 0.5 - 3) +
+              'px,' +
+              ((1 - pos.y) * height * 0.5 - 3) +
+              'px,0)',
+            opacity: Math.min(1, k * 0.46, (10 - k) * 0.46),
+          }
+        })
+        const route = JSON.stringify(key)
+        dot.hidden = false
+        dot.style.background = lit ? '#ffed91' : '#edffff'
+        if (dot.dataset.route !== route) {
+          dot.getAnimations().forEach((a) => a.cancel())
+          dot.animate(key, { duration: 2600 + count * 290, iterations: Infinity })
+          dot.dataset.route = route
+        }
+        count++
+      }
+    for (let i = count; i < pulses.length; i++) pulses[i].hidden = true
+  }
   function render() {
-    camera.updateMatrixWorld()
+    projectWorld()
+    // Spend fewer pixels during motion, return to full resolution after settling.
+    const budget = outer && (interacting || flight) ? 650000 : outer ? 1900000 : 2600000
+    const dpr = Math.min(devicePixelRatio, outer ? 1.2 : 1.45, Math.sqrt(budget / (width * height)))
+
     const shown = new Set<HTMLButtonElement>()
     const drawn: { x: number; y: number; w: number; h: number }[] = []
     const hud = host.parentElement?.parentElement
@@ -531,9 +619,11 @@ export function createWorld(
             ? '#ffd886'
             : '#72ffdf'
           : outer
-            ? edge.recommended
-              ? '#ffce77'
-              : '#5cc5ff'
+            ? lit
+              ? '#45ffd7'
+              : edge.recommended
+                ? '#ffce77'
+                : '#5cc5ff'
             : lit
               ? '#6eebbd'
               : edge.recommended
@@ -563,10 +653,14 @@ export function createWorld(
       const label = labels.get(site.id)
       const focus = selected === site.id
       const extent =
+        (outer
+          ? lens.position.distanceTo(controls.target) /
+            Math.max(1, -point.copy(root.position).applyMatrix4(lens.matrixWorldInverse).z)
+          : 1) *
         scale *
         camera.zoom *
         (site.terrain && !clay ? 8.7 * root.scale.x : district?.region !== undefined ? 1.62 : 3.6)
-      point.copy(root.position).project(camera)
+      point.copy(root.position).project(viewCamera)
       const x = ((1 + point.x) * width) / 2
       const center = ((1 - point.y) * height) / 2
       const visible = x > -extent && x < width + extent && center > -extent && center < height + extent
@@ -628,7 +722,7 @@ export function createWorld(
             : clay && width < 640 && site.title.length > 7 && (site.district?.index === 3 || !site.district)
               ? x - w * 0.33
               : x
-      const left = Math.max(6, Math.min(width - w - 6, anchorX - w / 2))
+      let left = Math.max(6, Math.min(width - w - 6, anchorX - w / 2))
       const y =
         district?.region !== undefined
           ? (items.length > 2 ? site.district!.index >= 2 : site.district!.index % 2 === 1)
@@ -645,6 +739,8 @@ export function createWorld(
               ? center - h / 2
               : center + extent * (site.terrain ? 0.399 : 0.322)
       let top = Math.max(4, Math.min(height - h - 6, y))
+      // Leave the mobile tutor launcher and its touch target clear.
+      if (outer && width < 640 && top + h > height - 158) left = Math.max(6, Math.min(left, width - w - 74))
       const overlaps = (t: number) =>
         drawn.some((r) => left < r.x + r.w + 4 && left + w + 4 > r.x && t < r.y + r.h + 4 && t + h + 4 > r.y)
       if ((site.island || site.district) && overlaps(top)) {
@@ -687,7 +783,12 @@ export function createWorld(
       if (level === 'loading') pending++
     }
     // Keep the previous complete frame while the next ground is in transit.
-    if (!waitingForGround && !(outer && pending)) renderer.render(scene, camera)
+    if (!waitingForGround && !(outer && pending)) {
+      if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr)
+      renderer.render(scene, viewCamera)
+    }
+    animateTides()
+    host.dataset.lens = outer ? 'perspective' : 'orthographic'
     host.dataset.renderedMap = map
     host.dataset.landscape = district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
     host.dataset.phase = pending || flight || waitingForGround ? 'loading' : 'ready'
@@ -807,7 +908,15 @@ export function createWorld(
             new T.LineDashedMaterial({ transparent: true, dashSize: 0.36, gapSize: 0.21 }),
           ).computeLineDistances()
       scene.add(line)
-      roads.push({ edge, line, lit: start.site.status === 'complete' || start.site.status === 'explored' })
+      roads.push({
+        edge,
+        line,
+        curve,
+        lit:
+          start.site.status === 'complete' ||
+          start.site.status === 'explored' ||
+          !!start.site.island?.progress?.some(Boolean),
+      })
     }
     if (spans) {
       const mesh = deck.finish()
@@ -863,10 +972,26 @@ export function createWorld(
     renderer.toneMapping = (meadow && clay) || outer ? T.NeutralToneMapping : T.AgXToneMapping
     renderer.toneMappingExposure = (meadow && clay) || outer ? 0.87 : 1.31
     controls.minPolarAngle = clay ? 0.001 : 0.53
-    if (outer && query.get('weather') !== 'off') {
-      landscape.add(cloudBank(overviewClock))
-      if (sites.length <= 4) landscape.add(drownedPeaks())
+    if ((outer || profile) && query.get('weather') !== 'off') {
+      const seed = profile?.seed ?? sites.find((s) => s.island)?.island?.seed ?? 0
+      if (!sky || seed !== skySeed) {
+        sky?.remove()
+        sky = skyRiver(seed)
+        skySeed = seed
+        host.prepend(sky)
+        sky.animate([{ transform: 'translate3d(-2%,1%,0)' }, { transform: 'translate3d(2%,-1%,0)' }], {
+          duration: 21000,
+          iterations: Infinity,
+          direction: 'alternate',
+          easing: 'ease-in-out',
+        })
+      }
     }
+    if (sky) {
+      sky.hidden = !outer && !profile
+      sky.style.opacity = outer ? '1' : '.37'
+    }
+
     if (clay) void loadGround(epoch)
     paths = clay && !grove ? [] : edges
     for (const site of sites) {
@@ -931,10 +1056,18 @@ export function createWorld(
     const rect = canvas.getBoundingClientRect()
     ray.setFromCamera(
       new T.Vector2(((e.clientX - rect.left) / width) * 2 - 1, 1 - ((e.clientY - rect.top) / height) * 2),
-      camera,
+      viewCamera,
     )
     const hit = ray
-      .intersectObjects(items.filter((i) => i.root.visible).map((i) => i.root))
+      .intersectObjects(
+        items
+          .filter(
+            ({ root, site }) =>
+              root.visible &&
+              (!site.island || ray.ray.distanceSqToPoint(root.position) < (6 * root.scale.x) ** 2),
+          )
+          .map((i) => i.root),
+      )
       .find((v) => v.object.visible && !v.object.userData.action)
     if (!hit) return null
     let o = hit.object
@@ -953,19 +1086,15 @@ export function createWorld(
   }
   let sampled = -Infinity
   function move(e: PointerEvent) {
-    if (e.buttons || e.pointerType === 'touch') return
-    if (e.timeStamp - sampled < 35 && Math.abs(e.movementX) + Math.abs(e.movementY) > 4) return
+    if (flight || e.buttons || e.pointerType === 'touch') return
+    if (e.timeStamp - sampled < 26 && Math.abs(e.movementX) + Math.abs(e.movementY) > 4) return
     sampled = e.timeStamp
-    if (outer && !reduce.matches) {
-      const rect = canvas.getBoundingClientRect()
-      drift.set(((e.clientX - rect.left) / width - 0.5) * 2.6, ((e.clientY - rect.top) / height - 0.5) * 1.8)
-    }
+
     const id = at(e)
     canvas.style.cursor = id ? 'pointer' : 'grab'
     hover(id)
   }
   function leave() {
-    drift.set(0, 0)
     hover(null)
   }
   function click(e: PointerEvent) {
@@ -980,6 +1109,7 @@ export function createWorld(
   observer.observe(host)
   controls.addEventListener('change', changed)
   controls.addEventListener('start', moved)
+  controls.addEventListener('change', settleView)
   canvas.addEventListener('pointerdown', down)
   canvas.addEventListener('pointerup', click)
   canvas.addEventListener('pointermove', move)
@@ -1015,6 +1145,8 @@ export function createWorld(
       window.clearTimeout(ambient)
       cancelAnimationFrame(raf)
       observer.disconnect()
+      window.clearTimeout(settle)
+      controls.removeEventListener('change', settleView)
       controls.dispose()
       canvas.removeEventListener('pointerdown', down)
       canvas.removeEventListener('pointerup', click)
@@ -1026,6 +1158,8 @@ export function createWorld(
       clean()
       lib.dispose()
       renderer.dispose()
+      pulses.forEach((dot) => dot.remove())
+      sky?.remove()
       canvas.remove()
     },
   }

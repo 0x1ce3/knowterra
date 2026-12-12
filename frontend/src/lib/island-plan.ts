@@ -1,7 +1,14 @@
 import type { Climate } from './atmosphere'
 import type { Study } from './landmarks'
 import type { ExplorationMap } from './api'
-export type Island = { id: string; climate: Climate; landmark?: Study; slots: number[] }
+export type Island = {
+  id: string
+  climate: Climate
+  landmark?: Study
+  slots: number[]
+  seed: number
+  progress?: number[]
+}
 export type District = { island: Island; region?: number; index: number }
 const presets: Pick<Island, 'climate' | 'landmark'>[] = [
   { climate: 'grove', landmark: 'L01' },
@@ -18,8 +25,13 @@ export function planIslands(
   root: ExplorationMap,
   scopes: Map<string, { visibleIds: string[] }>,
   query: URLSearchParams,
+  courseId: string,
   savedSlot: (map: ExplorationMap) => number | undefined,
 ) {
+  const seed = Array.from(courseId + '|' + root.children.map((m) => m.id).join('|')).reduce(
+    (h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0,
+    2166136261,
+  )
   const result = new Map<string, Island>()
   const size = (m: ExplorationMap) => m.children.length + (scopes.get(m.id)?.visibleIds.length ?? 0)
   if (root.children.length > 8 || scopes.get(root.id)?.visibleIds.length) return result
@@ -44,7 +56,12 @@ export function planIslands(
                 : undefined,
           }
         : presets[key]
-    result.set(m.id, { id: m.id, ...recipe, slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][size(m)] })
+    result.set(m.id, {
+      seed,
+      id: m.id,
+      ...recipe,
+      slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][size(m)],
+    })
   })
   return result
 }

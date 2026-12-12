@@ -293,12 +293,9 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     const params = new URLSearchParams(window.location.search)
     const enabled = params.get('archipelago') ?? '1'
     if (!world || enabled !== '1' || ['clay', 'meadow'].includes(params.get('terrain') ?? '')) return undefined
-    return planIslands(root, scopes, params, map => atlas?.islands[atlas.by_map[map.id]]?.slot)
-  }, [world, atlas, root, scopes])
-  const island = islands?.get(path[1]?.id ?? '')
-  const region = island && path.length > 2
-    ? island.slots[path[1].children.findIndex(child => child.id === path[2].id)] : undefined
-  const climate = island?.climate ?? forcedClimate
+    return planIslands(root, scopes, params, project.id, map => atlas?.islands[atlas.by_map[map.id]]?.slot)
+  }, [world, atlas, root, scopes, project.id])
+
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
     [current, scope, project, entries, root.id])
@@ -352,6 +349,26 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     return { explored, mastered, total, percent, masteredPercent, weakCount, status, progressIds: fallbackIds }
   }, [scopes, entries, report, root.id, project.progress, weakCounts, leafStatus])
 
+  const livingIslands = useMemo(() => {
+    const result = new Map(islands)
+    for (const map of root.children) {
+      const base = result.get(map.id)
+      if (!base) continue
+      const progress = [
+        ...map.children.map(child => {
+          const m = mapMetrics(child)
+          return m.total && m.mastered === m.total ? 2 : m.explored || m.mastered ? 1 : 0
+        }),
+        ...scopes.get(map.id)!.visibleIds.map(id => project.progress[id]?.mastered ? 2 : project.progress[id]?.explored ? 1 : 0),
+      ]
+      result.set(map.id, { ...base, progress })
+    }
+    return result
+  }, [islands, root, scopes, mapMetrics, project.progress])
+  const island = livingIslands.get(path[1]?.id ?? '')
+  const region = island && path.length > 2
+    ? island.slots[path[1].children.findIndex(child => child.id === path[2].id)] : undefined
+  const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
   const overviewOnHud = current.children.length ? new Set(scope.overviewIds) : new Set<string>()
   const nextId = ids.find(id => !overviewOnHud.has(id) && !project.progress[id]?.explored)
@@ -400,7 +417,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         id,
         title: map.title,
         kit: saved?.choices,
-        island: current === root ? islands?.get(map.id) : undefined,
+        island: current === root ? livingIslands.get(map.id) : undefined,
         district: island ? { island, region, index } : undefined,
         terrain: true,
         biome: childBiome,
@@ -461,7 +478,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
 
     return { sites3D: nextSites, edges3D: [...edgeMap.values()], actions: nextActions }
-  }, [islands, island, region, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
+  }, [livingIslands, islands, island, region, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
 
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()
