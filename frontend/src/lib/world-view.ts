@@ -267,6 +267,10 @@ export function createWorld(
       lit: boolean
       curve: T.QuadraticBezierCurve3
     }[] = []
+  // One clock for input and wildlife. Carry the fractional remainder on
+  // high-refresh displays; never replay missed frames after a suspended tab.
+  const frameMs = 1000 / 60
+  let nextWorldFrame = 0
   let ambient = 0
   let raf = 0,
     last = 0,
@@ -346,9 +350,16 @@ export function createWorld(
         (clock ||
           items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
           roads.some((r) => r.edge.recommended)))
-    const delay = outer ? (width < 640 || items.length > 6 ? 66 : 43) : clock ? (width < 640 ? 76 : 48) : 86
+    if (liveWorld) {
+      if (now + 0.5 < nextWorldFrame) {
+        request()
+        return
+      }
+      nextWorldFrame = (now - nextWorldFrame >= frameMs ? now : nextWorldFrame) + frameMs
+    } else nextWorldFrame = 0
+    const delay = clock ? (width < 640 ? 76 : 48) : 86
     const obscured = (clock || outer) && dialogOpen
-    if (dirty || (motion && !obscured && now - last >= delay - 6)) {
+    if (dirty || liveWorld || (motion && !obscured && now - last >= delay - 6)) {
       if (clock) clock.value = motion ? now / 1000 : 0
       if (motion && !outer) {
         for (const item of items)
@@ -375,8 +386,8 @@ export function createWorld(
       last = now
       dirty = false
     }
-    if (flight) request()
-    else if (motion && !ambient)
+    if (flight || liveWorld) request()
+    else if (motion && !ambient && !obscured)
       ambient = window.setTimeout(
         () => {
           ambient = 0
@@ -384,7 +395,7 @@ export function createWorld(
         },
         // A drag can render just before an outstanding idle timer fires.
         // Wait only the remaining interval instead of skipping a whole beat.
-        obscured ? 500 : Math.max(0, delay - (performance.now() - last) - 4),
+        Math.max(0, delay - (performance.now() - last) - 4),
       )
   }
   function immersive() {
@@ -615,7 +626,6 @@ export function createWorld(
     }
   }
   function render() {
-    projectWorld()
     // Keep a single framebuffer size throughout pointer down, movement and release.
     const budget = outer ? 4600000 : 2600000
     const dpr = Math.min(
@@ -630,6 +640,7 @@ export function createWorld(
       ?.querySelector('.terra-hud .terra-glass')
       ?.getBoundingClientRect()
     const rect = host.getBoundingClientRect()
+    projectWorld()
     const related = new Set([selected])
     if (clay && grove)
       for (const { source, target } of paths) {
@@ -810,10 +821,10 @@ export function createWorld(
       label.style.transform = 'translate3d(' + Math.round(left) + 'px,' + Math.round(top) + 'px,0)'
       label.style.opacity = selected && !related.has(site.id) ? '.49' : '1'
       label.style.zIndex = focus ? '4' : '1'
-      label.hidden = false
+      if (label.hidden) label.hidden = false
       shown.add(label)
     }
-    for (const button of labels.values()) if (!shown.has(button)) button.hidden = true
+    for (const button of labels.values()) if (!button.hidden && !shown.has(button)) button.hidden = true
     if (showcase) {
       const level = showcase.frame(
         scale * (flight?.to.zoom ?? camera.zoom) * 6,
@@ -954,9 +965,11 @@ export function createWorld(
           }
         }
       }
+      const lift = new T.Vector2()
       const line = outer
         ? seaCurrent(
             curve,
+            lift,
             overviewClock,
             items.map(({ root }) => ({ center: root.position, radius: 4.12 * root.scale.x })),
             width < 640,
@@ -966,17 +979,10 @@ export function createWorld(
             new T.LineDashedMaterial({ transparent: true, dashSize: 0.36, gapSize: 0.21 }),
           ).computeLineDistances()
       scene.add(line)
-      // Keep only the two moving heights dynamic; XZ and topology stay intact.
-      const position = line.geometry.getAttribute('position')
-      const uv = line.geometry.getAttribute('uv')
-      const heights = outer ? Array.from({ length: position.count }, (_, i) => position.getY(i)) : []
+      // Only the endpoint heights change. Keep the route mesh on the GPU.
       roads.push({
         follow() {
-          const da = start.root.position.y - a.y,
-            db = end.root.position.y - b.y
-          for (let i = 0; i < heights.length; i++)
-            position.setY(i, heights[i] + T.MathUtils.lerp(da, db, uv.getX(i)))
-          position.needsUpdate = true
+          lift.set(start.root.position.y - a.y, end.root.position.y - b.y)
         },
         edge,
         line,
@@ -1227,7 +1233,7 @@ export function createWorld(
     const open = !!document.querySelector('[role=dialog]')
     if (open === dialogOpen) return
     dialogOpen = open
-    if (outer) changed()
+    changed()
   })
   dialogs.observe(document.body, { childList: true })
   const observer = new ResizeObserver(adjust)

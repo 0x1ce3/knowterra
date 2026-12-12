@@ -101,6 +101,7 @@ export function islandPosition(i: number, n: number, narrow: boolean, seed: numb
 // devices where WebGL limits lines to one physical pixel.
 export function seaCurrent(
   curve: T.QuadraticBezierCurve3,
+  lift: T.Vector2,
   clock: { value: number },
   coasts: Array<{ center: T.Vector3; radius: number }>,
   narrow: boolean,
@@ -137,9 +138,13 @@ export function seaCurrent(
   material.forceSinglePass = true
   material.onBeforeCompile = (shader) => {
     shader.uniforms.tideTime = clock
+    shader.uniforms.lift = { value: lift }
     shader.vertexShader =
-      'varying vec2 lane;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nlane=uv;')
+      'uniform vec2 lift; varying vec2 lane;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nlane=uv; transformed.y+=mix(lift.x,lift.y,uv.x);',
+      )
     shader.fragmentShader =
       'uniform float tideTime; varying vec2 lane;\n' +
       shader.fragmentShader.replace(
