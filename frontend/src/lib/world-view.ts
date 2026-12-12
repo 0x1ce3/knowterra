@@ -1,3 +1,4 @@
+import { worldLook } from './island-motion'
 import type { Island, District } from './island-plan'
 import {
   regrowth,
@@ -152,6 +153,8 @@ export function createWorld(
   const overviewClock = { value: 0 }
   let sky: HTMLCanvasElement | undefined
   let skySeed: number | undefined
+  const orientations = new Map<string, number>()
+  const upAxis = new T.Vector3(0, 1, 0)
   const lens = new T.PerspectiveCamera(30, 1, 0.1, 600)
   let viewCamera: T.Camera = camera
   // Retain the orbit target and pan/zoom semantics. Use a real perspective
@@ -171,6 +174,13 @@ export function createWorld(
     lens.quaternion.copy(camera.quaternion)
     lens.updateProjectionMatrix()
     lens.updateMatrixWorld()
+    if (sky) {
+      const s = new T.Spherical().setFromVector3(camera.position.clone().sub(controls.target))
+      const x = Math.sin(s.theta - Math.atan2(15, 85)) * 19 - controls.target.x * 0.12
+      const y = (s.phi - 0.99) * -16 - controls.target.z * 0.14
+      sky.style.scale = '1.22'
+      sky.style.translate = T.MathUtils.clamp(x, -11, 11) + '% ' + T.MathUtils.clamp(y, -10, 10) + '%'
+    }
     viewCamera = lens
   }
   const landscape = new T.Group()
@@ -284,6 +294,7 @@ export function createWorld(
     if (!interacting) return
     window.clearTimeout(settle)
     settle = window.setTimeout(() => {
+      if (gesture.active) return
       interacting = false
       changed()
     }, 150)
@@ -851,6 +862,7 @@ export function createWorld(
       .filter((it) => it.site.island)
       .map((it) => (it.root.visible ? it.detail : 'off'))
       .join('/')
+    host.dataset.angles = outer ? items.map((i) => i.root.rotation.y.toFixed(3)).join('/') : ''
     host.dataset.lens = outer ? 'perspective' : 'orthographic'
     host.dataset.renderedMap = map
     host.dataset.landscape = district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
@@ -994,6 +1006,7 @@ export function createWorld(
       changed()
       return
     }
+    gesture.cancel()
     signature = next
     const same = map === id
     const former = map,
@@ -1051,6 +1064,10 @@ export function createWorld(
       }
     }
     if (sky) {
+      if (!outer) {
+        sky.style.translate = ''
+        sky.style.scale = ''
+      }
       sky.hidden = !outer && !profile
       sky.style.opacity = outer ? '1' : '.37'
     }
@@ -1060,6 +1077,7 @@ export function createWorld(
     for (const site of sites) {
       const root = new T.Group()
       root.position.set(site.x, 0, site.z)
+      if (outer) root.rotation.y = orientations.get(site.id) ?? 0
       if (clay && grove && !bare)
         root.add(
           riverCrystal(
@@ -1080,7 +1098,13 @@ export function createWorld(
     arrange()
     trails()
     const target = restore ?? home()
-    if (!restore && (entering || fromDistrict) && district) {
+    if (entering && district && entering.rotation.y !== 0) {
+      target.eye
+        .copy(from.eye)
+        .sub(from.target)
+        .applyAxisAngle(upAxis, -entering.rotation.y)
+        .add(target.target)
+    } else if (!restore && (entering || fromDistrict) && district) {
       target.eye.copy(from.eye).sub(from.target).add(target.target)
     }
     controls.minZoom = Math.min(0.25, home().zoom * 0.6)
@@ -1094,18 +1118,26 @@ export function createWorld(
       let initialPose = { ...target, zoom: target.zoom * 0.81 }
       if (entering && district) {
         const ratio = overviewScale * entering.scale.x
-        const local = from.target.clone().sub(entering.position).divideScalar(ratio)
+        const local = from.target
+          .clone()
+          .sub(entering.position)
+          .applyAxisAngle(upAxis, -entering.rotation.y)
+          .divideScalar(ratio)
         initialPose = {
           target: local,
-          eye: from.eye.clone().sub(from.target).add(local),
+          eye: from.eye.clone().sub(from.target).applyAxisAngle(upAxis, -entering.rotation.y).add(local),
           zoom: from.zoom * ratio,
         }
       } else if (leaving) {
         const ratio = overviewScale * leaving.scale.x
-        const global = from.target.clone().multiplyScalar(ratio).add(leaving.position)
+        const global = from.target
+          .clone()
+          .multiplyScalar(ratio)
+          .applyAxisAngle(upAxis, leaving.rotation.y)
+          .add(leaving.position)
         initialPose = {
           target: global,
-          eye: from.eye.clone().sub(from.target).add(global),
+          eye: from.eye.clone().sub(from.target).applyAxisAngle(upAxis, leaving.rotation.y).add(global),
           zoom: from.zoom / ratio,
         }
       } else if (former && fromDistrict && district) initialPose = from
@@ -1149,7 +1181,7 @@ export function createWorld(
   }
   let sampled = -Infinity
   function move(e: PointerEvent) {
-    if (flight || e.buttons || e.pointerType === 'touch') return
+    if (gesture.active || flight || e.buttons || e.pointerType === 'touch') return
     if (e.timeStamp - sampled < 26 && Math.abs(e.movementX) + Math.abs(e.movementY) > 4) return
     sampled = e.timeStamp
 
@@ -1168,6 +1200,26 @@ export function createWorld(
     const id = at(e)
     if (id) travel(id)
   }
+  const gesture = worldLook(
+    canvas,
+    camera,
+    controls.target,
+    lens,
+    (e) => {
+      if (!outer || locked || flight || !controls.enabled || viewCamera !== lens) return undefined
+      previousPoint = null
+      const id = at(e)
+      hover(null)
+      return items.find((it) => it.site.id === id)?.root ?? null
+    },
+    (root) => {
+      if (root) {
+        const item = items.find((it) => it.root === root)
+        if (item) orientations.set(item.site.id, root.rotation.y)
+      } else controls.update()
+      moved()
+    },
+  )
   const observer = new ResizeObserver(adjust)
   observer.observe(host)
   controls.addEventListener('change', changed)
@@ -1204,12 +1256,18 @@ export function createWorld(
     },
     reset() {
       if (!locked) {
+        gesture.cancel()
+        if (outer) {
+          orientations.clear()
+          for (const item of items) item.root.rotation.y = 0
+        }
         viewChanged = false
         tween(home(), 380)
       }
     },
     dispose() {
       disposed = true
+      gesture.dispose()
       epoch++
       window.clearTimeout(ambient)
       cancelAnimationFrame(raf)
