@@ -12,7 +12,7 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-import { planIslands } from '@/lib/island-plan'
+import { ecologyFor, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
@@ -361,7 +361,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         }),
         ...scopes.get(map.id)!.visibleIds.map(id => project.progress[id]?.mastered ? 2 : project.progress[id]?.explored ? 1 : 0),
       ]
-      result.set(map.id, { ...base, progress })
+      result.set(map.id, { ...base, progress, ecology: ecologyFor(mapMetrics(map)) })
     }
     return result
   }, [islands, root, scopes, mapMetrics, project.progress])

@@ -8,6 +8,7 @@ export type Island = {
   slots: number[]
   seed: number
   progress?: number[]
+  ecology?: Ecology
 }
 export type District = { island: Island; region?: number; index: number }
 const presets: Pick<Island, 'climate' | 'landmark'>[] = [
@@ -65,3 +66,21 @@ export function planIslands(
   })
   return result
 }
+
+// Count the underlying learning nodes, not the visible slots: a district
+// with ten lessons must not have the same weight as a single crystal.
+export function ecologyFor({
+  explored,
+  mastered,
+  total,
+}: {
+  explored: number
+  mastered: number
+  total: number
+}) {
+  const coverage = total > 0 ? Math.min(1, Math.max(explored, mastered) / total) : 0
+  const mastery = total > 0 ? Math.min(1, mastered / total) : 0
+  const stage = coverage === 0 ? 0 : coverage <= 0.3 ? 1 : coverage <= 0.6 ? 2 : coverage < 1 ? 3 : 4
+  return { coverage, mastery, stage }
+}
+export type Ecology = ReturnType<typeof ecologyFor>

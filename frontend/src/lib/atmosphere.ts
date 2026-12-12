@@ -1,15 +1,27 @@
+import type { Ecology } from './island-plan'
 import * as T from 'three'
 import { seeded, tau } from '../asset-lab/parts'
 
 export type Climate = 'fjord' | 'mesa' | 'grove'
 // Transparent ribbons sit outside the playable area. World-space depth testing
 // hides the far halves behind the cliffs. No screen filter or animation loop.
-export function atmosphere(kind: Climate, clock: { value: number }, distant = false, paper = false) {
+export function atmosphere(
+  kind: Climate,
+  clock: { value: number },
+  distant = false,
+  paper = false,
+  life?: Ecology,
+  burst?: { value: number },
+) {
   const ice = kind === 'fjord',
     hot = kind === 'mesa'
   const group = new T.Group()
   const uniforms = {
     time: clock,
+    coverage: { value: life?.coverage ?? 0.5 },
+    mastery: { value: life?.mastery ?? 0 },
+    stage: { value: life?.stage ?? 2 },
+    burst: burst ?? { value: 1 },
     climate: { value: ice ? 1 : hot ? 2 : paper ? 3 : 0 },
     particleScale: { value: distant ? 0.34 : 1 },
     high: { value: new T.Color(paper ? '#fff1bb' : ice ? '#85ffe7' : hot ? '#fff0a5' : '#e1ffb2') },
@@ -42,7 +54,7 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
     depthWrite: false,
     blending: T.AdditiveBlending,
     vertexShader: `
-      uniform float time,rise,speed;
+      uniform float time,rise,speed,burst;
       varying vec2 v;
       void main(){
         float a=uv.x*6.2831853;
@@ -50,6 +62,7 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
         float t=uv.y;
         float w=sin(3.*a+time*.48)+.42*cos(7.*a-time*.67);
         float r=.054*w-.32*(t-.46)+.042*cos(5.*f);
+        r+=.15*burst*sin(3.14159*burst);
         vec3 p=vec3((15.31+11.*r)*cos(a),
           -1.14+.5*w+.53*sin(2.*f)+rise*(t-.36)*(.94+.27*cos(5.*a-time)),
           (12.46+9.*r)*sin(a));
@@ -58,7 +71,7 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
       }`,
     fragmentShader: `
       varying vec2 v;
-      uniform float time,speed,density;
+      uniform float time,speed,density,coverage,mastery,stage,burst;
       uniform vec3 high,low;
       void main(){
         float x=v.x-speed*time;
@@ -68,7 +81,14 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
         ${weather}
         float w=(.23+.77*smoothstep(-.52,1.1,sin(3.*x)+.36*sin(7.*x+.71)+.2*sin(11.*x)));
         float opacity=density*w*(mist+ray)*smoothstep(0.,.25,v.y)*(1.-smoothstep(.62,1.,v.y));
-        gl_FragColor=vec4(mix(low,high,clamp(.24+ray-.34*d,0.,1.)),opacity);
+        vec3 tint=mix(low,high,clamp(.24+ray-.34*d,0.,1.));
+        float wake=sin(3.14159*burst);
+        float edge=1.-smoothstep(.012,.06,abs(d-.20-.033*sin(x*12.)));
+        float crown=stage>=4.?edge*(.45+.43*mastery):0.;
+        vec3 finish=mastery>=1.?vec3(1.,.58,.085):vec3(.24,1.,.85);
+        tint=mix(tint,finish,min(1.,crown+wake));
+        opacity=opacity*(.79+.21*coverage+.76*wake)+crown*.76;
+        gl_FragColor=vec4(tint,opacity);
         #include <colorspace_fragment>
       }`,
   })
@@ -106,7 +126,7 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
       vertexShader: `
     varying vec2 v;
     varying float glow,style;
-    uniform float time,climate,particleScale;
+    uniform float time,climate,particleScale,stage,burst,coverage,mastery;
     void main(){
       float a=position.x,b=position.y,c=position.z;
       float t=time*(.78+.38*c);
@@ -147,6 +167,26 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
         shape=vec2(.24);
         glow=.5+.48*sin(2.*t+a);
       }
+      // Reuse the existing particle batch. Wisps disperse as the shore
+      // opens up. Golden wing pairs appear only in the final two stages.
+      if(c<.19&&stage<3.){
+        style=5.;
+        p=vec3(11.*cos(a+.09*time),1.3+1.4*b+.44*sin(t),9.7*sin(a+.09*time));
+        angle=.13*sin(t+a);
+        shape=vec2(5.6,1.48);
+        glow=.21*(1.-coverage)*(.71+.29*sin(t));
+      }else if(c<.15&&stage>=3.){
+        style=6.;
+        p=vec3(8.*cos(a+t*.27),3.+1.8*b+.62*sin(t*2.),6.8*sin(a+t*.27));
+        shape=vec2(.48*(.4+.6*abs(sin(5.*t+a))),.31);
+        angle=sin(t+a)*.55;
+        glow=.89;
+      }else if(b>.78&&burst<1.){
+        style=0.;
+        p=vec3(10.*burst*cos(a),1.+8.*sin(3.14159*burst)*b,8.*burst*sin(a));
+        shape=vec2(.48);
+        glow=sin(3.14159*burst);
+      }else glow*=.64+.36*coverage+.25*mastery;
       vec4 eye=modelViewMatrix*vec4(p,1.);
       eye.xy+=mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*(uv*shape)*particleScale;
       v=uv;
@@ -169,6 +209,14 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
        }else if(style==4.){
          color=vec3(1.,.71,.15);
          opacity=1.-smoothstep(.74,1.,abs(v.x)+v.y*v.y);
+       }
+       if(style==5.){
+         color=vec3(.43,.72,1.);
+         opacity=exp(-3.*v.x*v.x-6.*pow(abs(v.y-.17*sin(4.*v.x)),2.))*(1.-smoothstep(.66,1.,d));
+       }else if(style==6.){
+         color=vec3(1.,.74,.17);
+         vec2 wing=vec2(abs(v.x)-.44,v.y-.22);
+         opacity=1.-smoothstep(.34,.51,length(vec2(wing.x,wing.y-.75*wing.x)));
        }
        gl_FragColor=vec4(color,glow*opacity);
        #include <colorspace_fragment>

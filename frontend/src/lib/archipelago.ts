@@ -105,6 +105,7 @@ export function seaCurrent(
   clock: { value: number },
   coasts: Array<{ center: T.Vector3; radius: number }>,
   narrow: boolean,
+  flowRate = 1,
 ) {
   const pos: number[] = [],
     uv: number[] = [],
@@ -138,6 +139,7 @@ export function seaCurrent(
   material.forceSinglePass = true
   material.onBeforeCompile = (shader) => {
     shader.uniforms.tideTime = clock
+    shader.uniforms.flowRate = { value: flowRate }
     shader.uniforms.lift = { value: lift }
     shader.vertexShader =
       'uniform vec2 lift; varying vec2 lane;\n' +
@@ -146,17 +148,17 @@ export function seaCurrent(
         '#include <begin_vertex>\nlane=uv; transformed.y+=mix(lift.x,lift.y,uv.x);',
       )
     shader.fragmentShader =
-      'uniform float tideTime; varying vec2 lane;\n' +
+      'uniform float tideTime,flowRate; varying vec2 lane;\n' +
       shader.fragmentShader.replace(
         '#include <color_fragment>',
         `
    float x=lane.x, y=lane.y;
-   float flow=6.28318*(x*3.-tideTime*.44);
+   float flow=6.28318*(x*3.-tideTime*flowRate*.44);
    float band=y-.084*sin(flow);
    float crest=pow(.5+.5*cos(flow),10.);
    float thread=1.-smoothstep(.014,.095,abs(band));
    float wake=1.-smoothstep(.005,.048,abs(y+.26*sin(12.*x+tideTime*.81)));
-   float arrow=1.-smoothstep(.04,.16,abs(fract(x*4.-tideTime*.23)-.63+abs(y)*.72));
+   float arrow=1.-smoothstep(.04,.16,abs(fract(x*4.-tideTime*flowRate*.23)-.63+abs(y)*.72));
    float intensity=.37*exp(-5.*y*y)+.79*thread+.52*wake+crest*exp(-22.*band*band)+arrow*(1.-smoothstep(.08,.21,abs(y)));
    diffuseColor.a*=min(1.,intensity);
    diffuseColor.rgb+=vec3(.4,.35,.27)*crest;
@@ -220,12 +222,14 @@ export async function overviewIsland(
   clock: { value: number },
   weather: boolean,
   detail: Detail,
+  celebration?: { value: number },
 ) {
   const source = detail === 'near' ? full : detail === 'mid' ? middle : models
   const { scene } = await new GLTFLoader().loadAsync(source[island.landmark ?? island.climate])
   scene.traverse((o) => {
     if (o instanceof T.Mesh) {
       o.userData.unique = true
+      terrainLife(o, island)
       if (weather && detail === 'far') animateRelief(o, clock)
     }
   })
@@ -286,11 +290,12 @@ export async function overviewIsland(
       )
   }
   coastalReefs(p, island)
-  if (island.progress?.some(Boolean)) scene.add(regrowth(island))
+  if (island.progress?.some(Boolean)) grow(p, island, true)
   const gems = p.finish()
   gems.userData.unique = true
   scene.add(gems)
-  if (weather) scene.add(atmosphere(island.climate, clock, true, island.landmark === 'L02'))
+  if (weather)
+    scene.add(atmosphere(island.climate, clock, true, island.landmark === 'L02', island.ecology, celebration))
   scene.scale.setScalar(overviewScale)
   return scene
 }
@@ -299,18 +304,33 @@ export async function overviewIsland(
 // Both detail and overview share the same anchors and progress snapshot.
 export function regrowth(island: Island) {
   const p = new Parts()
+  grow(p, island, false)
+  const crown = p.finish()
+  crown.userData.unique = true
+  crown.material.emissive.setHex(0x381b0a)
+  return crown
+}
+
+function grow(p: Parts, island: Island, distant: boolean) {
   island.slots.forEach((slot, j) => {
     const stage = island.progress?.[j] ?? 0
     if (!stage) return
     const [x, y, z] = anchorsOf(island)[slot]
     const tint = island.climate === 'mesa' ? '#fd7950' : island.climate === 'fjord' ? '#84f9ff' : '#ffe693'
-    for (let k = 0; k < (stage === 2 ? 11 : 5); k++) {
-      const angle = k * 2.4,
+    const sprouts = distant ? (stage === 2 ? 5 : 3) : stage === 2 ? 11 : 5
+    for (let k = 0; k < sprouts; k++) {
+      const angle = k * ((2 * Math.PI) / sprouts),
         radius = 1.06 + 0.32 * Math.sin(3 * k)
       const a = x + radius * Math.cos(angle),
         b = z + radius * Math.sin(angle)
-      p.rock([a, y + 0.03, b], [0.25, 0.17, 0.19], '#20af87', angle)
-      p.add(new T.OctahedronGeometry(), tint, [a, y + 0.21, b], undefined, [0.15, 0.28, 0.15])
+      if (!distant) p.rock([a, y + 0.03, b], [0.25, 0.17, 0.19], '#20af87', angle)
+      p.add(
+        new T.OctahedronGeometry(),
+        tint,
+        [a, y + 0.21, b],
+        undefined,
+        distant ? [0.24, 0.46, 0.24] : [0.15, 0.28, 0.15],
+      )
     }
     if (stage === 2) {
       // A landmark grows out of the rim opposite the label, leaving the
@@ -335,14 +355,30 @@ export function regrowth(island: Island) {
           )
         }
       }
-      p.ring([x, y + 0.66, z], 1.09, 0.045, '#ffcd52')
+      if (!distant) p.ring([x, y + 0.66, z], 1.09, 0.045, '#ffcd52')
       p.add(new T.OctahedronGeometry(), '#fff2ac', [x, y + 2.72, z], undefined, [0.31, 0.49, 0.31])
     }
   })
-  const crown = p.finish()
-  crown.userData.unique = true
-  crown.material.emissive.setHex(0x552707)
-  return crown
+}
+
+// Keep terrain legible in every state. Let the learner's actions restore
+// warmth to the ground without muting labels, routes or crystal colors.
+export function terrainLife(mesh: T.Mesh, island: Island) {
+  const life = island.ecology
+  if (!life) return
+  const mat = mesh.material as T.MeshStandardMaterial
+  if (!mat.color) return
+  // GLTF groups may share a material. Apply the tint only once.
+  if (mat.userData.terrainLife) return
+  mat.userData.terrainLife = true
+  const light = life.coverage * 0.68 + life.mastery * 0.32
+  mat.color.multiply(new T.Color().setRGB(0.81 + 0.25 * light, 0.89 + 0.15 * light, 1 - 0.07 * light))
+  if (life.stage >= 3)
+    mat.emissive.add(
+      new T.Color(
+        island.climate === 'fjord' ? '#083854' : island.climate === 'mesa' ? '#532005' : '#114426',
+      ).multiplyScalar(0.28 * light),
+    )
 }
 
 // The shoals are part of the coast, not additional sites. Attach the same

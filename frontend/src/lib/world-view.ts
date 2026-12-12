@@ -5,6 +5,7 @@ import { skyDial, worldLook } from './island-motion'
 import type { Island, District } from './island-plan'
 import {
   regrowth,
+  terrainLife,
   detailAt,
   type Detail,
   coastalReefs,
@@ -141,6 +142,18 @@ export function createWorld(
   const previewStudy = terrain === 'grove' && !bare ? query.get('landmark') : null
   let showcase: ReturnType<typeof stageLandmark> | undefined
   let gained = false
+  // Only transitions observed in this session earn a burst. Keep it pending
+  // while a lesson dialog covers the scene. Reloaded completions stay quiet.
+  const bursts = new Map<string, { value: number }>()
+  let lastBurstFrame = 0
+  function celebrate(now: number) {
+    const dt = lastBurstFrame ? Math.min(0.08, (now - lastBurstFrame) / 1000) : 0
+    lastBurstFrame = now
+    for (const [id, burst] of bursts) {
+      burst.value = Math.min(1, burst.value + dt / 2.6)
+      if (burst.value >= 1) bursts.delete(id)
+    }
+  }
   const previewMarked = bare
     ? false
     : previewGrove
@@ -218,6 +231,12 @@ export function createWorld(
         freeInstance(model)
         return
       }
+      if (district) {
+        const island = district.island
+        model.traverse((o) => {
+          if (o instanceof T.Mesh) terrainLife(o, island)
+        })
+      }
       if (meadow && query.get('weather') !== 'off') clock = animateMeadow(model)
       landscape.add(model)
       if (district) {
@@ -239,7 +258,16 @@ export function createWorld(
         clock ??= { value: 0 }
       } else if (grove && !variant && !bare) landscape.add(folioTree())
       if (grove && clock && query.get('weather') !== 'off')
-        landscape.add(atmosphere(variant ?? 'grove', clock, false, study === 'L02'))
+        landscape.add(
+          atmosphere(
+            variant ?? 'grove',
+            clock,
+            false,
+            study === 'L02',
+            district?.island.ecology,
+            district ? bursts.get(district.island.id) : undefined,
+          ),
+        )
     } catch {
       if (!disposed && token === epoch) fail('asset')
     } finally {
@@ -369,6 +397,12 @@ export function createWorld(
           if (road.line.material instanceof T.LineDashedMaterial && road.edge.recommended)
             road.line.material.dashSize = 0.39 + 0.13 * Math.sin(now / 630)
       }
+      if (reduce.matches) {
+        for (const burst of bursts.values()) burst.value = 1
+        bursts.clear()
+      } else if (bursts.size && !dialogOpen && !document.hidden && !flight && host.dataset.phase === 'ready')
+        celebrate(now)
+      else lastBurstFrame = 0
       wildlife.update(now / 1000, liveWorld && !flight && query.get('wildlife') !== 'off')
       if (outer) {
         if (liveWorld) overviewClock.value = now / 1000
@@ -591,7 +625,13 @@ export function createWorld(
     const { site, root } = item
     try {
       const obj = site.island
-        ? await overviewIsland(site.island, overviewClock, query.get('weather') !== 'off', detail)
+        ? await overviewIsland(
+            site.island,
+            overviewClock,
+            query.get('weather') !== 'off',
+            detail,
+            bursts.get(site.island.id),
+          )
         : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
             status: site.status,
             id: site.family ?? 'K02',
@@ -974,6 +1014,7 @@ export function createWorld(
             overviewClock,
             items.map(({ root }) => ({ center: root.position, radius: 4.12 * root.scale.x })),
             width < 640,
+            (start.site.island?.ecology?.stage ?? 0) >= 2 ? 1.38 : 1,
           )
         : new T.Line(
             new T.BufferGeometry().setFromPoints(curve.getPoints(40)),
@@ -1027,6 +1068,21 @@ export function createWorld(
         (s) =>
           s.status === 'complete' && items.some((i) => i.site.id === s.id && i.site.status !== 'complete'),
       )
+    if (same && !reduce.matches) {
+      for (const site of sites) {
+        const island = site.island ?? site.district?.island
+        if (!island?.ecology) continue
+        const old = items.find((i) => i.site.id === site.id)?.site
+        const prior = old?.island ?? old?.district?.island
+        if (!prior?.ecology || prior.id !== island.id) continue
+        if (
+          (prior.ecology.stage < 4 && island.ecology.stage === 4) ||
+          (prior.ecology.mastery < 1 && island.ecology.mastery === 1)
+        ) {
+          bursts.set(island.id, { value: 0 })
+        }
+      }
+    }
     map = id
     epoch++
     if (!same) selected = null
@@ -1035,6 +1091,9 @@ export function createWorld(
     district = sites[0]?.district
     outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
     const profile = district?.island
+    host.dataset.ecology = (profile ? [profile] : sites.map((s) => s.island))
+      .map((i) => (i?.ecology ? i.ecology.stage + (i.ecology.mastery === 1 ? '*' : '') : ''))
+      .join('/')
     variant = profile ? (profile.climate === 'grove' ? null : profile.climate) : previewVariant
     study = profile ? (profile.landmark ?? null) : previewStudy
     grove = !!profile || previewGrove
