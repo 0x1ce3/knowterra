@@ -27,15 +27,20 @@ def build(stem,subject=None,mid=False):
     for o in land:
         if o.name in ('Seeds','Breeze','Mist','Ford'):continue
         objects.append((o,.64 if mid else .29 if o.name!='Woodland' else .38))
+    living=subject is not None and not mid
     if subject:
         whale=subject=='L01'
         matrix=offset(.39,1.32 if whale else 1.39,-1.28)@Matrix.Rotation(.18 if whale else -.16,4,'Z')
         for o in load(subject+'-far'):
-            if o.name in ('Starlight','Droplets','PageLeft','PageRight'):continue
+            if o.name in ('Starlight','Droplets'):continue
+            if not living and o.name.startswith('Page'):continue
             local=Matrix.Identity(4)
             if o.name.startswith('Fin'):
                 s=1 if o.name=='FinNear' else -1
                 local=offset(-.48,2.498,.09+s*1.09)@Matrix.Rotation(.22*s,4,'X')
+            if o.name.startswith('Page'):
+                side=1 if o.name=='PageRight' else -1
+                local=offset(2.1*side,1.285,0)@Matrix.Rotation(.27*side,4,'Y')
             if o.name=='Whale':local=offset(0,.118,0)
             o.matrix_world=matrix@local@o.matrix_world
             objects.append((o,.87 if mid else .52))
@@ -50,6 +55,24 @@ def build(stem,subject=None,mid=False):
         mod.ratio=ratio
         mod.use_collapse_triangulate=True
         bpy.ops.object.modifier_apply(modifier=mod.name)
+        if living:
+            # Preserve motion weights through the mesh join. Positive values
+            # lift the whale and fins, negative bands identify foliage and paper.
+            sway=o.data.attributes.new('_SWAY','FLOAT','POINT')
+            for v in o.data.vertices:
+                x,depth,height=v.co
+                weight=0
+                if o.name=='Whale':
+                    weight=.18+.095*max(0,x-.75)
+                elif o.name.startswith('Fin'):
+                    weight=.18+.24*abs(depth)
+                elif o.name=='Flight':
+                    weight=-1
+                elif o.name.startswith('Page'):
+                    weight=-2-abs(x)
+                elif o.name=='Woodland' and height>1:
+                    weight=-4
+                sway.data[v.index].value=weight
     if len(objects)>1:bpy.ops.object.join()
     obj=bpy.context.object
     obj.data.validate(clean_customdata=False)
@@ -58,7 +81,7 @@ def build(stem,subject=None,mid=False):
     key=('mid-' if mid else '')+(subject or stem)
     print('LOD',key,len(obj.data.polygons),flush=True)
     bpy.ops.export_scene.gltf(filepath=str(out/('atlas-'+key+'.glb')),use_selection=True,
-       export_format='GLB',export_vertex_color='ACTIVE',export_normals=False,export_animations=False)
+       export_format='GLB',export_attributes=living,export_vertex_color='ACTIVE',export_normals=False,export_animations=False)
 
 
 def paper_cape():
@@ -87,13 +110,16 @@ def paper_cape():
 
 
 from mathutils import Vector
-if '--mid-only' not in sys.argv:
+if '--living-only' in sys.argv:
+    build('grove','L01')
+    build('paper-cape','L02')
+elif '--mid-only' not in sys.argv:
     if '--paper-only' not in sys.argv:
         for land in ('fjord','mesa','grove'):build(land)
         build('grove','L01')
     paper_cape()
     build('paper-cape','L02')
-if '--paper-only' not in sys.argv:
+if '--living-only' not in sys.argv and '--paper-only' not in sys.argv:
     for land in ('fjord','mesa','grove'):build(land,mid=True)
     build('grove','L01',True)
-build('paper-cape','L02',True)
+if '--living-only' not in sys.argv:build('paper-cape','L02',True)

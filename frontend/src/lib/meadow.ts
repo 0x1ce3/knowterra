@@ -4,6 +4,7 @@ import * as T from 'three'
 const effects: Record<string, string> = {
   Seeds:
     'transformed += vec3(.36*sin(uTime*.66+position.z), .18*cos(position.x+uTime), .16*sin(position.x+uTime*.8));',
+  Woodland: 'transformed.x += .067*sin(1.7*uTime+.43*position.z)*smoothstep(1.4,4.25,position.y);',
   Breeze: 'transformed.x += 0.042 * sin(uTime*1.9+position.z*.94+position.x*.62);',
   Mist: 'transformed.y += .034*sin(uTime*3.4+position.x*21.);',
   Current: `
@@ -20,7 +21,7 @@ export function animateMeadow(model: T.Group) {
     if (!(o instanceof T.Mesh) || !effects[o.name]) return
     const material: T.MeshStandardMaterial = o.material.clone()
     o.material = material
-    material.side = T.DoubleSide
+    if(o.name!=='Woodland')material.side = T.DoubleSide
     if (o.name === 'Seeds') material.emissive.setHex(0xffe888)
     const water = o.name === 'Cascade' || o.name === 'Current'
     if (water) {

@@ -46,6 +46,22 @@ export function stageLandmark(
       stars.material = stars.material.clone()
       stars.material.emissive.setHex(0xffbc48)
       stars.material.emissiveIntensity = 0.25 + explored * 0.26
+      // Keep the stars on the same skin as the tail without extra geometry.
+      body.material = body.material.clone()
+      for (const surface of [body, stars]) {
+        const mat: T.MeshStandardMaterial = surface.material
+        mat.customProgramCacheKey = () => 'whale-fluke'
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.tick = time
+          shader.vertexShader = 'uniform float tick;\n' + shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            float flex = smoothstep(.7, 2.8, position.x);
+            transformed.y += .22 * flex * sin(tick * 1.32 - .65);
+            transformed.z += .16 * flex * sin(tick * 1.32 + .74);`,
+          )
+        }
+      }
       const drops = part('Droplets')
       drops.frustumCulled = false
       drops.material = drops.material.clone()

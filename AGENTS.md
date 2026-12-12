@@ -73,6 +73,10 @@ Task-book hard constraint 8 applies to every lesson-generation BLOCK rule. When 
 
 Freeze a clean Git commit before online lesson acceptance. Record the commit in every draft and report, and leave tracked code unchanged until the batch ends. Any subsequent code change requires a new acceptance round. Report how many nodes entered writing, terminal failures by stage, and the rejected-draft numerator and readable-response denominator.
 
+## Frontend performance checks
+
+For changes affecting the interactive world, compare the same course, viewport and rendering resolution before and after. Count actual WebGL renders, not animation callbacks or video frames. Report idle, drag and release FPS, p95 frame intervals, geometry and texture counts, and any long frames. Target 60 FPS on the reference desktop and 30 FPS on constrained hardware. Identify emulated viewports separately from physical devices. Check that orbiting keeps the same resolution and models, that repeated navigation releases assets and that reduced motion, hidden tabs and dialogs suspend ambient work.
+
 ## Git Workflow
 
 - Active initial v1 development is currently consolidated on `main`.

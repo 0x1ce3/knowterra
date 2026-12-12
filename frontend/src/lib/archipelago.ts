@@ -182,6 +182,39 @@ export function detailAt(px: number, previous?: Detail): Detail {
   if (px >= (previous === 'mid' ? 237 : 278)) return 'mid'
   return px < (previous === 'horizon' ? 112 : 92) ? 'horizon' : 'far'
 }
+// Blender stores per-vertex motion on the merged mesh. Static rock and
+// building foundations have zero weight and cannot drift off their anchors.
+function animateRelief(mesh: T.Mesh, clock: { value: number }) {
+  if (!mesh.geometry.hasAttribute('_sway')) return
+  const material = mesh.material as T.MeshStandardMaterial
+  material.customProgramCacheKey = () => 'coast-sway-v1'
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.coastTime = clock
+    shader.vertexShader =
+      'attribute float _sway; uniform float coastTime;\n' +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `
+      #include <begin_vertex>
+      float t=coastTime;
+      if(_sway>0.){
+        float dive=sin(1.22*t);
+        transformed.y+=.18*dive+(_sway-.18)*sin(t*1.22-.65);
+        transformed.z+=.35*max(_sway-.20,0.)*sin(t*1.22+.74);
+      }else if(_sway< -3.5){
+        transformed.x+=.057*sin(t*1.7+position.z*.43)*smoothstep(.4,3.,position.y);
+      }else if(_sway< -1.5){
+        float edge=-_sway-2.;
+        transformed.y+=edge*.32*sin(t*1.34+sign(position.x)*1.4+.18*position.z);
+      }else if(_sway<0.){
+        transformed.y+=.27*sin(1.38*t);
+        transformed.x+=.18*sin(1.38*t+.8);
+      }
+    `,
+      )
+  }
+}
+
 export async function overviewIsland(
   island: Island,
   clock: { value: number },
@@ -191,7 +224,10 @@ export async function overviewIsland(
   const source = detail === 'near' ? full : detail === 'mid' ? middle : models
   const { scene } = await new GLTFLoader().loadAsync(source[island.landmark ?? island.climate])
   scene.traverse((o) => {
-    if (o instanceof T.Mesh) o.userData.unique = true
+    if (o instanceof T.Mesh) {
+      o.userData.unique = true
+      if (weather && detail === 'far') animateRelief(o, clock)
+    }
   })
   if (detail === 'near') {
     animateMeadow(scene)

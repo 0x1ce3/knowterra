@@ -350,16 +350,17 @@ export function createWorld(
         (clock ||
           items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
           roads.some((r) => r.edge.recommended)))
-    if (liveWorld) {
+    const paced = liveWorld || (motion && clock && !dialogOpen)
+    if (paced) {
       if (now + 0.5 < nextWorldFrame) {
         request()
         return
       }
       nextWorldFrame = (now - nextWorldFrame >= frameMs ? now : nextWorldFrame) + frameMs
     } else nextWorldFrame = 0
-    const delay = clock ? (width < 640 ? 76 : 48) : 86
+    const delay = 86
     const obscured = (clock || outer) && dialogOpen
-    if (dirty || liveWorld || (motion && !obscured && now - last >= delay - 6)) {
+    if (dirty || paced || (motion && !obscured && now - last >= delay - 6)) {
       if (clock) clock.value = motion ? now / 1000 : 0
       if (motion && !outer) {
         for (const item of items)
@@ -386,7 +387,7 @@ export function createWorld(
       last = now
       dirty = false
     }
-    if (flight || liveWorld) request()
+    if (flight || paced) request()
     else if (motion && !ambient && !obscured)
       ambient = window.setTimeout(
         () => {

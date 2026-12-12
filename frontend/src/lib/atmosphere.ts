@@ -10,6 +10,8 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
   const group = new T.Group()
   const uniforms = {
     time: clock,
+    climate: { value: ice ? 1 : hot ? 2 : paper ? 3 : 0 },
+    particleScale: { value: distant ? 0.34 : 1 },
     high: { value: new T.Color(paper ? '#fff1bb' : ice ? '#85ffe7' : hot ? '#fff0a5' : '#e1ffb2') },
     low: { value: new T.Color(paper ? '#e57aa0' : ice ? '#786cff' : hot ? '#ff752f' : '#43cdb2') },
     rise: { value: ice ? 4.25 : hot ? 1.6 : 1.92 },
@@ -76,7 +78,7 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
   const particles = new T.BufferGeometry()
   const positions: number[] = [],
     uv: number[] = []
-  for (let i = 0; i < (distant ? 8 : 64); i++) {
+  for (let i = 0; i < (distant ? 36 : 112); i++) {
     const a = rng() * tau,
       b = rng(),
       c = rng()
@@ -103,25 +105,72 @@ export function atmosphere(kind: Climate, clock: { value: number }, distant = fa
       blending: T.AdditiveBlending,
       vertexShader: `
     varying vec2 v;
-    varying float glow;
-    uniform float speed,time;
+    varying float glow,style;
+    uniform float time,climate,particleScale;
     void main(){
-      float a=position.x+time*speed*(.72+.46*position.y);
-      float r=(position.z-.5)*3.4;
-      vec3 p=vec3(cos(a)*(15.3+r),-1.+.95*sin(a*3.+time*.51)+3.*(position.y-.5),sin(a)*(12.4+r));
+      float a=position.x,b=position.y,c=position.z;
+      float t=time*(.78+.38*c);
+      float phase=fract(b+t*.127);
+      float fade=smoothstep(0.,.16,phase)*(1.-smoothstep(.75,1.,phase));
+      float r=sqrt(c);
+      float angle=0.;
+      vec2 shape=vec2(1.);
+      vec3 p=vec3(12.6*r*cos(a),2.25+2.7*b,10.5*r*sin(a));
+      style=climate;
+      glow=fade;
+      if(climate==1.){
+        // Falling ice, each flake tracing its own crosswind.
+        p.y=8.4-8.*phase;
+        p.x+=1.5*sin(phase*3.2+a)+phase*2.;
+        p.z+=.7*cos(t*.7+a);
+        shape=vec2(.064+.087*b);
+        glow*=.78+.22*sin(4.*t+a);
+      }else if(climate==2.){
+        // Low, elongated gusts passing over the terraces.
+        p.x=27.*(phase-.5);
+        p.y=1.25+2.45*c+.48*sin(a+phase*8.);
+        p.z=10.5*cos(a)+sin(phase*5.+a);
+        shape=vec2(.36+.66*c,.052+.036*b);
+        vec2 wind=(modelViewMatrix*vec4(1.,.07*cos(a+phase*8.),.14,0.)).xy;
+        angle=atan(wind.y,wind.x);
+        glow*=.59;
+      }else if(b<.38){
+        // A small number of tumbling leaves, or gold flecks above the folio.
+        p.x+=2.8*sin(a+phase*2.4);
+        p.y=6.9-phase*6.;
+        p.z+=1.45*cos(t+a);
+        angle=a+t*1.57;
+        shape=vec2(.18+.06*c,.04+.072*abs(sin(t*2.+a)));
+        style=4.;
+      }else{
+        p+=vec3(sin(t+a),.68*cos(1.7*t+a),sin(.78*t+2.*a));
+        shape=vec2(.24);
+        glow=.5+.48*sin(2.*t+a);
+      }
       vec4 eye=modelViewMatrix*vec4(p,1.);
-      glow=.46+.44*sin(position.x*6.+time*1.34);
-      eye.xy+=uv*(.065+.102*position.y)*(.55+glow);
+      eye.xy+=mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*(uv*shape)*particleScale;
       v=uv;
       gl_Position=projectionMatrix*eye;
     }`,
       fragmentShader: `
-      varying float glow;
+      varying float glow,style;
       uniform vec3 high;
       varying vec2 v;
       void main(){
        float d=length(v);
-       gl_FragColor=vec4(high,glow*(exp(-14.*d*d)+.25*max(0.,1.-d)));
+       vec3 color=high;
+       float opacity=exp(-12.*d*d)+.26*max(0.,1.-d);
+       if(style==1.){
+         color=vec3(.75,.93,1.);
+         opacity=1.-smoothstep(.18,.87,d);
+       }else if(style==2.){
+         color=vec3(1.,.56,.12);
+         opacity=exp(-6.*v.y*v.y)*(1.-smoothstep(.08,1.,abs(v.x)));
+       }else if(style==4.){
+         color=vec3(1.,.71,.15);
+         opacity=1.-smoothstep(.74,1.,abs(v.x)+v.y*v.y);
+       }
+       gl_FragColor=vec4(color,glow*opacity);
        #include <colorspace_fragment>
       }`,
     }),
