@@ -1,3 +1,4 @@
+import { starRay } from './star-ray'
 import { cloudSea, sunrise } from './cloud-sea'
 import { placeCoast } from './island-drift'
 import { skyDial, worldLook } from './island-motion'
@@ -98,6 +99,7 @@ export function createWorld(
   renderer.toneMappingExposure = 1.31
   const camera = new T.OrthographicCamera(-10, 10, 10, -10, 0.1, 600)
   const scene = new T.Scene()
+  const wildlife = starRay(scene)
   const floats = new Map<T.Group, ReturnType<typeof placeCoast>>()
   const controls = new OrbitControls(camera, canvas)
   controls.mouseButtons = { LEFT: T.MOUSE.PAN, MIDDLE: T.MOUSE.DOLLY, RIGHT: T.MOUSE.ROTATE }
@@ -355,6 +357,7 @@ export function createWorld(
           if (road.line.material instanceof T.LineDashedMaterial && road.edge.recommended)
             road.line.material.dashSize = 0.39 + 0.13 * Math.sin(now / 630)
       }
+      wildlife.update(now / 1000, liveWorld && !flight && query.get('wildlife') !== 'off')
       if (outer) {
         if (liveWorld) overviewClock.value = now / 1000
         if (reduce.matches) overviewClock.value = 0
@@ -490,6 +493,11 @@ export function createWorld(
         floats.set(root, placeCoast(root, site.id, seed))
         root.scale.setScalar(site.island ? relief(i, items.length, width < 640) : 1)
       })
+      if (items.length)
+        wildlife.route(
+          items.map((item) => item.root),
+          width < 640,
+        )
       return
     }
     let row = 0,
@@ -1283,6 +1291,7 @@ export function createWorld(
       document.removeEventListener('visibilitychange', changed)
       reduce.removeEventListener('change', changed)
       clean()
+      wildlife.dispose()
       clouds?.dispose()
       dial.geometry.dispose()
       dial.material.dispose()
