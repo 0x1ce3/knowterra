@@ -7,10 +7,8 @@ type Turn = {
   island?: T.Group
   angle: number
   radius: number
-  eye: T.Vector3
   bearing: number
   polar: number
-  distance: number
 }
 
 // Keep OrbitControls for pan, wheel and touch. Capture only right-button
@@ -19,7 +17,6 @@ export function worldLook(
   canvas: HTMLCanvasElement,
   camera: T.OrthographicCamera,
   target: T.Vector3,
-  lens: T.PerspectiveCamera,
   begin: (event: PointerEvent) => T.Group | null | undefined,
   change: (island?: T.Group) => void,
 ) {
@@ -39,13 +36,11 @@ export function worldLook(
       island: island ?? undefined,
       angle: island?.rotation.y ?? 0,
       radius: s.radius,
-      eye: lens.position.clone(),
-      distance: lens.position.distanceTo(target),
       bearing: s.theta,
       polar: s.phi,
     }
     canvas.style.cursor = 'grabbing'
-    canvas.dataset.gesture = island ? 'island' : 'look'
+    canvas.dataset.gesture = island ? 'island' : 'orbit'
   }
   function move(e: PointerEvent) {
     if (!turn || e.pointerId !== turn.pointer) return
@@ -59,16 +54,11 @@ export function worldLook(
     if (turn.island) {
       turn.island.rotation.y = turn.angle + dx * Math.PI * 2
     } else {
-      // Aim from the observer's eye with a small sideways truck for parallax.
-      const yaw = turn.bearing + dx * T.MathUtils.degToRad(lens.fov) * lens.aspect * 0.92
-      const pitch = T.MathUtils.clamp(turn.polar + dy * T.MathUtils.degToRad(lens.fov), 0.53, 1.15)
-      const axis = new T.Vector3().setFromSphericalCoords(1, pitch, yaw)
-      const side = new T.Vector3(Math.cos(turn.bearing), 0, -Math.sin(turn.bearing))
-      target
-        .copy(turn.eye)
-        .addScaledVector(axis, -turn.distance)
-        .addScaledVector(side, -dx * 1.4)
-      camera.position.copy(target).addScaledVector(axis, turn.radius)
+      // Keep the user's panned pivot fixed. The eye travels around it, so
+      // near and far coasts exchange places even across repeated full turns.
+      const yaw = turn.bearing - dx * Math.PI * 2
+      const pitch = T.MathUtils.clamp(turn.polar - dy * 2.35, 0.25, 1.31)
+      camera.position.setFromSphericalCoords(turn.radius, pitch, yaw).add(target)
     }
     change(turn.island)
   }
@@ -103,4 +93,37 @@ export function worldLook(
       window.removeEventListener('blur', cancel)
     },
   }
+}
+
+// World-space markings give the eye a fixed reference as the camera orbits.
+export function skyDial() {
+  const points: number[] = []
+  const segment = (a: number, b: number, r: number, s: number) => {
+    points.push(Math.cos(a) * r, -2.8, Math.sin(a) * r, Math.cos(b) * s, -2.8, Math.sin(b) * s)
+  }
+  const unit = Math.PI / 180
+  for (let i = 0; i < 360; i++) {
+    const angle = i * unit
+    for (const radius of [15.8, 16.1, 20.6, 27.5]) {
+      if (radius === 20.6 && i % 90 > 65) continue
+      segment(angle, angle + unit, radius, radius)
+    }
+    if (i % 2 === 0) segment(angle, angle, 16.1, 16.1 + (i % 30 === 0 ? 1 : i % 10 === 0 ? 0.48 : 0.17))
+    if (i % 45 === 0) segment(angle, angle, 19, 28.4)
+  }
+  const geometry = new T.BufferGeometry()
+  geometry.setAttribute('position', new T.Float32BufferAttribute(points, 3))
+  const dial = new T.LineSegments(
+    geometry,
+    new T.LineBasicMaterial({
+      color: 0xffecbf,
+      transparent: true,
+      opacity: 0.39,
+      depthWrite: false,
+      toneMapped: false,
+    }),
+  )
+  dial.layers.set(1)
+  dial.renderOrder = -10
+  return dial
 }

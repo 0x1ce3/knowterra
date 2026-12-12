@@ -66,7 +66,7 @@ export function islandDrift(
       if (visible.some((e) => e.w <= 0 || e.h <= 0) || visible.reduce((n, e) => n + e.w * e.h, 0) > 10000000)
         return
       const roads = routes.filter((r) => r.line.visible)
-      // All coasts share a minute-long timeline but complete 4–6 independent cycles.
+      // All coasts share a minute-long timeline but complete 5–7 independent cycles.
       const waves = new Map<string, (t: number) => number>()
       const animate = (node: HTMLElement, frame: (t: number) => Keyframe) => {
         const keys = Array.from({ length: 241 }, (_, i) => frame(i / 240))
@@ -79,10 +79,12 @@ export function islandDrift(
         const ratio = renderer.getPixelRatio()
         renderer.setScissor(l / ratio, (source.height - u - h) / ratio, w / ratio, h / ratio)
         renderer.setScissorTest(true)
+        lens.layers.disable(1)
         try {
           renderer.render(scene, lens)
           ctx.drawImage(source, l, u, w, h, 0, 0, w, h)
         } finally {
+          lens.layers.enable(1)
           renderer.setScissorTest(false)
         }
       }
@@ -116,9 +118,9 @@ export function islandDrift(
             (n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0,
             site.island!.seed,
           )
-          const amplitude = (width < 640 ? 3 : 5) + (seed % 3)
+          const amplitude = (width < 640 ? 6 : 12) + (seed % 4)
           const phase = ((seed % 100) / 100) * Math.PI * 2
-          const wave = (t: number) => amplitude * Math.sin(t * Math.PI * 2 * (4 + (seed % 3)) + phase)
+          const wave = (t: number) => amplitude * Math.sin(t * Math.PI * 2 * (5 + (seed % 3)) + phase)
           waves.set(site.id, wave)
           const label = labels.get(site.id)
           for (const node of label ? [surface, label] : [surface]) {

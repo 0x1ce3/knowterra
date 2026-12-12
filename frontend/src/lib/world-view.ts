@@ -1,5 +1,5 @@
 import { islandDrift } from './island-drift'
-import { worldLook } from './island-motion'
+import { skyDial, worldLook } from './island-motion'
 import type { Island, District } from './island-plan'
 import {
   regrowth,
@@ -158,6 +158,9 @@ export function createWorld(
   const orientations = new Map<string, number>()
   const upAxis = new T.Vector3(0, 1, 0)
   const lens = new T.PerspectiveCamera(30, 1, 0.1, 600)
+  const dial = skyDial()
+  scene.add(dial)
+  lens.layers.enable(1)
   let viewCamera: T.Camera = camera
   // Retain the orbit target and pan/zoom semantics. Use a real perspective
   // projection for the archipelago, including picking and label projection.
@@ -178,8 +181,8 @@ export function createWorld(
     lens.updateMatrixWorld()
     if (sky) {
       const s = new T.Spherical().setFromVector3(camera.position.clone().sub(controls.target))
-      const x = Math.sin(s.theta - Math.atan2(15, 85)) * 19 - controls.target.x * 0.12
-      const y = (s.phi - 0.99) * -16 - controls.target.z * 0.14
+      const x = Math.sin(s.theta - Math.atan2(15, 85)) * 8 - controls.target.x * 0.12
+      const y = (s.phi - 0.99) * -11 - controls.target.z * 0.14
       sky.style.scale = '1.22'
       sky.style.translate = T.MathUtils.clamp(x, -11, 11) + '% ' + T.MathUtils.clamp(y, -10, 10) + '%'
     }
@@ -392,7 +395,7 @@ export function createWorld(
     }
     if (immersive() && !overview) {
       const target = new T.Vector3(0, 0.34, 0.65)
-      const zoom = Math.min(width / 24.2, height / 14.5) / scale
+      const zoom = Math.min(width / 28.8, height / 17.7) / scale
       return { target, eye: target.clone().add(new T.Vector3(15, 55, 85)), zoom }
     }
     if (clay) {
@@ -888,6 +891,9 @@ export function createWorld(
     host.dataset.renderedMap = map
     host.dataset.landscape = district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
     host.dataset.phase = pending || flight || waitingForGround ? 'loading' : 'ready'
+    host.dataset.orbit = [controls.getAzimuthalAngle(), controls.getPolarAngle()]
+      .map((v) => v.toFixed(3))
+      .join('/')
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
     host.dataset.routes = String(roads.filter((r) => r.line.visible).length)
     host.dataset.frames = String(renderer.info.render.frame)
@@ -1068,7 +1074,9 @@ export function createWorld(
         sites.every((site) => !site.terrain && clearings.has(site.id)))
     renderer.toneMapping = (meadow && clay) || outer ? T.NeutralToneMapping : T.AgXToneMapping
     renderer.toneMappingExposure = (meadow && clay) || outer ? 0.87 : 1.31
-    controls.minPolarAngle = clay ? 0.001 : 0.53
+    controls.minPolarAngle = outer ? 0.25 : clay ? 0.001 : 0.53
+    controls.maxPolarAngle = outer ? 1.31 : 1.15
+    dial.visible = outer && query.get('weather') !== 'off'
     if ((outer || profile) && query.get('weather') !== 'off') {
       const seed = profile?.seed ?? sites.find((s) => s.island)?.island?.seed ?? 0
       if (!sky || seed !== skySeed) {
@@ -1225,11 +1233,10 @@ export function createWorld(
     canvas,
     camera,
     controls.target,
-    lens,
     (e) => {
       if (!outer || locked || flight || !controls.enabled || viewCamera !== lens) return undefined
       previousPoint = null
-      const id = at(e)
+      const id = e.shiftKey ? at(e) : null
       hover(null)
       return items.find((it) => it.site.id === id)?.root ?? null
     },
@@ -1313,6 +1320,8 @@ export function createWorld(
       document.removeEventListener('visibilitychange', changed)
       reduce.removeEventListener('change', changed)
       clean()
+      dial.geometry.dispose()
+      dial.material.dispose()
       lib.dispose()
       renderer.dispose()
       pulses.forEach((dot) => dot.remove())
