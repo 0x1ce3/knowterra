@@ -1,3 +1,4 @@
+import { cloudSea, sunrise } from './cloud-sea'
 import { islandDrift } from './island-drift'
 import { skyDial, worldLook } from './island-motion'
 import type { Island, District } from './island-plan'
@@ -109,7 +110,7 @@ export function createWorld(
   controls.zoomToCursor = true
   for (const [color, intensity, x, y, z] of [
     [0xffebcc, 3, -5, 10, 7],
-    [0xffdb9e, 2.75, -2, 6, -5],
+    [0xffdb9e, 2.75, sunrise.x, sunrise.y, sunrise.z],
     [0x87cfff, 1.62, -3, -6, 4],
     [0xc8e8ff, 1.35, 7, 5, 4],
   ]) {
@@ -158,6 +159,7 @@ export function createWorld(
   const orientations = new Map<string, number>()
   const upAxis = new T.Vector3(0, 1, 0)
   const lens = new T.PerspectiveCamera(30, 1, 0.1, 600)
+  let clouds: ReturnType<typeof cloudSea> | undefined
   const dial = skyDial()
   scene.add(dial)
   lens.layers.enable(1)
@@ -1077,8 +1079,17 @@ export function createWorld(
     controls.minPolarAngle = outer ? 0.25 : clay ? 0.001 : 0.53
     controls.maxPolarAngle = outer ? 1.31 : 1.15
     dial.visible = outer && query.get('weather') !== 'off'
+    if (clouds) clouds.group.visible = false
     if ((outer || profile) && query.get('weather') !== 'off') {
       const seed = profile?.seed ?? sites.find((s) => s.island)?.island?.seed ?? 0
+      if (outer && query.get('clouds') !== 'off') {
+        if (!clouds || clouds.seed !== seed) {
+          clouds?.dispose()
+          clouds = cloudSea(seed)
+          scene.add(clouds.group)
+        }
+        clouds.group.visible = true
+      }
       if (!sky || seed !== skySeed) {
         sky?.remove()
         sky = skyRiver(seed)
@@ -1320,6 +1331,7 @@ export function createWorld(
       document.removeEventListener('visibilitychange', changed)
       reduce.removeEventListener('change', changed)
       clean()
+      clouds?.dispose()
       dial.geometry.dispose()
       dial.material.dispose()
       lib.dispose()
