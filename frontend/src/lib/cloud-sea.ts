@@ -8,7 +8,7 @@ export function cloudSea(seed: number) {
   const random = seeded(seed ^ 0x92ae1)
   const group = new T.Group()
   const formations: T.InstancedMesh[] = []
-  function batch(geometry: T.BufferGeometry, mountains: boolean) {
+  function batch(geometry: T.BufferGeometry) {
     const transforms: T.Matrix4[] = []
     const helper = new T.Object3D()
     function add(x: number, y: number, z: number, w: number, h: number, d: number, angle: number) {
@@ -20,7 +20,7 @@ export function cloudSea(seed: number) {
     }
     function finish() {
       const material = new T.ShaderMaterial({
-        uniforms: { sun: { value: sunrise.clone().normalize() }, mountains: { value: mountains } },
+        uniforms: { sun: { value: sunrise.clone().normalize() } },
         vertexShader: `
           varying vec3 n;
           varying vec3 world;
@@ -33,31 +33,16 @@ export function cloudSea(seed: number) {
           }`,
         fragmentShader: `
           uniform vec3 sun;
-          uniform bool mountains;
           varying vec3 n;
           varying vec3 world;
           void main(){
             vec3 N=normalize(n);
             float light=dot(N,sun);
             float dawn=smoothstep(-.7,1.,dot(normalize(world.xz),normalize(sun.xz)));
-            float top=smoothstep(-13.,-3.,world.y);
-            vec3 shade=mix(vec3(.115,.16,.48),vec3(.29,.26,.61),dawn);
-            vec3 high=mix(vec3(.55,.83,1.),vec3(1.,.765,.69),dawn);
-            vec3 mid=mix(vec3(.25,.52,.84),vec3(.64,.52,.85),dawn);
-            vec3 c=mix(shade,mid,smoothstep(-.45,.7,light)*.6+top*.4);
-            c=mix(c,high,smoothstep(.34,1.,light)*(.22+.78*top));
-            float rim=pow(1.-max(dot(N,normalize(cameraPosition-world)),0.),3.);
-            c+=rim*max(light,0.)*.15;
-            if(mountains){
-              c=mix(shade,mid,.16+.38*max(0.,light));
-              c=mix(c,high,smoothstep(.9,3.8,world.y+N.y)*.54);
-            }
-            // Premultiplied into the transparent world surface. Only the
-            // nearest billow contributes, so dozens of overlapping clouds
-            // cannot accumulate to a solid wall.
-            float face=smoothstep(0.,.57,dot(N,normalize(cameraPosition-world)));
-            float veil=mix(.19,.71,smoothstep(-11.,-2.,world.y))*(.66+.34*face);
-            if(mountains) veil=.42*smoothstep(-11.,0.,world.y);
+            vec3 shade=mix(vec3(.065,.09,.32),vec3(.24,.18,.50),dawn);
+            vec3 c=shade+vec3(.18,.21,.28)*max(0.,light);
+            c=mix(c,vec3(.66,.73,1.),smoothstep(.9,3.8,world.y+N.y)*.54);
+            float veil=.46*smoothstep(-11.,0.,world.y);
             gl_FragColor=vec4(c*veil,veil);
           }`,
       })
@@ -82,57 +67,108 @@ export function cloudSea(seed: number) {
     positions.setXYZ(i, x * spread + 0.39 * h * h, h - 0.5 + 0.073 * h * Math.sin(12 * x + z * 5), z * spread)
   }
   ridge.computeVertexNormals()
-  const peaks = batch(ridge, true)
-  const mist = batch(new T.IcosahedronGeometry(1, 1), false)
-  for (const [count, radius, base, scale] of [
-    [18, 36, -10, 1.28],
-    [12, 21, -9, 0.83],
-    [7, 12, -11, 0.54],
+  const peaks = batch(ridge)
+  // Two folded veils, below the coastlines. A single repeatable noise tile
+  // supplies all scales and is shared by all courses for this scene's lifetime.
+  const bytes = new Uint8Array(256 * 256)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = random() * 256
+  const noise = new T.DataTexture(bytes, 256, 256, T.RedFormat)
+  noise.wrapS = noise.wrapT = T.RepeatWrapping
+  noise.magFilter = noise.minFilter = T.LinearFilter
+  noise.needsUpdate = true
+  const vertices: number[] = [],
+    uv: number[] = [],
+    indices: number[] = []
+  for (const [radius, w, y] of [
+    [27, 15, -7],
+    [14, 9, -10],
   ]) {
-    for (let i = 0; i < count; i++) {
-      const a = ((i + random() * 0.6) * tau) / count
-      const r = radius + random() * 4
-      const y = base + random() * 3
-      const x = r * Math.cos(a),
-        z = r * Math.sin(a)
-      if (radius > 30 && i % 3 === 1) {
-        for (let k = -2; k <= 2; k++) {
-          const height = 8 + random() * 6 - Math.abs(k) * 2
-          peaks.add(
-            x * 1.14 - Math.sin(a) * k * 2.3,
-            -12 + height / 2,
-            z * 1.14 + Math.cos(a) * k * 2.3,
-            5.5,
-            height,
-            3,
-            random() * tau,
-          )
-        }
-      }
-      const s = scale * (0.7 + random() * 0.55)
-      mist.add(x, y - 1.5, z, 4.8 * s, 0.92 * s, 8 * s, a)
-      for (let j = -3; j <= 3; j++) {
-        const d = j * 1.57 * s
-        const b = (1.1 + random() * 1.5) * (1 - 0.14 * Math.abs(j)) * s
-        const offset = (random() - 0.5) * 3 * s
-        mist.add(
-          x - Math.sin(a) * d + Math.cos(a) * offset,
-          y + b * 0.35,
-          z + Math.cos(a) * d + Math.sin(a) * offset,
-          1.55 * b,
-          0.76 * b,
-          b * 1.62,
-          a,
-        )
+    const start = vertices.length / 3
+    for (let i = 0; i <= 144; i++) {
+      const a = (i * tau) / 144
+      for (let j = 0; j <= 8; j++) {
+        const t = j / 8
+        const r = radius + (t - 0.5) * w + Math.sin(4 * a + radius) * 2.1 + Math.cos(7 * a + t)
+        vertices.push(Math.cos(a) * r, y + Math.sin(5 * a + radius + t * 2) * 1.2 + 3 * t, Math.sin(a) * r)
+        uv.push(t, radius)
+        const k = start + i * 9 + j
+        if (i && j) indices.push(k - 10, k - 9, k, k - 10, k, k - 1)
       }
     }
   }
+  const sheet = new T.BufferGeometry()
+  sheet.setAttribute('position', new T.Float32BufferAttribute(vertices, 3))
+  sheet.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
+  sheet.setIndex(indices)
+  const time = { value: 0 }
+  const haze = new T.ShaderMaterial({
+    uniforms: { tile: { value: noise }, time },
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    vertexShader: `
+      varying vec3 p;
+      varying vec2 band;
+      void main(){p=position;band=uv;gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);}
+    `,
+    fragmentShader: `
+      uniform float time;
+      uniform sampler2D tile;
+      varying vec3 p;
+      varying vec2 band;
+      float n(vec2 q){return texture2D(tile,(q+.5)/256.).r;}
+      void main(){
+        vec2 q=p.xz*.31;
+        float a=atan(q.y,q.x);
+        float t=time*.052;
+        vec2 wind=vec2(-sin(a),cos(a))*sin(t*.2)*5.;
+        float drift=n(q*.38+wind*.22);
+        float h=band.x+.24*(drift-.5)+.075*sin(a*8.+t);
+        vec2 f=vec2(q.x+q.y,h*8.)+drift*1.8;
+        float d=.54*n(f+vec2(t,0.))+.27*n(f*2.33-vec2(t*.8,0.))+.13*n(f*5.1)+.06*n(f*11.);
+        float thin=sin(3.14*band.x);
+        float wisp=n(f*8.0+vec2(t*1.5,drift*6.));
+        float cloud=smoothstep(.18,.79,d+.08*wisp)*thin*thin;
+        float rim=exp(-abs(h-.43+.12*d)*39.)*thin;
+        float pole=.5+.5*cos(3.*a+drift*2.);
+        vec3 c=mix(vec3(.24,.19,.65),vec3(.16,.81,.88),pole);
+        c=mix(c,vec3(.92,.65,1.),smoothstep(.43,.88,d)*.83);
+        c+=rim*.37;
+        gl_FragColor=vec4(c,clamp((cloud*.96+rim*.4)*(.38+.62*drift),0.,.78));
+      }
+    `,
+  })
+  haze.forceSinglePass = true
+  const mist = new T.Mesh(sheet, haze)
+  mist.layers.set(1)
+  mist.renderOrder = -15
+  group.add(mist)
+  for (let i = 0; i < 7; i++) {
+    const a = ((i + random() * 0.65) * tau) / 7
+    for (let k = -2; k <= 2; k++) {
+      const h = 9 + random() * 6 - Math.abs(k) * 1.7
+      peaks.add(
+        42 * Math.cos(a) - Math.sin(a) * k * 2.3,
+        -12 + h / 2,
+        42 * Math.sin(a) + Math.cos(a) * k * 2.3,
+        5.5,
+        h,
+        3,
+        random() * tau,
+      )
+    }
+  }
   peaks.finish()
-  mist.finish()
   return {
     group,
     seed,
+    update(now: number) {
+      time.value = now
+    },
     dispose() {
+      sheet.dispose()
+      haze.dispose()
+      noise.dispose()
       group.removeFromParent()
       for (const mesh of formations) {
         mesh.dispose()

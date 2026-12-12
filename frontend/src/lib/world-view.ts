@@ -1,5 +1,5 @@
 import { cloudSea, sunrise } from './cloud-sea'
-import { islandDrift } from './island-drift'
+import { placeCoast } from './island-drift'
 import { skyDial, worldLook } from './island-motion'
 import type { Island, District } from './island-plan'
 import {
@@ -51,7 +51,6 @@ type Item = {
   root: T.Group
   quality?: boolean
   detail?: Detail
-  spare?: { detail: Detail; group: T.Group }
   busy?: boolean
   failed?: boolean
 }
@@ -99,7 +98,7 @@ export function createWorld(
   renderer.toneMappingExposure = 1.31
   const camera = new T.OrthographicCamera(-10, 10, 10, -10, 0.1, 600)
   const scene = new T.Scene()
-  const drift = islandDrift(renderer, scene, host, labels)
+  const floats = new Map<T.Group, ReturnType<typeof placeCoast>>()
   const controls = new OrbitControls(camera, canvas)
   controls.mouseButtons = { LEFT: T.MOUSE.PAN, MIDDLE: T.MOUSE.DOLLY, RIGHT: T.MOUSE.ROTATE }
   controls.touches = { ONE: T.TOUCH.PAN, TWO: T.TOUCH.DOLLY_ROTATE }
@@ -262,6 +261,7 @@ export function createWorld(
     roads: {
       edge: Atlas3DEdgeInput
       line: Line | ReturnType<typeof seaCurrent>
+      follow: () => void
       lit: boolean
       curve: T.QuadraticBezierCurve3
     }[] = []
@@ -295,20 +295,7 @@ export function createWorld(
     dirty = true
     request()
   }
-  let interacting = false
-  let settle = 0
-  function settleView() {
-    if (!interacting) return
-    window.clearTimeout(settle)
-    settle = window.setTimeout(() => {
-      if (gesture.active) return
-      interacting = false
-      changed()
-    }, 150)
-  }
   function moved() {
-    interacting = true
-    settleView()
     if (!flight) viewChanged = true
     changed()
   }
@@ -346,24 +333,40 @@ export function createWorld(
     raf = 0
     if (disposed) return
     advance(now)
+    const liveWorld =
+      outer && !reduce.matches && !document.hidden && !dialogOpen && query.get('weather') !== 'off'
     const motion =
-      !reduce.matches &&
-      !document.hidden &&
-      !outer &&
-      items.length <= 12 &&
-      (clock ||
-        items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
-        roads.some((r) => r.edge.recommended))
-    const delay = clock ? (width < 640 ? 76 : 48) : 86
-    const obscured = (clock || outer) && !!document.querySelector('[role=dialog]')
+      liveWorld ||
+      (!reduce.matches &&
+        !document.hidden &&
+        !outer &&
+        items.length <= 12 &&
+        (clock ||
+          items.some((i) => i.site.terrain && i.root.visible && i.quality === false) ||
+          roads.some((r) => r.edge.recommended)))
+    const delay = outer ? (width < 640 || items.length > 6 ? 66 : 43) : clock ? (width < 640 ? 76 : 48) : 86
+    const obscured = (clock || outer) && dialogOpen
     if (dirty || (motion && !obscured && now - last >= delay - 6)) {
       if (clock) clock.value = motion ? now / 1000 : 0
-      if (motion) {
+      if (motion && !outer) {
         for (const item of items)
           if (item.root.visible && item.quality === false) animateScenery(item.root, now / 1000)
         for (const road of roads)
           if (road.line.material instanceof T.LineDashedMaterial && road.edge.recommended)
             road.line.material.dashSize = 0.39 + 0.13 * Math.sin(now / 630)
+      }
+      if (outer) {
+        if (liveWorld) overviewClock.value = now / 1000
+        if (reduce.matches) overviewClock.value = 0
+        const time =
+          reduce.matches || query.get('float') === 'off' || query.get('weather') === 'off'
+            ? null
+            : overviewClock.value
+        for (const place of floats.values()) place(time)
+        if (time === null) delete host.dataset.drift
+        else host.dataset.drift = String(floats.size)
+        host.dataset.worldTime = overviewClock.value.toFixed(3)
+        clouds?.update(overviewClock.value)
       }
       render()
       last = now
@@ -376,7 +379,9 @@ export function createWorld(
           ambient = 0
           request()
         },
-        obscured ? 500 : delay,
+        // A drag can render just before an outstanding idle timer fires.
+        // Wait only the remaining interval instead of skipping a whole beat.
+        obscured ? 500 : Math.max(0, delay - (performance.now() - last) - 4),
       )
   }
   function immersive() {
@@ -482,6 +487,7 @@ export function createWorld(
       const seed = items.find((item) => item.site.island)?.site.island?.seed ?? 0
       items.forEach(({ root, site }, i) => {
         root.position.copy(islandPosition(i, items.length, width < 640, seed))
+        floats.set(root, placeCoast(root, site.id, seed))
         root.scale.setScalar(site.island ? relief(i, items.length, width < 640) : 1)
       })
       return
@@ -535,7 +541,7 @@ export function createWorld(
   const bridges = new T.Group()
   scene.add(bridges)
   function clean() {
-    drift.clear()
+    floats.clear()
     showcase?.dispose()
     showcase = undefined
     delete host.dataset.landmark
@@ -547,8 +553,7 @@ export function createWorld(
     waitingForGround = false
     freeInstance(bridges)
     bridges.clear()
-    for (const { root, spare } of items) {
-      if (spare) freeInstance(spare.group)
+    for (const { root } of items) {
       scene.remove(root)
       freeInstance(root)
     }
@@ -565,17 +570,12 @@ export function createWorld(
     item.busy = true
     const { site, root } = item
     try {
-      // Cache one alternative per island, never across maps or progress snapshots.
-      const cached = item.spare?.detail === detail ? item.spare.group : undefined
-      if (cached) item.spare = undefined
-      const obj =
-        cached ??
-        (site.island
-          ? await overviewIsland(site.island, overviewClock, query.get('weather') !== 'off', detail)
-          : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
-              status: site.status,
-              id: site.family ?? 'K02',
-            }))
+      const obj = site.island
+        ? await overviewIsland(site.island, overviewClock, query.get('weather') !== 'off', detail)
+        : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
+            status: site.status,
+            id: site.family ?? 'K02',
+          })
       if (disposed || token !== epoch) {
         freeInstance(obj)
         return
@@ -583,10 +583,7 @@ export function createWorld(
       const old = root.getObjectByName('specimen')
       if (old instanceof T.Group) {
         root.remove(old)
-        if (site.island && item.detail) {
-          if (item.spare) freeInstance(item.spare.group)
-          item.spare = { detail: item.detail, group: old }
-        } else freeInstance(old)
+        freeInstance(old)
       }
       obj.name = 'specimen'
       if (!site.terrain) obj.scale.setScalar(0.76)
@@ -609,60 +606,10 @@ export function createWorld(
       changed()
     }
   }
-  const pulses: HTMLElement[] = []
-  function animateTides() {
-    const enabled =
-      outer &&
-      !reduce.matches &&
-      query.get('weather') !== 'off' &&
-      !document.hidden &&
-      !document.querySelector('[role=dialog]')
-    if (sky)
-      for (const motion of sky.getAnimations()) {
-        if (enabled && motion.playState === 'paused') motion.play()
-        else if (!enabled && motion.playState === 'running') motion.pause()
-      }
-    let count = 0
-    if (enabled && !flight && !interacting)
-      for (const { line, curve, lit } of roads) {
-        if (!line.visible || count >= 8) continue
-        let dot = pulses[count]
-        if (!dot) {
-          dot = document.createElement('span')
-          dot.style.cssText =
-            'position:absolute;top:0;left:0;pointer-events:none;width:6px;height:6px;border-radius:50%;box-shadow:0 0 9px 3px #a6feff'
-          host.appendChild(dot)
-          pulses.push(dot)
-        }
-        const key = Array.from({ length: 11 }, (_, k) => {
-          const pos = curve.getPoint(0.405 + k * 0.019).project(viewCamera)
-          return {
-            transform:
-              'translate3d(' +
-              ((1 + pos.x) * width * 0.5 - 3) +
-              'px,' +
-              ((1 - pos.y) * height * 0.5 - 3) +
-              'px,0)',
-            opacity: Math.min(1, k * 0.46, (10 - k) * 0.46),
-          }
-        })
-        const route = JSON.stringify(key)
-        dot.hidden = false
-        dot.style.background = lit ? '#ffed91' : '#edffff'
-        if (dot.dataset.route !== route) {
-          dot.getAnimations().forEach((a) => a.cancel())
-          dot.animate(key, { duration: 2600 + count * 290, iterations: Infinity })
-          dot.dataset.route = route
-        }
-        count++
-      }
-    for (let i = count; i < pulses.length; i++) pulses[i].hidden = true
-  }
   function render() {
-    drift.clear()
     projectWorld()
-    // Spend fewer pixels during motion, return to full resolution after settling.
-    const budget = outer && (interacting || flight) ? 880000 : outer ? 4600000 : 2600000
+    // Keep a single framebuffer size throughout pointer down, movement and release.
+    const budget = outer ? 4600000 : 2600000
     const dpr = Math.min(
       outer ? Math.max(1.25, devicePixelRatio) : devicePixelRatio,
       outer ? 2 : 1.45,
@@ -682,9 +629,12 @@ export function createWorld(
         if (target === selected) related.add(source)
       }
     let routeCount = 0
-    for (const { edge, line, lit } of roads) {
+    for (const { edge, line, lit, follow } of roads) {
       const focus = edge.source === selected || edge.target === selected
-      if (outer) line.visible = selected ? focus : routeCount++ < Math.min(5, items.length)
+      if (outer) {
+        line.visible = selected ? focus : routeCount++ < Math.min(5, items.length)
+        if (line.visible) follow()
+      }
       if (focus) {
         related.add(edge.source)
         related.add(edge.target)
@@ -743,12 +693,14 @@ export function createWorld(
       root.visible = visible
 
       if (!visible) continue
-      const detail = detailAt(extent, item.detail)
+      // The atlas always uses the compact baked silhouette. Detailed terrain
+      // belongs to loadGround() after entry, never to the end of a drag.
+      const detail: Detail = site.island ? 'far' : detailAt(extent, item.detail)
       const far = site.island
-        ? detail === 'far' || detail === 'horizon'
+        ? true
         : (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
       const needs = site.island ? item.detail !== detail : item.quality !== far
-      if (!clay && !item.failed && needs && (!item.detail || (!interacting && !flight))) {
+      if (!clay && !item.failed && needs) {
         if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far, detail)
         if (!site.island || item.detail !== detail) pending++
       }
@@ -871,19 +823,13 @@ export function createWorld(
       if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr)
       renderer.render(scene, viewCamera)
     }
-    const mayFloat = () =>
-      outer &&
-      !flight &&
-      !interacting &&
-      !gesture.active &&
-      !selected &&
-      !reduce.matches &&
-      query.get('float') !== 'off' &&
-      query.get('weather') !== 'off' &&
-      !disposed &&
-      (navigator.hardwareConcurrency || 4) > 2
-    if (!pending && mayFloat()) drift.schedule(items, roads, lens, mayFloat)
-    animateTides()
+    if (sky) {
+      const pause = !outer || reduce.matches || dialogOpen || document.hidden
+      for (const m of sky.getAnimations()) {
+        if (pause && m.playState === 'running') m.pause()
+        else if (!pause && m.playState === 'paused') m.play()
+      }
+    }
     host.dataset.detail = items
       .filter((it) => it.site.island)
       .map((it) => (it.root.visible ? it.detail : 'off'))
@@ -1012,7 +958,18 @@ export function createWorld(
             new T.LineDashedMaterial({ transparent: true, dashSize: 0.36, gapSize: 0.21 }),
           ).computeLineDistances()
       scene.add(line)
+      // Keep only the two moving heights dynamic; XZ and topology stay intact.
+      const position = line.geometry.getAttribute('position')
+      const uv = line.geometry.getAttribute('uv')
+      const heights = outer ? Array.from({ length: position.count }, (_, i) => position.getY(i)) : []
       roads.push({
+        follow() {
+          const da = start.root.position.y - a.y,
+            db = end.root.position.y - b.y
+          for (let i = 0; i < heights.length; i++)
+            position.setY(i, heights[i] + T.MathUtils.lerp(da, db, uv.getX(i)))
+          position.needsUpdate = true
+        },
         edge,
         line,
         curve,
@@ -1110,6 +1067,7 @@ export function createWorld(
       }
       sky.hidden = !outer && !profile
       sky.style.opacity = outer ? '1' : '.37'
+      sky.style.filter = outer ? 'brightness(.73) saturate(1.15)' : ''
     }
 
     if (clay) void loadGround(epoch)
@@ -1196,10 +1154,7 @@ export function createWorld(
     const hits: T.Intersection[] = []
     for (const { root, site } of items) {
       if (!root.visible) continue
-      const offset = (drift.offset(site.id) * 2) / height
-      pointer.y += offset
       ray.setFromCamera(pointer, viewCamera)
-      pointer.y -= offset
       if (site.island && ray.ray.distanceSqToPoint(root.position) > (6 * root.scale.x) ** 2) continue
       ray.intersectObject(root, true, hits)
     }
@@ -1271,7 +1226,6 @@ export function createWorld(
   observer.observe(host)
   controls.addEventListener('change', changed)
   controls.addEventListener('start', moved)
-  controls.addEventListener('change', settleView)
   canvas.addEventListener('pointerdown', down)
   canvas.addEventListener('pointerup', click)
   canvas.addEventListener('pointermove', move)
@@ -1320,8 +1274,6 @@ export function createWorld(
       cancelAnimationFrame(raf)
       dialogs.disconnect()
       observer.disconnect()
-      window.clearTimeout(settle)
-      controls.removeEventListener('change', settleView)
       controls.dispose()
       canvas.removeEventListener('pointerdown', down)
       canvas.removeEventListener('pointerup', click)
@@ -1336,7 +1288,7 @@ export function createWorld(
       dial.material.dispose()
       lib.dispose()
       renderer.dispose()
-      pulses.forEach((dot) => dot.remove())
+
       sky?.remove()
       canvas.remove()
     },
