@@ -155,7 +155,9 @@ export function cloudBank(clock: { value: number }) {
       float w=.54+.23*sin(1.71*p.x+.52*p.y)+.13*sin(3.1*p.y-p.x);
       float veil=pow(.5+.5*cos(2.12*d),4.)+ .25*pow(.5+.5*cos(4.24*d+.42*sin(5.*p.x)),6.);
       float edge=1.-smoothstep(15.,42.,length(surface));
-      cloud=vec4(mix(vec3(.115,.19,.44),vec3(.33,.78,.85),w),.22*w*edge*veil);
+      float rim=smoothstep(9.,20.,length(surface));
+      vec3 hue=mix(vec3(.28,.14,.48),vec3(.21,.73,.89),w);
+      cloud=vec4(hue,(.18+.42*rim)*w*edge*veil);
     }
    `,
       fragmentShader: `
@@ -167,6 +169,7 @@ export function cloudBank(clock: { value: number }) {
    `,
     }),
   )
+  mesh.renderOrder = -2
   mesh.rotation.x = -Math.PI / 2
   mesh.position.y = -3.8
   mesh.userData.unique = true

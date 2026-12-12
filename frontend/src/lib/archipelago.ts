@@ -36,10 +36,10 @@ export function islandPosition(i: number, n: number, narrow: boolean) {
   // Coordinates in the camera's horizontal plane. A tidal channel separates
   // the near and far banks; in portrait keep labels in two staggered lanes.
   const coast = [
-    [-10, -1, 0.12],
-    [2, -7, -0.76],
-    [10, 6, 0.84],
-    [-3, 11, -0.35],
+    [-10, 0.6, 1.56],
+    [2.5, -9, -0.52],
+    [11.2, 1.45, -1.18],
+    [-0.3, 12.7, 0.42],
   ]
   let [x, z, y] = coast[i % 4]
   if (narrow) {
@@ -65,25 +65,74 @@ export function islandPosition(i: number, n: number, narrow: boolean) {
   return new T.Vector3(x, y, z).applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
 }
 
-// One directed current per distinct pair. The existing render clock drives
-// both the dash and its long bright crest, including reduced-motion mode.
-export function seaCurrent(line: T.LineDashedMaterial, clock: { value: number }) {
-  line.depthWrite = false
-  line.dashSize = 0.24
-  line.gapSize = 0.17
-  line.onBeforeCompile = (shader) => {
-    shader.uniforms.tideTime = clock
-    shader.fragmentShader =
-      'uniform float tideTime;\n' +
-      shader.fragmentShader
-        .replace('mod( vLineDistance, totalSize )', 'mod( vLineDistance - tideTime*.49, totalSize )')
-        .replace(
-          'outgoingLight = diffuseColor.rgb;',
-          `float crest=pow(.5+.5*cos(vLineDistance*.97-tideTime*1.63),9.);
-    outgoingLight = diffuseColor.rgb + vec3(.58,.73,.8)*crest;
-    diffuseColor.a *= .62+.38*crest;`,
-        )
+// An actual strip in world space: the current follows the curve even on
+// devices where WebGL limits lines to one physical pixel.
+export function seaCurrent(
+  curve: T.QuadraticBezierCurve3,
+  clock: { value: number },
+  coasts: Array<{ center: T.Vector3; radius: number }>,
+  narrow: boolean,
+) {
+  const pos: number[] = [],
+    uv: number[] = [],
+    indices: number[] = []
+  const steps = 80
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps,
+      p = curve.getPoint(t),
+      dir = curve.getTangent(t)
+    const clearance = Math.min(
+      ...coasts.map((c) => Math.hypot(p.x - c.center.x, p.z - c.center.z) - c.radius),
+    )
+    const width = (narrow ? 1.1 : 0.91) * T.MathUtils.smoothstep(clearance, -0.8, 0.55)
+    for (const side of [-1, 1]) {
+      pos.push(p.x + side * dir.z * width, p.y, p.z - side * dir.x * width)
+      uv.push(t, side)
+    }
+    const j = i * 2
+    if (i) indices.push(j - 2, j - 1, j, j, j - 1, j + 1)
   }
+  const geometry = new T.BufferGeometry()
+  geometry.setAttribute('position', new T.Float32BufferAttribute(pos, 3))
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
+  geometry.setIndex(indices)
+  const material = new T.MeshBasicMaterial({
+    transparent: true,
+    side: T.DoubleSide,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+  })
+  material.forceSinglePass = true
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.tideTime = clock
+    shader.vertexShader =
+      'varying vec2 lane;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nlane=uv;')
+    shader.fragmentShader =
+      'uniform float tideTime; varying vec2 lane;\n' +
+      shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `
+   float x=lane.x, y=lane.y;
+   float flow=6.28318*(x*3.-tideTime*.44);
+   float band=y-.084*sin(flow);
+   float crest=pow(.5+.5*cos(flow),10.);
+   float thread=1.-smoothstep(.014,.095,abs(band));
+   float wake=1.-smoothstep(.005,.048,abs(y+.26*sin(12.*x+tideTime*.81)));
+   float arrow=1.-smoothstep(.04,.16,abs(fract(x*4.-tideTime*.23)-.63+abs(y)*.72));
+   float intensity=.37*exp(-5.*y*y)+.79*thread+.52*wake+crest*exp(-22.*band*band)+arrow*(1.-smoothstep(.08,.21,abs(y)));
+   diffuseColor.a*=min(1.,intensity);
+   diffuseColor.rgb+=vec3(.4,.35,.27)*crest;
+  `,
+      )
+  }
+  return new T.Mesh(geometry, material)
+}
+
+export function relief(i: number, n: number, narrow: boolean) {
+  if (narrow) return n > 4 ? 1 : [1.06, 0.91, 1, 0.99][i]
+  if (n === 4) return [1.36, 0.84, 1.05, 1.22][i]
+  return n === 1 ? 1.29 : n === 2 ? [1.24, 0.96][i] : [1.16, 0.85, 1.04, 0.95, 1.12, 1.03, 0.88, 1.08][i]
 }
 export const overviewScale = 0.321
 const models = { fjord, mesa, grove, L01: whale, L02: book }
@@ -119,4 +168,45 @@ export async function overviewIsland(island: Island, clock: { value: number }, w
   if (weather) scene.add(atmosphere(island.climate, clock, true, island.landmark === 'L02'))
   scene.scale.setScalar(overviewScale)
   return scene
+}
+
+// Uninhabited spires live below the cloud deck, outside the playable coast.
+// All clusters share a mesh; none are pick targets or prerequisite markers.
+export function drownedPeaks() {
+  const p = new Parts()
+  for (const [x, z, r] of [
+    [-19, -15, 2.5],
+    [-11, -22, 1.05],
+    [13, -22, 2],
+    [19, -15, 0.8],
+    [-15, 6, 1.2],
+    [16, 8, 2.5],
+    [8, 13, 0.88],
+    [-21, 2, 0.7],
+  ]) {
+    for (let k = 0; k < 5; k++) {
+      const t = k === 0 ? 1 : 0.26 + 0.32 * Math.sin(k * 3.45 + x) ** 2
+      const radius = t * r
+      const px = x + Math.cos(k * 2.4) * k * r * 0.53,
+        pz = z + Math.sin(k * 2.4) * k * r * 0.4
+      const h = radius * (1.2 + 0.4 * Math.sin(px))
+      const y = -6.2 + 0.44 * Math.cos(px)
+      p.column([px, y - 0.54 * radius, pz], 0.05 * radius, 0.69 * radius, 1.55 * radius, '#263651', 6)
+      p.column([px, y + 0.19 * radius, pz], 0.73 * radius, 0.66 * radius, 0.14 * radius, '#426581', 7)
+      for (let j = -1; j <= 1; j++) {
+        const height = h * (j ? 0.45 + 0.23 * Math.cos(px + j) : 1)
+        const x1 = px + radius * j * 0.33
+        p.column([x1, y + height * 0.5, pz + j * 0.13], radius * 0.37, 0.02, height, '#33537b', 5)
+        p.column([x1, y + height * 0.89, pz + j * 0.13], radius * 0.107, 0.01, height * 0.25, '#87abb8', 5)
+      }
+    }
+  }
+  const mesh = p.finish()
+  mesh.userData.unique = true
+  mesh.material.transparent = true
+  mesh.material.opacity = 0.34
+  mesh.material.depthWrite = true
+  mesh.renderOrder = -3
+  mesh.raycast = () => {}
+  return mesh
 }

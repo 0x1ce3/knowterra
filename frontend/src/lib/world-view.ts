@@ -1,5 +1,14 @@
 import type { Island, District } from './island-plan'
-import { seaCurrent, overviewIsland, overviewScale, islandPosition, landing, anchorsOf } from './archipelago'
+import {
+  drownedPeaks,
+  relief,
+  seaCurrent,
+  overviewIsland,
+  overviewScale,
+  islandPosition,
+  landing,
+  anchorsOf,
+} from './archipelago'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { animateMeadow } from './meadow'
@@ -129,6 +138,7 @@ export function createWorld(
   let district: District | undefined,
     outer = false
   const overviewClock = { value: 0 }
+  const drift = new T.Vector2()
   const landscape = new T.Group()
   scene.add(landscape)
   let clay = false
@@ -190,7 +200,7 @@ export function createWorld(
     dirty = true
   let selected: string | null = null
   let items: Item[] = [],
-    roads: { edge: Atlas3DEdgeInput; line: Line; lit: boolean }[] = []
+    roads: { edge: Atlas3DEdgeInput; line: Line | ReturnType<typeof seaCurrent>; lit: boolean }[] = []
   let ambient = 0
   let raf = 0,
     last = 0,
@@ -270,13 +280,21 @@ export function createWorld(
     const delay = clock ? (width < 640 ? 76 : 48) : 86
     const obscured = (clock || outer) && !!document.querySelector('[role=dialog]')
     if (dirty || (motion && !obscured && now - last >= delay - 6)) {
-      if (outer) overviewClock.value = motion ? now / 1000 : 0
+      if (outer) {
+        overviewClock.value = motion ? now / 1000 : 0
+        if (landscape.children[1]) landscape.children[1].visible = width >= 640
+        if (motion && width >= 640) {
+          landscape.position.x += (drift.x - landscape.position.x) * 0.16
+          landscape.position.z += (drift.y - landscape.position.z) * 0.16
+        } else landscape.position.set(0, 0, 0)
+      }
       if (clock) clock.value = motion ? now / 1000 : 0
       if (motion) {
         for (const item of items)
           if (item.root.visible && item.quality === false) animateScenery(item.root, now / 1000)
         for (const road of roads)
-          if (!outer && road.edge.recommended) road.line.material.dashSize = 0.39 + 0.13 * Math.sin(now / 630)
+          if (road.line.material instanceof T.LineDashedMaterial && road.edge.recommended)
+            road.line.material.dashSize = 0.39 + 0.13 * Math.sin(now / 630)
       }
       render()
       last = now
@@ -337,11 +355,12 @@ export function createWorld(
     }
     const bounds = new T.Box3()
     for (const { root, site } of items) {
-      const dx = site.terrain ? 5.15 : 2.4,
-        dz = site.terrain ? 6.9 : 4.25
-      const { x, z } = outer
+      const dx = site.terrain ? 5.15 * root.scale.x : 2.4,
+        dz = site.terrain ? 6.9 * root.scale.x : 4.25
+      const { x, z: depth } = outer
         ? root.position.clone().applyAxisAngle(new T.Vector3(0, 1, 0), -Math.atan2(15, 85))
         : root.position
+      const z = outer ? depth - root.position.y * 1.12 : depth
       bounds.expandByPoint(new T.Vector3(x - dx, 0, z - dz))
       bounds.expandByPoint(new T.Vector3(x + dx, 0, z + dz))
     }
@@ -371,7 +390,10 @@ export function createWorld(
       return
     }
     if (outer) {
-      items.forEach(({ root }, i) => root.position.copy(islandPosition(i, items.length, width < 640)))
+      items.forEach(({ root, site }, i) => {
+        root.position.copy(islandPosition(i, items.length, width < 640))
+        root.scale.setScalar(site.island ? relief(i, items.length, width < 640) : 1)
+      })
       return
     }
     let row = 0,
@@ -427,6 +449,8 @@ export function createWorld(
     delete host.dataset.landmark
     freeInstance(landscape)
     landscape.clear()
+    landscape.position.set(0, 0, 0)
+    drift.set(0, 0)
     clock = undefined
     waitingForGround = false
     freeInstance(bridges)
@@ -501,7 +525,21 @@ export function createWorld(
         related.add(edge.source)
         related.add(edge.target)
       }
-      line.material.color.set(focus ? '#a0deff' : lit ? '#6eebbd' : edge.recommended ? '#ffda87' : '#8ebbd4')
+      line.material.color.set(
+        focus
+          ? edge.target === selected
+            ? '#ffd886'
+            : '#72ffdf'
+          : outer
+            ? edge.recommended
+              ? '#ffce77'
+              : '#5cc5ff'
+            : lit
+              ? '#6eebbd'
+              : edge.recommended
+                ? '#ffda87'
+                : '#8ebbd4',
+      )
       line.material.opacity = focus
         ? 0.99
         : selected
@@ -525,7 +563,9 @@ export function createWorld(
       const label = labels.get(site.id)
       const focus = selected === site.id
       const extent =
-        scale * camera.zoom * (site.terrain && !clay ? 8.7 : district?.region !== undefined ? 1.62 : 3.6)
+        scale *
+        camera.zoom *
+        (site.terrain && !clay ? 8.7 * root.scale.x : district?.region !== undefined ? 1.62 : 3.6)
       point.copy(root.position).project(camera)
       const x = ((1 + point.x) * width) / 2
       const center = ((1 - point.y) * height) / 2
@@ -538,7 +578,10 @@ export function createWorld(
         pending++
         if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far)
       }
-      root.scale.setScalar((district?.region !== undefined ? 0.45 : 1) * (focus && !site.island ? 1.044 : 1))
+      if (!outer)
+        root.scale.setScalar(
+          (district?.region !== undefined ? 0.45 : 1) * (focus && !site.island ? 1.044 : 1),
+        )
       if (clay && grove) {
         const core = root.children[0]?.children[1]
         if (core instanceof T.Mesh) {
@@ -563,7 +606,14 @@ export function createWorld(
         : Math.min(
             width - 12,
             site.terrain ? 214 : 145,
-            Math.max(84, site.island ? site.title.length * 12 + (site.next ? 72 : 55) : extent * 1.08),
+            Math.max(
+              84,
+              site.island
+                ? site.title.length * 12 +
+                    (site.next ? 72 : 55) +
+                    (selected && related.has(site.id) && !focus ? 38 : 0)
+                : extent * 1.08,
+            ),
           )
       const h = focus ? 50 : 34
       const anchorX =
@@ -705,7 +755,7 @@ export function createWorld(
       if (outer) {
         const dx = b.x - a.x,
           dz = b.z - a.z
-        mid.set((a.x + b.x) * 0.5 - dz * 0.16, (a.y + b.y) * 0.5 + 1.05, (a.z + b.z) * 0.5 + dx * 0.16)
+        mid.set((a.x + b.x) * 0.5 - dz * 0.16, (a.y + b.y) * 0.5 + 2.15, (a.z + b.z) * 0.5 + dx * 0.16)
       }
       const curve = new T.QuadraticBezierCurve3(a, mid, b)
       const length = a.distanceTo(b)
@@ -745,27 +795,17 @@ export function createWorld(
           }
         }
       }
-      const vertices = curve.getPoints(outer ? 80 : 40)
-      if (outer) {
-        // End at the coasts. Split around intervening islands to avoid
-        // suggesting a dependency on a third island.
-        const segments: T.Vector3[] = []
-        for (let k = 1; k < vertices.length; k++) {
-          const p = vertices[k]
-          if (!items.some(({ root }) => Math.hypot(p.x - root.position.x, p.z - root.position.z) < 3.62))
-            segments.push(vertices[k - 1], p)
-        }
-        if (!segments.length) continue
-        vertices.splice(0, vertices.length, ...segments)
-      }
-      const geometry = new T.BufferGeometry().setFromPoints(vertices)
-      const Trail = outer ? T.LineSegments : T.Line
-      const line = new Trail(
-        geometry,
-        new T.LineDashedMaterial({ transparent: true, dashSize: 0.36, gapSize: 0.21 }),
-      )
-      if (outer) seaCurrent(line.material, overviewClock)
-      line.computeLineDistances()
+      const line = outer
+        ? seaCurrent(
+            curve,
+            overviewClock,
+            items.map(({ root }) => ({ center: root.position, radius: 3.57 * root.scale.x })),
+            width < 640,
+          )
+        : new T.Line(
+            new T.BufferGeometry().setFromPoints(curve.getPoints(40)),
+            new T.LineDashedMaterial({ transparent: true, dashSize: 0.36, gapSize: 0.21 }),
+          ).computeLineDistances()
       scene.add(line)
       roads.push({ edge, line, lit: start.site.status === 'complete' || start.site.status === 'explored' })
     }
@@ -787,9 +827,7 @@ export function createWorld(
     const former = map,
       from = pose(),
       fromDistrict = district
-    const entering = outer
-      ? items.find((i) => i.site.id === 'map:' + id && i.site.island)?.root.position.clone()
-      : undefined
+    const entering = outer ? items.find((i) => i.site.id === 'map:' + id && i.site.island)?.root : undefined
     host.dataset.phase = 'loading'
     const restore = same ? pose() : poses.get(id)
     if (!same) {
@@ -825,7 +863,10 @@ export function createWorld(
     renderer.toneMapping = (meadow && clay) || outer ? T.NeutralToneMapping : T.AgXToneMapping
     renderer.toneMappingExposure = (meadow && clay) || outer ? 0.87 : 1.31
     controls.minPolarAngle = clay ? 0.001 : 0.53
-    if (outer && query.get('weather') !== 'off') landscape.add(cloudBank(overviewClock))
+    if (outer && query.get('weather') !== 'off') {
+      landscape.add(cloudBank(overviewClock))
+      if (sites.length <= 4) landscape.add(drownedPeaks())
+    }
     if (clay) void loadGround(epoch)
     paths = clay && !grove ? [] : edges
     for (const site of sites) {
@@ -860,22 +901,24 @@ export function createWorld(
       // Keep the same point under the lens when switching coordinate systems.
       const leaving =
         outer && fromDistrict
-          ? items.find((i) => i.site.id === 'map:' + fromDistrict.island.id)?.root.position
+          ? items.find((i) => i.site.id === 'map:' + fromDistrict.island.id)?.root
           : undefined
       let initialPose = { ...target, zoom: target.zoom * 0.81 }
       if (entering && district) {
-        const local = from.target.clone().sub(entering).divideScalar(overviewScale)
+        const ratio = overviewScale * entering.scale.x
+        const local = from.target.clone().sub(entering.position).divideScalar(ratio)
         initialPose = {
           target: local,
           eye: from.eye.clone().sub(from.target).add(local),
-          zoom: from.zoom * overviewScale,
+          zoom: from.zoom * ratio,
         }
       } else if (leaving) {
-        const global = from.target.clone().multiplyScalar(overviewScale).add(leaving)
+        const ratio = overviewScale * leaving.scale.x
+        const global = from.target.clone().multiplyScalar(ratio).add(leaving.position)
         initialPose = {
           target: global,
           eye: from.eye.clone().sub(from.target).add(global),
-          zoom: from.zoom / overviewScale,
+          zoom: from.zoom / ratio,
         }
       } else if (former && fromDistrict && district) initialPose = from
       apply(initialPose)
@@ -913,11 +956,16 @@ export function createWorld(
     if (e.buttons || e.pointerType === 'touch') return
     if (e.timeStamp - sampled < 35 && Math.abs(e.movementX) + Math.abs(e.movementY) > 4) return
     sampled = e.timeStamp
+    if (outer && !reduce.matches) {
+      const rect = canvas.getBoundingClientRect()
+      drift.set(((e.clientX - rect.left) / width - 0.5) * 2.6, ((e.clientY - rect.top) / height - 0.5) * 1.8)
+    }
     const id = at(e)
     canvas.style.cursor = id ? 'pointer' : 'grab'
     hover(id)
   }
   function leave() {
+    drift.set(0, 0)
     hover(null)
   }
   function click(e: PointerEvent) {

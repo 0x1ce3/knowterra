@@ -224,6 +224,12 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                 />
               )}
               <span className="flex w-full min-w-0 items-center justify-center gap-1.5">
+                {s.island && focus && focus!==s.id && (
+                  edges.some(e=>e.source===s.id && e.target===focus)
+                    ? <span className="text-amber-200">先修</span>
+                    : edges.some(e=>e.source===focus && e.target===s.id)
+                      ? <span className="text-teal-200">后续</span> : null
+                )}
                 {s.next && (
                   <span className="text-amber-200" aria-label="推荐下一站">
                     ◆
