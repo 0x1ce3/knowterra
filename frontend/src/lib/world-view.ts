@@ -1,3 +1,4 @@
+import { islandDrift } from './island-drift'
 import { worldLook } from './island-motion'
 import type { Island, District } from './island-plan'
 import {
@@ -97,6 +98,7 @@ export function createWorld(
   renderer.toneMappingExposure = 1.31
   const camera = new T.OrthographicCamera(-10, 10, 10, -10, 0.1, 600)
   const scene = new T.Scene()
+  const drift = islandDrift(renderer, scene, host, labels)
   const controls = new OrbitControls(camera, canvas)
   controls.mouseButtons = { LEFT: T.MOUSE.PAN, MIDDLE: T.MOUSE.DOLLY, RIGHT: T.MOUSE.ROTATE }
   controls.touches = { ONE: T.TOUCH.PAN, TWO: T.TOUCH.DOLLY_ROTATE }
@@ -528,6 +530,7 @@ export function createWorld(
   const bridges = new T.Group()
   scene.add(bridges)
   function clean() {
+    drift.clear()
     showcase?.dispose()
     showcase = undefined
     delete host.dataset.landmark
@@ -603,7 +606,12 @@ export function createWorld(
   }
   const pulses: HTMLElement[] = []
   function animateTides() {
-    const enabled = outer && !reduce.matches && query.get('weather') !== 'off' && !document.hidden
+    const enabled =
+      outer &&
+      !reduce.matches &&
+      query.get('weather') !== 'off' &&
+      !document.hidden &&
+      !document.querySelector('[role=dialog]')
     if (sky)
       for (const motion of sky.getAnimations()) {
         if (enabled && motion.playState === 'paused') motion.play()
@@ -646,6 +654,7 @@ export function createWorld(
     for (let i = count; i < pulses.length; i++) pulses[i].hidden = true
   }
   function render() {
+    drift.clear()
     projectWorld()
     // Spend fewer pixels during motion, return to full resolution after settling.
     const budget = outer && (interacting || flight) ? 880000 : outer ? 4600000 : 2600000
@@ -857,6 +866,18 @@ export function createWorld(
       if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr)
       renderer.render(scene, viewCamera)
     }
+    const mayFloat = () =>
+      outer &&
+      !flight &&
+      !interacting &&
+      !gesture.active &&
+      !selected &&
+      !reduce.matches &&
+      query.get('float') !== 'off' &&
+      query.get('weather') !== 'off' &&
+      !disposed &&
+      (navigator.hardwareConcurrency || 4) > 2
+    if (!pending && mayFloat()) drift.schedule(items, roads, lens, mayFloat)
     animateTides()
     host.dataset.detail = items
       .filter((it) => it.site.island)
@@ -1149,21 +1170,21 @@ export function createWorld(
   }
   function at(e: PointerEvent) {
     const rect = canvas.getBoundingClientRect()
-    ray.setFromCamera(
-      new T.Vector2(((e.clientX - rect.left) / width) * 2 - 1, 1 - ((e.clientY - rect.top) / height) * 2),
-      viewCamera,
+    const pointer = new T.Vector2(
+      ((e.clientX - rect.left) / width) * 2 - 1,
+      1 - ((e.clientY - rect.top) / height) * 2,
     )
-    const hit = ray
-      .intersectObjects(
-        items
-          .filter(
-            ({ root, site }) =>
-              root.visible &&
-              (!site.island || ray.ray.distanceSqToPoint(root.position) < (6 * root.scale.x) ** 2),
-          )
-          .map((i) => i.root),
-      )
-      .find((v) => v.object.visible && !v.object.userData.action)
+    const hits: T.Intersection[] = []
+    for (const { root, site } of items) {
+      if (!root.visible) continue
+      const offset = (drift.offset(site.id) * 2) / height
+      pointer.y += offset
+      ray.setFromCamera(pointer, viewCamera)
+      pointer.y -= offset
+      if (site.island && ray.ray.distanceSqToPoint(root.position) > (6 * root.scale.x) ** 2) continue
+      ray.intersectObject(root, true, hits)
+    }
+    const hit = hits.find((v) => v.object.visible && !v.object.userData.action)
     if (!hit) return null
     let o = hit.object
     while (o.parent && o.parent !== scene) o = o.parent
@@ -1220,6 +1241,14 @@ export function createWorld(
       moved()
     },
   )
+  let dialogOpen = !!document.querySelector('[role=dialog]')
+  const dialogs = new MutationObserver(() => {
+    const open = !!document.querySelector('[role=dialog]')
+    if (open === dialogOpen) return
+    dialogOpen = open
+    if (outer) changed()
+  })
+  dialogs.observe(document.body, { childList: true })
   const observer = new ResizeObserver(adjust)
   observer.observe(host)
   controls.addEventListener('change', changed)
@@ -1271,6 +1300,7 @@ export function createWorld(
       epoch++
       window.clearTimeout(ambient)
       cancelAnimationFrame(raf)
+      dialogs.disconnect()
       observer.disconnect()
       window.clearTimeout(settle)
       controls.removeEventListener('change', settleView)
