@@ -1,3 +1,5 @@
+import { loadWonder } from './wonders'
+import type { Wonder } from '../lib/island-plan'
 import { decorateCrystal, type Crystal } from './gems'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -272,6 +274,7 @@ export function startStudio(host: HTMLElement) {
   let rotor: T.Object3D | undefined
   let frame = 0
   let last = 0
+  const wonderClock = {value:0}
   let spinning = false
 
   // Screen-space LOD: remove only peripheral decorations at small scale.
@@ -345,6 +348,7 @@ export function startStudio(host: HTMLElement) {
         renderer.shadowMap.needsUpdate = true
       }
       if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) animateScenery(current, now / 1000)
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) wonderClock.value += dt
       turn(dt * 0.32)
     }
     if (spinning) frame = requestAnimationFrame(tick)
@@ -427,9 +431,10 @@ export function startStudio(host: HTMLElement) {
       camera.updateProjectionMatrix()
       render()
     },
-    async show(recipe: Recipe, next: Mode, sculpted: boolean, gem?: Crystal) {
+    async show(recipe: Recipe, next: Mode, sculpted: boolean, gem?: Crystal, wonder?: Wonder) {
       const token = ++revision
       const part = async (r: Recipe, m: Mode) => {
+        if (wonder && m === 'landmark') return loadWonder(wonder, wonderClock)
         if (!sculpted) return assemble(r, m)
         if (next !== 'group' && next !== 'climates') return assets.compose(r, m, false, gem)
         const pair = new T.Group()

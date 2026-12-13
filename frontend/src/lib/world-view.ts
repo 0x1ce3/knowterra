@@ -1,3 +1,4 @@
+import { valleyWonder } from '../asset-lab/wonders'
 import { flightStep, bearing, magnification } from './atlas-flight'
 import { clearingLight } from './clearing-light'
 import { lit, reward } from './study-route'
@@ -391,6 +392,15 @@ export function createWorld(
           loader,
         )
         clock ??= { value: 0 }
+      } else if (district?.island.wonder) {
+        const island = district.island
+        const main = await valleyWonder(district.island.wonder, clock ?? {value:0}, false, island.ecology?.mastery)
+          .catch(() => new T.Group().add(folioTree()))
+        if (disposed || token !== epoch) {
+          freeInstance(main)
+          return
+        }
+        landscape.add(main)
       } else if (!district?.island.relief && grove && !variant && !bare) landscape.add(folioTree())
       if (grove && clock && query.get('weather') !== 'off')
         landscape.add(
@@ -1382,6 +1392,8 @@ export function createWorld(
     district = sites[0]?.district
     outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
     const profile = district?.island
+    host.dataset.wonders = (profile ? [profile] : sites.map(s => s.island))
+      .map(i => i?.wonder ?? 'original').join('/')
     host.dataset.habitats = (profile ? [profile] : sites.map(s => s.island))
       .map(i => i?.habitat ?? 'original').join('/')
     host.dataset.coasts = (profile ? [profile] : sites.map(s => s.island))

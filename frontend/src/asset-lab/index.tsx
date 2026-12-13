@@ -49,6 +49,7 @@ import {
 } from './recipe'
 import { coasts } from './coasts'
 import { families, states, trace, type Crystal } from './gems'
+import { wonders, type Wonder } from '../lib/island-plan'
 import { startStudio } from './studio'
 import '../styles.css'
 
@@ -160,7 +161,10 @@ function Lab() {
   const studio = useRef<ReturnType<typeof startStudio> | null>(null)
   const [saved, setSaved] = useState(loadRecipe)
   const [recipe, setRecipe] = useState(saved ?? initial)
-  const [mode, setMode] = useState<Mode>('climates')
+  const sample = new URLSearchParams(location.search).get('wonder')
+  const [wonder, chooseWonder] = useState<Wonder | undefined>(
+    sample && Object.hasOwn(wonders,sample) ? sample as Wonder : undefined)
+  const [mode, setMode] = useState<Mode>(wonder ? 'landmark' : 'climates')
   const [locked, lock] = useState(unlocked)
   const [spinning, spin] = useState(false)
   const [notice, notify] = useState('')
@@ -182,7 +186,7 @@ function Lab() {
   useEffect(() => {
     let alive = true
     setPhase('loading')
-    studio.current?.show(recipe, mode, sculpted, gem).then(
+    studio.current?.show(recipe, mode, sculpted, gem, wonder).then(
       () => {
         if (alive) setPhase('ready')
       },
@@ -196,7 +200,7 @@ function Lab() {
     return () => {
       alive = false
     }
-  }, [recipe, mode, sculpted, gem])
+  }, [recipe, mode, sculpted, gem, wonder])
   useEffect(() => {
     studio.current?.spin(spinning)
   }, [spinning])
@@ -212,6 +216,7 @@ function Lab() {
   function change(r: Recipe, next: Mode) {
     if (r.landmark > 'D02' || r.flora !== 'E01' || r.ground !== 'C01' || r.wall !== 'B01') setSculpted(true)
     if (r.air !== recipe.air || r.feature !== recipe.feature) setSculpted(true)
+    chooseWonder(undefined)
     setRecipe(r)
     setMode(next)
     notify('')
@@ -305,7 +310,7 @@ function Lab() {
       </div>
     )
   }
-  const title =
+  const title = wonder ? wonders[wonder] :
     mode === 'climates'
       ? shapes[recipe.shape] + ' · ' + grounds[recipe.ground]
       : mode === 'crystal'
@@ -315,7 +320,7 @@ function Lab() {
           : mode === 'landmark'
             ? landmarks[recipe.landmark]
             : shapes[recipe.shape] + ' · ' + landmarks[recipe.landmark]
-  const code =
+  const code = wonder ? wonder.toUpperCase() :
     mode === 'climates'
       ? '四境对照　/　左上主洲'
       : mode === 'crystal'
@@ -368,7 +373,7 @@ function Lab() {
                     recipe.flora !== 'E01' ||
                     recipe.wall !== 'B01')
                 }
-                onClick={() => setSculpted(i === 1)}
+                onClick={() => { if (i === 0) chooseWonder(undefined); setSculpted(i === 1) }}
                 aria-pressed={sculpted === (i === 1)}
               >
                 {name}
@@ -448,12 +453,18 @@ function Lab() {
                 className="px-1 text-xs text-[#99b2bc] hover:bg-white/5 aria-pressed:bg-[#294454] aria-pressed:text-white"
                 onClick={() => {
                   if (k === 'climates' || k === 'crystal') setSculpted(true)
+                  chooseWonder(undefined)
                   setMode(k)
                 }}
               >
                 {modes[k]}
               </Button>
             ))}
+          </div>
+          <div className="grid grid-cols-2 gap-1">
+            {(Object.keys(wonders) as Wonder[]).map(id =>
+              <Button key={id} size="sm" variant={id===wonder?'secondary':'ghost'}
+                onClick={() => { setSculpted(true); setMode('landmark'); chooseWonder(id) }}>{wonders[id]}</Button>)}
           </div>
           {mode === 'crystal' ? (
             <>

@@ -1,3 +1,4 @@
+import { valleyWonder } from '../asset-lab/wonders'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { clearingFor, type Island, type District } from './island-plan'
@@ -271,11 +272,18 @@ export async function overviewIsland(
       }
     }
   }
+  if (island.wonder) {
+    try {
+      scene.add(await valleyWonder(island.wonder, weather ? clock : {value:0}, detail !== 'near', island.ecology?.mastery))
+    } catch {
+      scene.add(folioTree())
+    }
+  }
   if (detail === 'horizon') {
     scene.scale.setScalar(overviewScale)
     return scene
   }
-  if (!island.relief && island.climate === 'grove' && !island.landmark) scene.add(folioTree())
+  if (!island.wonder && !island.relief && island.climate === 'grove' && !island.landmark) scene.add(folioTree())
   const p = new Parts()
   for (const [j, i] of island.slots.entries()) {
     const [x, y, z] = anchorsOf(island)[i]

@@ -10,7 +10,10 @@ export const habitats = {
   ember:'赤焰熔原', reef:'碧海群屿', astral:'星辉遗境', autumn:'秋日金境', cloud:'云上天境',
 } as const
 export type Habitat = keyof typeof habitats
+export const wonders = {mobius:'莫比乌斯花园', planet:'星球孵化器'} as const
+export type Wonder = keyof typeof wonders
 export type Island = {
+  wonder?: Wonder
   habitat?: Habitat
   relief?: Landform
   id: string
@@ -94,11 +97,14 @@ export function planIslands(
           }
         : profile ?? (stable ? coasts[saved[i]!.coast!.profile as keyof typeof coasts] : presets[key])
     const pick = query.get('habitats')?.split(',')[i] || query.get('habitat')
+    const wonder = query.get('wonders')?.split(',')[i] || query.get('wonder')
     result.set(m.id, {
       ...(pick && Object.hasOwn(habitats,pick) ? {habitat:pick as Habitat} : {}),
       seed,
       id: m.id,
       ...recipe,
+      ...(wonder && Object.hasOwn(wonders,wonder) && recipe.climate==='grove' && !('relief' in recipe)
+        ? {wonder:wonder as Wonder,landmark:undefined} : {}),
       ...(stable ? { coastSlot: slot } : {}),
       slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][Math.min(4, size(m))],
       ...(dense ? { clusterSizes: [0,1,2,3].map(j => Math.floor(size(m)/4) + Number(j < size(m)%4)) } : {}),
