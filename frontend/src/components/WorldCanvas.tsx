@@ -12,6 +12,8 @@ import type { AtlasBiome } from '@/lib/atlas-biomes'
 import type { Recipe } from '@/asset-lab/recipe'
 
 type Props = {
+  located?: string
+  goal?: string
   onUnavailable?: (key:string)=>void
   gains?: ReadonlyMap<string, unknown>
   sites: Site[]
@@ -34,7 +36,7 @@ const weather = {
   C08: ['#544880', '#161838', '#a299d5'],
 }
 export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
-  { sites, edges, onOpenSite, projectId, mapId, ground, gains, onUnavailable },
+  { sites, edges, onOpenSite, projectId, mapId, ground, gains, onUnavailable, located, goal },
   ref,
 ) {
   const host = useRef<HTMLDivElement>(null)
@@ -94,6 +96,12 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   useImperativeHandle(
     ref,
     () => ({
+      teleport(path,id,title,arrive,assets) {
+        setDirectory(false)
+        if(engine.current)return engine.current.teleport(path,id,title,arrive,assets)
+        arrive()
+        return true
+      },
       ascend(done) {
         if (engine.current) engine.current.ascend(done)
         else done()
@@ -207,7 +215,8 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
             <Button
               key={s.id}
               hidden
-              data-next={s.next && s.district ? true : undefined}
+              data-next={s.next || undefined}
+              data-located={s.id===located || undefined}
               data-site={s.id}
               data-gateway={s.gateway}
               data-status={s.status}
@@ -234,7 +243,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               onPointerLeave={() => highlight(null)}
               onFocus={() => highlight(s.id)}
               onBlur={() => highlight(null)}
-              className="absolute top-0 left-0 h-auto min-h-8 max-w-[calc(100%-12px)] flex-col gap-0.5 rounded-xl border border-sky-100/15 bg-[#081627]/85 px-2 py-1.5 text-xs text-sky-50 shadow-md transition-opacity hover:bg-[#102a43] hover:text-white focus-visible:ring-2 focus-visible:ring-sky-200 data-[status=complete]:border-emerald-300/65 data-[status=active]:border-sky-300/70 data-[next=true]:border-amber-200 data-[next=true]:bg-[#382508]/95"
+              className="absolute top-0 left-0 h-auto min-h-8 max-w-[calc(100%-12px)] flex-col gap-0.5 rounded-xl border border-sky-100/15 bg-[#081627]/85 px-2 py-1.5 text-xs text-sky-50 shadow-md transition-opacity hover:bg-[#102a43] hover:text-white focus-visible:ring-2 focus-visible:ring-sky-200 data-[status=complete]:border-emerald-300/65 data-[status=active]:border-sky-300/70 data-[next=true]:border-amber-200 data-[next=true]:bg-[#382508]/95 data-[located=true]:ring-2 data-[located=true]:ring-sky-200 data-[located=true]:ring-offset-2 data-[located=true]:ring-offset-sky-950/60"
             >
               {gains?.has(s.id) && (
                 <span
@@ -251,6 +260,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                   ) : edges.some((e) => e.source === focus && e.target === s.id) ? (
                     <span className="text-teal-200">后续</span>
                   ) : null)}
+                {s.id===located && <LocateFixed className="size-3 shrink-0 text-sky-100" />}
                 {s.next && (
                   <span className="text-amber-200" aria-label="推荐下一站">
                     {s.district ? '下一站' : '◆'}
@@ -285,7 +295,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               <span className="shrink-0 border-l border-sky-100/25 pl-2">取消</span>
             </Button>
           )}
-          {next?.district && !directory && !destination && (
+          {next && !directory && !destination && (
             <nav aria-label="推荐学习路径" className="terra-glass absolute bottom-3 right-3 z-[5] flex h-11 max-w-[calc(100%-12rem)] items-center gap-1 rounded-xl px-2 text-xs text-sky-100 md:left-1/2 md:right-auto md:max-w-[55%] md:-translate-x-1/2">
               <span className="hidden shrink-0 px-2 text-amber-100 md:block">推荐路径</span>
               {from && <>
@@ -297,7 +307,11 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               <Button size="sm" className="min-w-0 max-w-48 bg-amber-200 text-xs text-amber-950 hover:bg-amber-100" title={next.title} onClick={()=>select(next.id)}>
                 <span className="shrink-0 md:hidden">下一站</span><span className="truncate">{next.title}</span>
               </Button>
-              {to && <>
+              {next.terrain && goal && goal!==next.title && <>
+                <ChevronRight className="hidden size-3 shrink-0 text-sky-200/60 md:block" />
+                <span className="hidden max-w-40 truncate px-1 text-sky-100 md:block" title={goal}>{goal}</span>
+              </>}
+              {to && !next.terrain && <>
                 <ChevronRight className="hidden size-3 shrink-0 md:block" />
                 <Button variant="ghost" size="sm" className="hidden min-w-0 max-w-48 text-xs md:flex" title={to.title} onClick={()=>select(to.id)}>
                   <span className="truncate">{to.title}</span>

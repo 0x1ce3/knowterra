@@ -1,3 +1,4 @@
+import { courseIndex } from '@/lib/study-route'
 import {
   AlertCircle, Backpack, ClipboardList, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
 } from 'lucide-react'
@@ -35,9 +36,16 @@ import { Tutor } from './components/Tutor'
 
 type Overlay = 'create' | 'settings' | 'source' | 'material' | null
 
+function learningNodes(project:Project) {
+  const nodes=project.regions.flatMap(region=>region.nodes)
+  if(!project.exploration_map)return nodes
+  const targets=new Set(courseIndex(project.exploration_map,nodes).ids)
+  return nodes.filter(n=>targets.has(n.id))
+}
+
 function summaryOf(project: Project): ProjectSummary {
-  const allNodes = project.regions.flatMap(region => region.nodes)
-  const exploredCount = allNodes.filter(node => project.progress[node.id]?.explored).length
+  const allNodes = learningNodes(project)
+  const exploredCount = allNodes.filter(node => project.progress[node.id]?.explored || project.progress[node.id]?.mastered).length
   return {
     id: project.id,
     title: project.title,
@@ -333,6 +341,7 @@ function KnowTerraShell() {
     } : current)
   }, [])
 
+  const targets = useMemo(() => project ? learningNodes(project) : [], [project])
   const openEntry = useMemo(() => {
     if (!project || !openNodeId) return null
     for (let regionIndex = 0; regionIndex < project.regions.length; regionIndex++) {
@@ -364,8 +373,8 @@ function KnowTerraShell() {
     )
   }
 
-  const allNodes = project.regions.flatMap(item => item.nodes)
-  const exploredCount = allNodes.filter(item => project.progress[item.id]?.explored).length
+  const allNodes = targets
+  const exploredCount = allNodes.filter(item => project.progress[item.id]?.explored || project.progress[item.id]?.mastered).length
   const quizNodes = allNodes.filter(item => item.lesson ? item.lesson.practice_count > 0 : item.quiz !== null)
   const masteredCount = quizNodes.filter(item => project.progress[item.id]?.mastered).length
   const quizCount = quizNodes.length
@@ -508,7 +517,7 @@ function KnowTerraShell() {
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="text-xs text-muted-foreground tabular-nums" role="status">
-                    微课 {generation.ready}/{allNodes.length}
+                    微课 {generation.ready}/{project.regions.reduce((n,r)=>n+r.nodes.length,0)}
                     {generation.running > 0 && <span className="hidden sm:inline"> · {generation.running} 节生成中</span>}
                     {generation.failed > 0 && <span className="hidden sm:inline"> · {generation.failed} 节失败</span>}
                   </span>

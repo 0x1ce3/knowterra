@@ -66,6 +66,7 @@ import { initial, type Recipe } from '../asset-lab/recipe'
 import type { Atlas3DSiteInput, Atlas3DEdgeInput } from './atlas-3d-scene'
 import { Parts, seeded, tau } from '../asset-lab/parts'
 
+export type TravelAssets = { coast?: Island; theme?: RealmTheme; portals: Portal[]; count:number }
 export type Site = Atlas3DSiteInput & {
   theme?: RealmTheme
   realm?: Realm
@@ -292,7 +293,7 @@ export function createWorld(
   async function warmCoast(island: Island, trip: object, url: string) {
     const [{scene: surface}, crystals] = await Promise.all([prepare(url),loadCrystals()])
     if (disposed || passage !== trip) return
-    warmed.set(surface,query.get('weather') !== 'off' ? animateMeadow(surface) : {value:0})
+    if(!warmed.has(surface))warmed.set(surface,query.get('weather') !== 'off' ? animateMeadow(surface) : {value:0})
     const sample = new T.Group()
     previews.add(sample)
     const air = atmosphere(island.climate, {value:0}, false, island.landmark==='L02', island.ecology, undefined, island.air ?? island.habitat)
@@ -319,12 +320,104 @@ export function createWorld(
     }
     await Promise.all([surface,sample].map(group=>renderer.compileAsync(group,camera,scene)))
   }
+  const compiled=new WeakSet<T.Group>()
+  function paintTheme(model:T.Group){
+    model.traverse(o=>{
+      if(o instanceof T.Mesh){
+        o.userData.unique=true
+        o.material.side=T.DoubleSide
+        o.material.roughness=.74
+        o.material.metalness=.07
+        if(o.name==='Silk'){
+          o.material=o.material.clone()
+          o.material.transparent=true
+          o.material.depthWrite=false
+          o.material.opacity=.62
+          o.material.emissive.set('#4eacc0')
+          o.material.emissiveIntensity=.29
+          o.material.onBeforeCompile=(shader:T.WebGLProgramParametersWithUniforms)=>{
+            shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',
+              '#include <color_fragment>\n diffuseColor.a *= smoothstep(0.02,0.42,vColor.g) * (1.-smoothstep(0.73,1.,vColor.r));')
+          }
+        }
+        o.material.flatShading=!o.geometry.hasAttribute('normal')
+      }
+    })
+  }
+  async function compileDestination(url:string,trip:object,gate=false){
+    const {scene:model}=await prepare(url)
+    if(disposed || passage!==trip)return
+    compiled.add(model)
+    if(gate)model.traverse(o=>{
+      if(o instanceof T.Mesh){
+        o.userData.unique=true
+        o.material.side=T.DoubleSide
+      }
+    })
+    else paintTheme(model)
+    await renderer.compileAsync(model,camera,scene)
+  }
+  // Only prepare the chosen destination, never all intermediate maps or the entire catalogue.
+  let preparedWonder:T.Group|undefined
+  async function warmDestination(trip:object, assets:TravelAssets, target:string) {
+    const tasks:Promise<unknown>[]=[]
+    const coast=assets.coast
+    // The clearing shader embeds the local item count. Compile exactly this
+    // variant before releasing the previous space, without retaining a scene.
+    if(assets.count && items.length && (!lights || items.length!==assets.count)){
+      const sample=new T.Group()
+      previews.add(sample)
+      const probes=Array.from({length:assets.count},(_,i)=>({
+        root:new T.Object3D(),site:{...items[0].site,id:String(i),next:false}
+      }))
+      sample.add(clearingLight(probes,[],undefined,new Map()).mesh)
+      tasks.push(renderer.compileAsync(sample,camera,scene))
+    }
+    if(coast){
+      const url=coast.relief ? surfaceModels[coast.relief] : terrainURL(coast.climate,coast.landmark)
+      tasks.push(warmCoast(coast,trip,url))
+      if(coast.wonder && !coast.landmark){
+        tasks.push(prepare(url).then(async ({scene:surface})=>{
+          if(disposed || passage!==trip)return
+          const timer=warmed.get(surface) ?? (query.get('weather')!=='off'?animateMeadow(surface):{value:0})
+          warmed.set(surface,timer)
+          const model=await mountedWonder(coast,timer,false,coast.ecology?.mastery)
+          if(disposed || passage!==trip){freeInstance(model);return}
+          preparedWonder=model
+          await renderer.compileAsync(model,camera,scene)
+        }))
+      }
+    }else if(lastShell && lastShell.mapId===target && lastShell.floor.name===assets.theme){
+      await Promise.allSettled(tasks)
+      return
+    }else if(assets.theme){
+      const url=themeURLs[assets.theme]
+      if(url)tasks.push(compileDestination(url,trip))
+      tasks.push(loadCrystals().then(async crystals=>{
+        if(disposed || passage!==trip)return
+        const sample=new T.Group()
+        previews.add(sample)
+        sample.add(riverCrystal({status:'active',next:true,terrain:false},0,'grove',crystals))
+        sample.add(motes('sanctuary',3))
+        await renderer.compileAsync(sample,camera,scene)
+      }))
+    }
+    if(!coast && !assets.theme)tasks.push(loadCrystals())
+    for(const gate of assets.portals){
+      const url=portalFiles['../asset-lab/models/gate-'+gate+'.glb']
+      if(url)tasks.push(compileDestination(url,trip,true))
+    }
+    // Existing loadGround fallbacks handle missing optional art.
+    await Promise.allSettled(tasks)
+  }
   function dropSamples() {
+    if(preparedWonder)freeInstance(preparedWonder)
+    preparedWonder=undefined
     // On cancellation the warmed terrain may never be attached. Release its
     // compiled programs as well as the short-lived material probes.
     for (const unused of prepared.values()) {
       void unused.then(({scene})=>{
-        if (warmed.has(scene)) {
+        if (warmed.has(scene) || compiled.has(scene)) {
           scene.traverse(o=>{ if(o instanceof T.Mesh) o.userData.unique = true })
           freeInstance(scene)
         }
@@ -362,7 +455,7 @@ export function createWorld(
   // Dynamic routes and reward effects are always rebuilt from current progress.
   const themeURLs: Partial<Record<RealmTheme,string>> = { folio, whale, loop, seed:seedPod, dial:dialURL, moon, mirror, amber,
     aurora:auroraURL, engine:engineURL, tea:teaURL, archive:archiveURL, abyss:abyssURL, paper:origamiURL }
-  type Shell = { animate?: (t:number)=>void; key:string; floor:T.Group; entries:T.Object3D[]; clock:{value:number}; dust:ReturnType<typeof motes> }
+  type Shell = { mapId:string; animate?: (t:number)=>void; key:string; floor:T.Group; entries:T.Object3D[]; clock:{value:number}; dust:ReturnType<typeof motes> }
   let lastShell:Shell|undefined
   let incoming:Shell|undefined
   let activeShell:Shell|undefined
@@ -436,27 +529,7 @@ export function createWorld(
             console.warn('主题资源未加载，使用原生场景', theme)
             return undefined
           }) : undefined
-          model?.traverse(o=>{
-            if(o instanceof T.Mesh){
-              o.userData.unique=true
-              o.material.side=T.DoubleSide
-              o.material.roughness=.74
-              o.material.metalness=.07
-              if(o.name==='Silk'){
-                o.material=o.material.clone()
-                o.material.transparent=true
-                o.material.depthWrite=false
-                o.material.opacity=.62
-                o.material.emissive.set('#4eacc0')
-                o.material.emissiveIntensity=.29
-                o.material.onBeforeCompile=(shader:T.WebGLProgramParametersWithUniforms)=>{
-                  shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',
-                    '#include <color_fragment>\n diffuseColor.a *= smoothstep(0.02,0.42,vColor.g) * (1.-smoothstep(0.73,1.,vColor.r));')
-                }
-              }
-              o.material.flatShading=!o.geometry.hasAttribute('normal')
-            }
-          })
+          if(model && !compiled.has(model))paintTheme(model)
           if(disposed || token!==epoch){
             if(model)freeInstance(model)
             return
@@ -566,7 +639,7 @@ export function createWorld(
           if(!gates){ freeInstance(floor);return }
           const entries=items.map(({site})=>site.gateway ? gates.get(site.id) ?? threshold(site.gateway,lit(site.status),timer)
             : riverCrystal(site,site.district!.index,coast.climate,models))
-          activeShell={animate,key,floor,entries,clock:timer,dust}
+          activeShell={mapId:map,animate,key,floor,entries,clock:timer,dust}
         }
         host.dataset.theme=activeShell.floor.name
         if(sky){
@@ -682,7 +755,7 @@ export function createWorld(
         clock ??= { value: 0 }
       } else if (district?.island.wonder) {
         const island = district.island
-        const main = await mountedWonder(island, clock ?? {value:0}, false, island.ecology?.mastery)
+        const main = preparedWonder ?? await mountedWonder(island, clock ?? {value:0}, false, island.ecology?.mastery)
           .catch(() => {
             if(!island.composed) return new T.Group().add(folioTree())
             if(!disposed && token===epoch) unavailable(island.wonder!)
@@ -692,6 +765,7 @@ export function createWorld(
           freeInstance(main)
           return
         }
+        preparedWonder=undefined
         landscape.add(main)
       } else if (!district?.island.relief && grove && !variant && !bare) landscape.add(folioTree())
       if (grove && clock && query.get('weather') !== 'off')
@@ -761,7 +835,7 @@ export function createWorld(
     last = 0,
     locked = false,
     viewChanged = false
-  let passage: { original: CameraPose; source: string; inner:boolean; altitude:number; forward: boolean; depart: boolean } | null = null
+  let passage: { original: CameraPose; source: string; direct?:string; inner:boolean; altitude:number; forward: boolean; depart: boolean } | null = null
   let arrival: { target: CameraPose; focus?: string } | null = null
   let blend: HTMLCanvasElement | undefined
   let horizon = 0
@@ -1102,7 +1176,7 @@ export function createWorld(
       trails()
       viewChanged = false
     }
-    if (items.length && !viewChanged && !flight) apply(home())
+    if (items.length && !viewChanged && !flight && !passage) apply(home())
     changed()
   }
   const bridges = new T.Group()
@@ -1343,7 +1417,7 @@ export function createWorld(
                 (site.gateway ? 98 : site.terrain ? 62 : 28) +
                 (site.status === 'complete' ? 18 : 0) +
                 (site.next ? site.district ? 52 : 22 : 0) +
-                (site.weakCount ? 32 : 0),
+                (label.dataset.located ? 19 : 0) + (site.weakCount ? 32 : 0),
             ),
           )
         : Math.min(
@@ -1514,7 +1588,7 @@ export function createWorld(
     dropSamples()
     navigating(null)
     if (focus) {
-      selected = focus
+      hover(focus)
       requestAnimationFrame(() => {
         if (!disposed && !passage) labels.get(focus)?.focus({preventScroll:true})
       })
@@ -1524,7 +1598,7 @@ export function createWorld(
   function land() {
     const {target,focus} = arrival!
     arrival = null
-    tween(target, passage?.inner ? 590 : 640, () => finishPassage(focus))
+    tween(target, passage?.direct ? 470 : passage?.inner ? 590 : 640, () => finishPassage(focus))
   }
   function cancelTravel() {
     if (!passage?.depart) return
@@ -1538,20 +1612,21 @@ export function createWorld(
   function escapeFlight(e: KeyboardEvent) {
     if (e.key === 'Escape' && !dialogOpen && !e.defaultPrevented) cancelTravel()
   }
-  function depart(source: string, title: string, target: CameraPose, urls: string[], done: () => void) {
+  function depart(source: string, title: string, target: CameraPose, urls: string[], done: () => void, direct?:string, destination?:TravelAssets, targetMap?:string) {
     gesture.cancel()
     locked = true
-    const inner = source ? !!items.find(i=>i.site.id===source)?.site.gateway : !!realm
-    const trip = passage = {original:pose(), source, inner, altitude:items.find(i=>i.site.id===source)?.root.position.y ?? 0, forward:!!source, depart:true}
+    const inner = direct !== undefined || (source ? !!items.find(i=>i.site.id===source)?.site.gateway : !!realm)
+    const trip = passage = {original:pose(), source, direct, inner, altitude:items.find(i=>i.site.id===source)?.root.position.y ?? 0, forward:!!source || !!direct, depart:true}
     remember(map,trip.original)
     if(source)via.set(map,source)
     navigating(title)
     const assets: Promise<unknown>[] = urls.map(prepare)
     const island = items.find(i=>i.site.id===source)?.site.island
-    if (island && !bare) assets.push(warmCoast(island,trip,urls[0]))
+    if(destination && targetMap && !bare)assets.push(warmDestination(trip,destination,targetMap))
+    else if (island && !bare) assets.push(warmCoast(island,trip,urls[0]))
     else if (source && !bare) assets.push(loadCrystals())
     else if (!source && district && urls.length) assets.push(warmReturn(district.island,trip))
-    const approach = new Promise<void>(resolve => tween(target, inner ? (source ? 760 : 510) : source ? 740 : 480,resolve))
+    const approach = new Promise<void>(resolve => tween(target, direct ? 350 : inner ? (source ? 760 : 510) : source ? 740 : 480,resolve))
     Promise.all([...assets,approach]).then(() => {
       if (disposed || passage !== trip) return
       controls.enabled = false
@@ -1610,6 +1685,41 @@ export function createWorld(
       labels.get(id)?.focus({preventScroll:true})
       activate(id)
     })
+  }
+  function teleport(path:string[], id:string, title:string, arrive:()=>void, assets:TravelAssets) {
+    if(disposed || locked || passage || !path.length)return false
+    gesture.cancel()
+    if(path.at(-1)===map){
+      if(!items.some(item=>item.site.id===id))return false
+      locked=true
+      viewChanged=true
+      tween(destinationPose(id),360,()=>{
+        locked=false
+        hover(id)
+        labels.get(id)?.focus({preventScroll:true})
+        arrive()
+      })
+      return true
+    }
+    // One cut across arbitrary depth. Keep breadcrumbs and return gates, not intermediate scenes.
+    const lift=pose()
+    lift.zoom=Math.max(controls.minZoom,lift.zoom*.81)
+    depart('',title,lift,[],()=>{
+      for(let i=1;i<path.length;i++)via.set(path[i-1],'map:'+path[i])
+      arrive()
+    },id,assets,path.at(-1))
+    return true
+  }
+  function destinationPose(id:string){
+    const base=home()
+    const site=items.find(item=>item.site.id===id)
+    if(!site)return base
+    const center=site.root.position.clone()
+    center.y+=realm ? .63 : .35
+    base.eye.sub(base.target).add(center)
+    base.target.copy(center)
+    base.zoom=Math.min(controls.maxZoom,base.zoom*(realm ? 1.12 : 1.32))
+    return base
   }
   function ascend(done: () => void) {
     if (passage?.depart) { cancelTravel(); return }
@@ -1867,7 +1977,7 @@ export function createWorld(
     }
     arrange()
     trails()
-    const target = restore ? { ...restore, eye: restore.eye.clone() } : home()
+    const target = passage?.direct && !same ? destinationPose(passage.direct) : restore ? { ...restore, eye: restore.eye.clone() } : home()
     if (entering && district && !restore) {
       target.eye
         .copy(from.eye)
@@ -1929,10 +2039,10 @@ export function createWorld(
         controls.enabled = false
         locked = true
         horizon = outer && !reduce.matches ? 1 : 0
-        arrival = { target, focus: passage.forward ? undefined : backTo }
+        arrival = { target, focus: passage.direct ?? (passage.forward ? undefined : backTo) }
       } else tween(target, 400)
     } else if (!flight) apply(target)
-    viewChanged = !!restore
+    viewChanged = !!restore || !!passage?.direct
     changed()
   }
   function at(e: PointerEvent) {
@@ -2033,6 +2143,7 @@ export function createWorld(
     setWorld,
     hover,
     travel,
+    teleport,
     ascend,
     cancelTravel,
     zoom(factor: number) {

@@ -10,6 +10,7 @@ import {
 } from '@/lib/atlas-3d-scene'
 
 export interface Atlas3DCanvasHandle {
+  teleport?: (path:string[], id:string, title:string, arrive:()=>void, assets:import('@/lib/world-view').TravelAssets) => boolean
   ascend: (onDone: () => void) => void
 }
 
