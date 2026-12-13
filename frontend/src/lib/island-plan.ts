@@ -1,7 +1,12 @@
 import type { Climate } from './atmosphere'
 import type { Study } from './landmarks'
 import type { AtlasWorld, ExplorationMap } from './api'
+export const landforms = {
+  crescent: 'grove', caldera: 'mesa', lagoon: 'grove', spine: 'fjord', bloom: 'grove',
+} as const
+export type Landform = keyof typeof landforms
 export type Island = {
+  relief?: Landform
   id: string
   climate: Climate
   landmark?: Study
@@ -25,6 +30,8 @@ const presets: Pick<Island, 'climate' | 'landmark'>[] = [
 ]
 // Profiles name complete, matched far/near meshes. No remote asset URLs.
 const coasts = {
+  ...Object.fromEntries(Object.entries(landforms).map(([relief,climate]) => [relief,{relief,climate}])) as
+    Record<Landform,{relief:Landform; climate:Climate}>,
   whale: { climate: 'grove', landmark: 'L01' },
   book: { climate: 'grove', landmark: 'L02' },
   grove: { climate: 'grove' },
@@ -66,7 +73,9 @@ export function planIslands(
     // remap old projects or flatten chapters into synthetic course nodes.
     const dense = stable && !m.children.length && size(m) > 4 && size(m) <= 12
     if (!dense && !fits(m)) return
-    const forced = query.get('map') === m.id ? query.get('terrain') : null
+    // QA previews never rewrite a saved course or import an arbitrary URL.
+    const forced = query.get('map') === m.id ? query.get('terrain') : query.get('landforms')?.split(',')[i]
+    const profile = forced && Object.hasOwn(coasts,forced) ? coasts[forced as keyof typeof coasts] : null
     const selected = query.get('landmark')
     const recipe =
       forced === 'grove' || forced === 'mesa' || forced === 'fjord'
@@ -77,7 +86,7 @@ export function planIslands(
                 ? (selected as Study)
                 : undefined,
           }
-        : stable ? coasts[saved[i]!.coast!.profile as keyof typeof coasts] : presets[key]
+        : profile ?? (stable ? coasts[saved[i]!.coast!.profile as keyof typeof coasts] : presets[key])
     result.set(m.id, {
       seed,
       id: m.id,

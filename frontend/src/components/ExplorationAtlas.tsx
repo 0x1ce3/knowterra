@@ -13,7 +13,7 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-import { clearingProgress, ecologyFor, planIslands } from '@/lib/island-plan'
+import { clearingProgress, ecologyFor, landforms, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
@@ -193,6 +193,11 @@ function layoutArchipelago(count: number, index: number, spacingX: number, spaci
 }
 
 // Validate all reachable islands before mounting the renderer. Legacy courses stay navigable.
+const terrainLabels = {
+  grove:'环抱山谷', fjord:'双峰峡湾', mesa:'阶梯高原', crescent:'月牙海岸',
+  caldera:'火山盆地', lagoon:'千湖湿地', spine:'天脊长洲', bloom:'星瓣丘陵',
+} as const
+
 function hasWorld(map: ExplorationMap, atlas: NonNullable<Project['atlas_world']>): boolean {
   return map.children.every(child => {
     const island = atlas.islands?.[atlas.by_map?.[child.id]]
@@ -215,7 +220,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const Atlas3DCanvas = world ? WorldCanvas : ClassicCanvas
   const [path, setPath] = useState(() => {
     const params = new URLSearchParams(window.location.search)
-    const child = world && project.id === 'binary-tree-traversal' && ['clay', 'meadow', 'grove', 'fjord', 'mesa'].includes(params.get('terrain') ?? '')
+    const child = world && project.id === 'binary-tree-traversal' && ['clay', 'meadow', 'grove', 'fjord', 'mesa', ...Object.keys(landforms)].includes(params.get('terrain') ?? '')
       && root.children.find(m => m.id === params.get('map'))
     return child ? [root, child] : [root]
   })
@@ -290,12 +295,21 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   )), [project.regions])
   const scopes = useMemo(() => mapScopes(root, entries), [root, entries])
   const scope = scopes.get(current.id)!
+  const [localTerrain, setLocalTerrain] = useState<Record<string, string>>({})
   const islands = useMemo(() => {
     const params = new URLSearchParams(window.location.search)
     const enabled = params.get('archipelago') ?? '1'
     if (!world || enabled !== '1' || ['clay', 'meadow'].includes(params.get('terrain') ?? '')) return undefined
-    return planIslands(root, scopes, params, project.id, atlas)
-  }, [world, atlas, root, scopes, project.id])
+    const result = planIslands(root, scopes, params, project.id, atlas)
+    for (const [id, key] of Object.entries(localTerrain)) {
+      const base = result.get(id)
+      if (!base) continue
+      const relief = Object.hasOwn(landforms,key) ? key as keyof typeof landforms : undefined
+      const climate = relief ? landforms[relief] : key as 'grove' | 'fjord' | 'mesa'
+      result.set(id,{...base,relief,climate,landmark:undefined})
+    }
+    return result
+  }, [world, atlas, root, scopes, project.id, localTerrain])
 
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
@@ -572,6 +586,23 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     className="h-1 bg-emerald-950 [&_[data-slot=progress-indicator]]:bg-emerald-400" />
                 </div>
               </div>
+              {island && path.length === 2 && <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs text-sky-100">
+                  <span>地貌预览 · 仅本次</span>
+                  {localTerrain[island.id] && <Button size="sm" variant="link" className="h-6 text-xs text-sky-200"
+                    onClick={() => setLocalTerrain(previous => {
+                      const copy = {...previous}
+                      delete copy[island.id]
+                      return copy
+                    })}>还原</Button>}
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {Object.entries(terrainLabels).map(([key,name]) =>
+                    <Button size="sm" key={key} variant="outline" className="h-7 px-1 text-xs aria-pressed:bg-sky-800"
+                      aria-pressed={key === (island.relief ?? island.climate)}
+                      onClick={() => setLocalTerrain(previous => ({...previous,[island.id]:key}))}>{name}</Button>)}
+                </div>
+              </div>}
               {metrics.weakCount > 0 && <WeakBadge count={metrics.weakCount} />}
               {current.route && <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">
                 <Compass className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />

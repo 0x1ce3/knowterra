@@ -25,8 +25,22 @@ import grove from '../asset-lab/models/atlas-grove.glb?url'
 import whale from '../asset-lab/models/atlas-L01.glb?url'
 import book from '../asset-lab/models/atlas-L02.glb?url'
 
+import crescent from '../asset-lab/models/crescent.glb?url'
+import caldera from '../asset-lab/models/caldera.glb?url'
+import lagoon from '../asset-lab/models/lagoon.glb?url'
+import spine from '../asset-lab/models/spine.glb?url'
+import bloom from '../asset-lab/models/bloom.glb?url'
+import farcrescent from '../asset-lab/models/atlas-crescent.glb?url'
+import farcaldera from '../asset-lab/models/atlas-caldera.glb?url'
+import farlagoon from '../asset-lab/models/atlas-lagoon.glb?url'
+import farspine from '../asset-lab/models/atlas-spine.glb?url'
+import farbloom from '../asset-lab/models/atlas-bloom.glb?url'
+import surfaces from '../asset-lab/models/landforms.json'
+
+export const surfaceModels = {crescent, caldera, lagoon, spine, bloom}
 const capePads = valley.anchors.map(([x, y, z]) => [-x, y, z])
-export function anchorsOf({ climate, landmark }: Island) {
+export function anchorsOf({ climate, landmark, relief }: Island) {
+  if (relief) return surfaces[relief].anchors
   if (landmark === 'L02') return capePads
   return climate === 'grove' ? valley.anchors : climates[climate]
 }
@@ -179,7 +193,7 @@ export function relief(i: number, n: number, narrow: boolean) {
   return n === 1 ? 1.29 : n === 2 ? [1.24, 0.96][i] : [1.16, 0.85, 1.04, 0.95, 1.12, 1.03, 0.88, 1.08][i]
 }
 export const overviewScale = 0.321
-export const overviewModels = { fjord, mesa, grove, L01: whale, L02: book }
+export const overviewModels = { crescent:farcrescent, caldera:farcaldera, lagoon:farlagoon, spine:farspine, bloom:farbloom, fjord, mesa, grove, L01: whale, L02: book }
 const middle = { fjord: midIce, mesa: midMesa, grove: midGrove, L01: midWhale, L02: midCape }
 const full = { fjord: fullIce, mesa: fullMesa, grove: fullGrove, L01: fullGrove, L02: fullCape }
 export type Detail = 'near' | 'mid' | 'far' | 'horizon'
@@ -231,7 +245,9 @@ export async function overviewIsland(
   loader = new GLTFLoader(),
 ) {
   const source = detail === 'near' ? full : detail === 'mid' ? middle : overviewModels
-  const { scene } = await loader.loadAsync(source[island.landmark ?? island.climate])
+  const { scene } = await loader.loadAsync(island.relief
+    ? (detail === 'near' ? surfaceModels : overviewModels)[island.relief]
+    : source[island.landmark ?? island.climate])
   scene.traverse((o) => {
     if (o instanceof T.Mesh) {
       o.userData.unique = true
@@ -257,7 +273,7 @@ export async function overviewIsland(
     scene.scale.setScalar(overviewScale)
     return scene
   }
-  if (island.climate === 'grove' && !island.landmark) scene.add(folioTree())
+  if (!island.relief && island.climate === 'grove' && !island.landmark) scene.add(folioTree())
   const p = new Parts()
   for (const [j, i] of island.slots.entries()) {
     const [x, y, z] = anchorsOf(island)[i]

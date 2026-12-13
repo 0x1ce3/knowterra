@@ -16,6 +16,7 @@ import {
   seaCurrent,
   overviewIsland,
   overviewModels,
+  surfaceModels,
   overviewScale,
   islandPosition,
   landing,
@@ -318,7 +319,7 @@ export function createWorld(
     try {
       const crystals = grove && !bare ? loadCrystals() : undefined
       const { scene: model } = await loader.loadAsync(
-        variant === 'fjord'
+        district?.island.relief ? surfaceModels[district.island.relief] : variant === 'fjord'
           ? fjordURL
           : variant === 'mesa'
             ? mesaURL
@@ -340,7 +341,7 @@ export function createWorld(
       }
       if (models) {
         // Sample the authored surface once at load, never on animation frames.
-        const floor = model.getObjectByName(variant ?? 'Valley')
+        const floor = model.getObjectByName(district?.island.relief ?? variant ?? 'Valley')
         model.updateMatrixWorld(true)
         const probe = new T.Raycaster(undefined, new T.Vector3(0,-1,0), 0, 1.2)
         for (const item of items) {
@@ -388,7 +389,7 @@ export function createWorld(
           loader,
         )
         clock ??= { value: 0 }
-      } else if (grove && !variant && !bare) landscape.add(folioTree())
+      } else if (!district?.island.relief && grove && !variant && !bare) landscape.add(folioTree())
       if (grove && clock && query.get('weather') !== 'off')
         landscape.add(
           atmosphere(
@@ -620,7 +621,7 @@ export function createWorld(
       const fit = Math.max(
         1,
         Math.min(
-          (width - 32) / (grove ? 30 : 29),
+          (width - 32) / (district?.island.relief === 'spine' ? 35 : grove ? 30 : 29),
           (height - (width < 640 ? 175 : 155)) /
             (grove ? (overhead ? 23 : 24) : meadow ? (overhead ? 20 : 21) : overhead ? 22 : 23),
         ),
@@ -1086,7 +1087,7 @@ export function createWorld(
     host.dataset.angles = outer ? items.map((i) => i.root.rotation.y.toFixed(3)).join('/') : ''
     host.dataset.lens = outer ? 'perspective' : 'orthographic'
     host.dataset.renderedMap = map
-    host.dataset.landscape = district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
+    host.dataset.landscape = district?.island.relief ?? district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
     host.dataset.phase = pending || passage || flight || waitingForGround ? 'loading' : 'ready'
     host.dataset.orbit = [controls.getAzimuthalAngle(), controls.getPolarAngle()]
       .map((v) => v.toFixed(3))
@@ -1173,16 +1174,16 @@ export function createWorld(
       const island = site.island ?? site.district?.island
       const urls: string[] = []
       if (island) {
-        urls.push(terrainURL(island.climate,island.landmark))
+        urls.push(island.relief ? surfaceModels[island.relief] : terrainURL(island.climate,island.landmark))
         if (island.landmark) urls.push(studies[island.landmark][width<640 ? 1 : 0])
       }
       if (outer && island) parentModels.set(island.id,items.flatMap(i=>
-        i.site.island ? [overviewModels[i.site.island.landmark ?? i.site.island.climate]] : []))
+        i.site.island ? [overviewModels[i.site.island.relief ?? i.site.island.landmark ?? i.site.island.climate]] : []))
       const approach = zoomed(id, 1.65)
       if (outer) {
         // Aim just above the shore, along the user's current meridian.
         const localScale = overviewScale * root.scale.x
-        const fit = Math.min((width-32)/30,(height-155)/24)/scale
+        const fit = Math.min((width-32)/(island?.relief==='spine' ? 35 : 30),(height-155)/24)/scale
         approach.zoom = T.MathUtils.clamp(.83*fit/localScale,controls.minZoom,controls.maxZoom)
         const off = approach.eye.clone().sub(approach.target)
         const orbit = new T.Spherical().setFromVector3(off)
@@ -1379,7 +1380,7 @@ export function createWorld(
     outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
     const profile = district?.island
     host.dataset.coasts = (profile ? [profile] : sites.map(s => s.island))
-      .map(i => i?.landmark ?? i?.climate ?? '').join('/')
+      .map(i => i?.relief ?? i?.landmark ?? i?.climate ?? '').join('/')
     host.dataset.ecology = (profile ? [profile] : sites.map((s) => s.island))
       .map((i) => (i?.ecology ? i.ecology.stage + (i.ecology.mastery === 1 ? '*' : '') : ''))
       .join('/')

@@ -1,5 +1,7 @@
 import * as T from 'three'
 import type { Site } from './world-view'
+import { clearingFor } from './island-plan'
+import surfaces from '../asset-lab/models/landforms.json'
 import { directions, lit } from './study-route'
 
 // One transparent batch per district. CPU work (including surface probes)
@@ -40,6 +42,23 @@ export function clearingLight(items: {site: Site; root: T.Object3D}[],
   function trail(a: Site,b: Site,bright: boolean) {
     const start = items[sites.indexOf(a)].root.position
     const end = items[sites.indexOf(b)].root.position
+    const d = a.district, other = b.district
+    if (d?.island.relief && other && d.region === undefined && other.region === undefined) {
+      const x = clearingFor(d.island,d.index).slot
+      const y = clearingFor(other.island,other.index).slot
+      if (x !== y) {
+        // Baked into the Blender mesh, so no frame-time raycasts across bays.
+        const links: Record<string, number[][]> = surfaces[d.island.relief].paths
+        const path = links[Math.min(x,y) + '-' + Math.max(x,y)]
+        for (let j=1;j<path.length-1;j++) {
+          const p = new T.Vector3().fromArray(path[x<y ? j : path.length-1-j])
+          if (p.distanceTo(start)<1.1 || p.distanceTo(end)<1.1) continue
+          p.y += .42
+          quad(p,2,bright ? .40 : .205,j/path.length,sites.indexOf(b))
+        }
+        return
+      }
+    }
     const offset = end.clone().sub(start)
     const bend = new T.Vector3(-offset.z,0,offset.x).normalize().multiplyScalar(Math.min(1.55,offset.length()*.24) * (offset.z>0 ? -1 : 1))
     const n = Math.min(64,Math.ceil(offset.length()*3))
