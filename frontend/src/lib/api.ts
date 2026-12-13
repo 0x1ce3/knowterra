@@ -282,12 +282,14 @@ export interface ChapterOrchestrateStatus {
 }
 
 export interface AtlasWorld {
+  layout?: string
   seed: string
   version: string
   by_map: Record<string, string>
   islands: Record<string, {
     parent: string
     slot: number
+    coast?: { profile: string; requested: Record<string, string>; reasons: string[] }
     position: [number, number]
     choices: import('../asset-lab/recipe').Recipe
     mounts: { landmark: [number, number]; feature: [number, number][] }

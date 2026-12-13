@@ -24,6 +24,43 @@ class AtlasAssemblyTests(unittest.TestCase):
                 for child in children:
                     self.assertIn(atlas["by_map"][child["id"]], atlas["islands"])
 
+    def test_continuous_world_reorder_append_and_legacy(self):
+        from types import SimpleNamespace
+        from knowterra.atlas_recipes import project_world
+        regions = [SimpleNamespace(id=str(i), nodes=[]) for i in range(4)]
+        course = SimpleNamespace(exploration_map=None, regions=regions, atlas_world=None)
+        legacy = project_world(course, "same")
+        self.assertNotIn("layout", legacy)
+        course.atlas_world = {"suggestions": {"2": {"ground": "C04"}}}
+        self.assertEqual(project_world(course, "same", legacy), legacy)
+        self.assertNotIn("layout", project_world(course, "same", {}))
+        before = project_world(course, "same")
+        self.assertEqual(len({i["coast"]["profile"] for i in before["islands"].values()}), 4)
+        self.assertEqual(before["islands"]["region:2"]["coast"]["profile"], "mesa")
+        regions.reverse()
+        regions.insert(0, SimpleNamespace(id="new", nodes=[]))
+        course.atlas_world = {"suggestions": {"2": {"ground": "C01"}, "new": {"ground": "C02"}}}
+        after = project_world(course, "other", json.loads(json.dumps(before)))
+        for key, island in before["islands"].items():
+            self.assertEqual(after["islands"][key], island)
+        self.assertEqual(after["islands"]["region:new"]["slot"], 4)
+        self.assertEqual(after["islands"]["region:new"]["coast"]["profile"], "fjord")
+        self.assertEqual(after, project_world(course, "same", after))
+
+    def test_continuous_choices_are_bounded_and_conflicts_explained(self):
+        from types import SimpleNamespace
+        from knowterra.atlas_recipes import project_world, COASTS
+        def resolve(**choices):
+            course = SimpleNamespace(exploration_map=None, regions=[SimpleNamespace(id="a", nodes=[])],
+                                     atlas_world={"suggestions": {"a": choices}})
+            return project_world(course, "same")["islands"]["region:a"]["coast"]
+        self.assertEqual(resolve(ground="C01")["profile"], "grove")
+        self.assertEqual(resolve(landmark="D06")["profile"], "grove")
+        self.assertEqual(resolve(ground="C02", landmark="D06")["reasons"], ["tree-requires-grove"])
+        self.assertIn("unsupported-ground", resolve(ground="C07")["reasons"])
+        self.assertEqual(resolve(ground="bad", url="bad"), resolve())
+        self.assertIn(resolve()["profile"], COASTS)
+
     def test_assets_match_all_anchors(self):
         directory = Path(__file__).resolve().parents[2]/"frontend/src/asset-lab/models"
         coasts = json.loads((directory/"coasts.json").read_text())
@@ -104,6 +141,11 @@ class AtlasAssemblyTests(unittest.TestCase):
             world = project.atlas_world
             self.assertEqual(world["seed"], pid)
             island = world["islands"]["node:chapter"]
+            self.assertEqual(world["layout"], "coast-1")
+            self.assertEqual(island["coast"], {
+                "requested": {"ground": "C02", "landmark": "D04"},
+                "profile": "fjord", "reasons": ["unsupported-landmark"],
+            })
             self.assertEqual(island["choices"]["ground"], "C02")
             self.assertEqual(island["choices"]["landmark"], "D04")
             self.assertNotIn("javascript", before)

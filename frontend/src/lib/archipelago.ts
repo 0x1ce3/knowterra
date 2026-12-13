@@ -63,6 +63,9 @@ export function islandPosition(i: number, n: number, narrow: boolean, seed: numb
   ]
   const pattern = (seed >>> 12) % 4
   let [x, z, y] = (pattern < 2 ? bend : banks)[i % 4]
+  // The first four saved berths use the original camera composition.
+  // Grow outwards on both banks without moving existing islands.
+  if (n === 4 && i >= 4 && !narrow) x += Math.sign(x) * 13.8
   if (narrow) {
     const row = Math.floor(i / 2)
     const lane = n === 4 && row === 1 ? 1 - (i % 2) : i % 2

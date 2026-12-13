@@ -132,6 +132,7 @@ CATALOGUE_PROMPT = (
     "\n可选美术字段 atlas_choices 为顶层列表，课程内容优先。每项只用已有区域或上级节点的 ID，"
     '例如 {"continent_id":"trees","choices":{"shape":"A01","landmark":"D06"}}。'
     "合图时使用目录里的章节 ID。只挑适合的少量编号，可省略。不要提供代码、坐标或外部资源。"
+    "连续大陆优先选择 ground C01 晨风山谷、C02 冰雪峡湾或 C04 风蚀沙台，知识树 D06 适合 C01。"
     "F02 和 F06 只适合 A02。同层尽量不同。树与遍历优先知识树。"
     + VERSION + json.dumps(CATALOGUE, ensure_ascii=False, separators=(",", ":"))
 )
@@ -148,6 +149,39 @@ def suggestions(raw):
             if choices:
                 result[identity] = choices
     return result
+
+
+# Only existing continuous meshes. Legacy A–G IDs keep their original meaning.
+CONTINUOUS_VERSION = "coast-1"
+GROUNDS = {"C01": "grove", "C02": "fjord", "C04": "mesa"}
+COASTS = ("whale", "fjord", "mesa", "book", "grove")
+
+
+def _coast(seed, key, island, requested, used):
+    choices = island["choices"]
+    ground = requested.get("ground")
+    landmark = requested.get("landmark")
+    reasons = []
+    if ground and ground not in GROUNDS:
+        reasons.append("unsupported-ground")
+    if landmark and landmark != "D06":
+        reasons.append("unsupported-landmark")
+    if landmark == "D06" and ground in ("C02", "C04"):
+        reasons.append("tree-requires-grove")
+    if ground in GROUNDS:
+        profile = GROUNDS[ground]
+    elif landmark == "D06":
+        profile = "grove"
+    else:
+        # Use the saved seven-slot fallback before selecting an independent
+        # local sample. Never reinterpret an old tower ID as a whale or book.
+        profile = GROUNDS.get(choices["ground"])
+        if not profile or profile in used:
+            start = _number(seed, key, "coast") % len(COASTS)
+            order = COASTS[start:] + COASTS[:start]
+            profile = next((p for p in order if p not in used), profile or order[0])
+            reasons.append("seeded-sample")
+    return {"profile": profile, "requested": requested, "reasons": reasons}
 
 
 def project_world(definition, seed, previous=None):
@@ -182,5 +216,37 @@ def project_world(definition, seed, previous=None):
         for number, region in enumerate(definition.regions, 1):
             register("root", "region:" + region.id, f"section-{number}", [region.id, *[n.id for n in region.nodes]])
     resolved = resolve_world(seed, scopes, proposals, previous)
+    # Only a newly generated outline opts in. Reading a legacy project,
+    # including an unsaved built-in, must never change its scenery.
+    old = previous if isinstance(previous, dict) else {}
+    fresh = previous is None and "suggestions" in (definition.atlas_world or {})
+    if fresh or old.get("layout") == CONTINUOUS_VERSION:
+        resolved["layout"] = CONTINUOUS_VERSION
+        prior = old.get("islands", {})
+        pending = []
+        used = set()
+        for key in scopes.get("root", ()):
+            island = resolved["islands"][key]
+            saved = prior.get(key, {})
+            coast = saved.get("coast") if isinstance(saved, dict) else None
+            if (isinstance(coast, dict) and coast.get("profile") in COASTS
+                    and saved.get("choices") == island["choices"]):
+                island["coast"] = coast
+            else:
+                pending.append(key)
+                continue
+            used.add(coast["profile"])
+        # Reserve explicit choices first so an earlier unassigned chapter
+        # cannot unnecessarily duplicate a later model-selected climate.
+        def priority(key):
+            requested = valid_choices(proposals.get(key))
+            return (requested.get("ground") not in GROUNDS and requested.get("landmark") != "D06",
+                    resolved["islands"][key]["slot"])
+
+        for key in sorted(pending, key=priority):
+            island = resolved["islands"][key]
+            requested = valid_choices(proposals.get(key))
+            island["coast"] = _coast(resolved["seed"], key, island, requested, used)
+            used.add(island["coast"]["profile"])
     resolved["by_map"] = aliases
     return resolved

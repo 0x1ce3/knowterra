@@ -439,7 +439,7 @@ export function createWorld(
       width >= 800 &&
       width / height >= 1.18 &&
       items.length === 4 &&
-      items.every((i) => i.site.island)
+      items.every(({site}) => site.island && (site.island.coastSlot ?? 0) < 4)
     )
   }
   function home(overview = false): CameraPose {
@@ -534,10 +534,13 @@ export function createWorld(
     }
     if (outer) {
       const seed = items.find((item) => item.site.island)?.site.island?.seed ?? 0
+      const fixed = items.every(({site}) => site.island?.coastSlot !== undefined)
       items.forEach(({ root, site }, i) => {
-        root.position.copy(islandPosition(i, items.length, width < 640, seed))
+        const slot = fixed ? site.island!.coastSlot! : i
+        const count = fixed ? 4 : items.length
+        root.position.copy(islandPosition(slot, count, width < 640, seed))
         floats.set(root, placeCoast(root, site.id, seed))
-        root.scale.setScalar(site.island ? relief(i, items.length, width < 640) : 1)
+        root.scale.setScalar(site.island ? relief(slot % count, count, width < 640) : 1)
       })
       if (items.length)
         wildlife.route(
@@ -1091,6 +1094,8 @@ export function createWorld(
     district = sites[0]?.district
     outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
     const profile = district?.island
+    host.dataset.coasts = (profile ? [profile] : sites.map(s => s.island))
+      .map(i => i?.landmark ?? i?.climate ?? '').join('/')
     host.dataset.ecology = (profile ? [profile] : sites.map((s) => s.island))
       .map((i) => (i?.ecology ? i.ecology.stage + (i.ecology.mastery === 1 ? '*' : '') : ''))
       .join('/')

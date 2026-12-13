@@ -597,7 +597,7 @@ class Store:
         generation: tuple[str, Lesson] | None = None,
     ):
         prior = json.loads(previous).get("atlas_world")
-        updated = updated.model_copy(update={"atlas_world": project_world(updated, project_id, prior)})
+        updated = updated.model_copy(update={"atlas_world": project_world(updated, project_id, prior or {})})
         with self.connection() as db:
             changed = bool(db.execute(
                 "UPDATE projects SET definition = ? WHERE id = ? AND definition = ?",

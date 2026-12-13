@@ -293,7 +293,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     const params = new URLSearchParams(window.location.search)
     const enabled = params.get('archipelago') ?? '1'
     if (!world || enabled !== '1' || ['clay', 'meadow'].includes(params.get('terrain') ?? '')) return undefined
-    return planIslands(root, scopes, params, project.id, map => atlas?.islands[atlas.by_map[map.id]]?.slot)
+    return planIslands(root, scopes, params, project.id, atlas)
   }, [world, atlas, root, scopes, project.id])
 
   const ids = scope.ids
