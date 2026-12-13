@@ -586,6 +586,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       >
         <Atlas3DCanvas
           ref={atlasRef}
+          {...(world ? {projectId:project.id} : {})}
           {...(automatic ? {onUnavailable:unavailable} : {})}
           {...(atlas ? { ground: climate === 'fjord' ? 'C02' : climate === 'mesa' ? 'C04' : climate === 'grove' ? 'C01' : currentKit?.ground, gains: activeFeedback?.gains } : {})}
           mapId={current.id}

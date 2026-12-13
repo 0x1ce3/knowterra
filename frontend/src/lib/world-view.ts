@@ -1,7 +1,7 @@
 import { innerLandscape, motes, perch, threshold, type Realm } from './inner-landscape'
 import { radius } from './world-recipe'
 import { mountedWonder } from '../asset-lab/wonders'
-import { flightStep, bearing, magnification } from './atlas-flight'
+import { flightStep, bearing, magnification, portalProgress, viewKey, readView } from './atlas-flight'
 import { clearingLight } from './clearing-light'
 import { lit, reward } from './study-route'
 import { starRay } from './star-ray'
@@ -105,6 +105,7 @@ export function createWorld(
   inspect: (id: string | null) => void,
   navigating: (title: string | null) => void,
   unavailable: (key:string)=>void,
+  projectId?:string,
 ) {
   const surface = document.createElement('canvas')
   const context = surface.getContext('webgl2', { alpha: true, antialias: true })
@@ -203,6 +204,21 @@ export function createWorld(
   // projection for the archipelago, including picking and label projection.
   function projectWorld() {
     camera.updateMatrixWorld()
+    if(!outer && passage?.inner && !reduce.matches){
+      // Match orthographic scale at the target plane, bringing real parallax
+      // into the short approach without changing the steady-state projection.
+      const t=flight ? flight.elapsed/flight.duration : passage.depart ? 1 : 0
+      const proximity=passage.depart ? ease(t) : 1-ease(t)
+      const distance=1/(.002+.049*proximity)
+      lens.aspect=width/height
+      lens.fov=T.MathUtils.radToDeg(2*Math.atan(height/(2*scale*camera.zoom*distance)))
+      lens.position.copy(camera.position).sub(controls.target).setLength(distance).add(controls.target)
+      lens.quaternion.copy(camera.quaternion)
+      lens.updateProjectionMatrix()
+      lens.updateMatrixWorld()
+      viewCamera=lens
+      return
+    }
     if (!outer) {
       viewCamera = camera
       return
@@ -323,6 +339,17 @@ export function createWorld(
     return climate === 'fjord' ? fjordURL : climate === 'mesa' ? mesaURL :
       landmark === 'L02' ? paperURL : groveURL
   }
+  // Retain at most one previous inner space, never a second render loop.
+  // Dynamic routes and reward effects are always rebuilt from current progress.
+  type Shell = { key:string; floor:T.Group; entries:T.Object3D[]; clock:{value:number}; dust:ReturnType<typeof motes> }
+  let lastShell:Shell|undefined
+  let incoming:Shell|undefined
+  let activeShell:Shell|undefined
+  function release(shell?:Shell){
+    if(!shell)return
+    shell.floor.add(...shell.entries)
+    freeInstance(shell.floor)
+  }
   async function loadGround(token: number) {
     waitingForGround = true
     try {
@@ -334,13 +361,24 @@ export function createWorld(
         const seed = Array.from(map).reduce((n, c) => Math.imul(n, 31) + c.charCodeAt(0), coast.seed)
         const accent = coast.habitat === 'ember' || coast.habitat === 'autumn' ? '#ff9861'
           : coast.habitat === 'dream' || coast.habitat === 'sakura' ? '#ff9ad8' : '#72e9f9'
-        drift = motes(realm,seed)
-        clock = {value:0}
-        landscape.add(innerLandscape(realm, seed, accent,clock),drift)
-        for (const {site,root} of items) {
-          root.add(site.gateway ? threshold(site.gateway,lit(site.status),clock)
+        const key=JSON.stringify([map,realm,seed,accent,coast.climate,
+          items.map(({site:s})=>[s.id,s.gateway,s.family,s.status,s.order,s.next])])
+        if(incoming?.key===key){
+          activeShell=incoming
+          incoming=undefined
+        }else{
+          release(incoming)
+          incoming=undefined
+          const dust=motes(realm,seed), timer={value:0}, floor=new T.Group()
+          floor.add(innerLandscape(realm,seed,accent,timer),dust)
+          const entries=items.map(({site})=>site.gateway ? threshold(site.gateway,lit(site.status),timer)
             : riverCrystal(site,site.district!.index,coast.climate,models))
+          activeShell={key,floor,entries,clock:timer,dust}
         }
+        clock=activeShell.clock
+        drift=activeShell.dust
+        landscape.add(activeShell.floor)
+        for(const [i,item] of items.entries())item.root.add(activeShell.entries[i])
         lights = clearingLight(items,paths,undefined,bursts)
         landscape.add(lights.mesh)
         host.dataset.crystals = items.map(i=>i.root.children[0]?.children[1]?.name).join('/')
@@ -461,6 +499,25 @@ export function createWorld(
     }
   }
   const poses = new Map<string, CameraPose>()
+  function remember(id:string,p:CameraPose){
+    if(!id)return
+    const key=viewKey(projectId ?? '',id,width<640)
+    poses.set(key,p)
+    if(!projectId)return
+    try{sessionStorage.setItem(key,JSON.stringify([...p.target.toArray(),...p.eye.toArray(),p.zoom]))}catch{/* private tab */}
+  }
+  function recall(id:string){
+    const key=viewKey(projectId ?? '',id,width<640)
+    const previous=poses.get(key)
+    if(previous)return previous
+    if(!projectId)return
+    try{
+      const a=readView(sessionStorage.getItem(key))
+      if(a)return {target:new T.Vector3().fromArray(a),eye:new T.Vector3().fromArray(a,3),zoom:a[6]}
+    }catch{/* no storage */}
+  }
+  // The immediate child along each return route also works for breadcrumb jumps.
+  const via = new Map<string,string>()
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
   let width = 1,
     height = 1,
@@ -487,7 +544,7 @@ export function createWorld(
     last = 0,
     locked = false,
     viewChanged = false
-  let passage: { original: CameraPose; source: string; altitude:number; forward: boolean; depart: boolean } | null = null
+  let passage: { original: CameraPose; source: string; inner:boolean; altitude:number; forward: boolean; depart: boolean } | null = null
   let arrival: { target: CameraPose; focus?: string } | null = null
   let blend: HTMLCanvasElement | undefined
   let horizon = 0
@@ -541,13 +598,20 @@ export function createWorld(
     flight.elapsed = flightStep(flight.elapsed, now - flight.last, duration, document.hidden || dialogOpen)
     flight.last = now
     const fraction = reduce.matches ? 1 : flight.elapsed / duration
-    const v = ease(fraction)
+    const route = passage?.inner ? portalProgress(fraction,passage.forward,passage.depart) : undefined
+    const v = route?.pose ?? ease(fraction)
     const target = from.target.clone().lerp(to.target, v)
     const a = new T.Spherical().setFromVector3(from.eye.clone().sub(from.target))
     const b = new T.Spherical().setFromVector3(to.eye.clone().sub(to.target))
     const tilt = T.MathUtils.lerp(a.phi,b.phi,v)
     const eye = new T.Vector3().setFromSphericalCoords(
       T.MathUtils.lerp(a.radius,b.radius,v), tilt, bearing(a.theta,b.theta,v)).add(target)
+    if(route){
+      // A shallow rising arc clears foreground crystals before the final descent.
+      const lift=route.arc*(passage?.depart ? .42 : .22)
+      target.y+=lift
+      eye.y+=lift
+    }
     if (passage && outer) horizon = passage.depart ? v : 1-v
     else if (horizon) horizon = flight.horizon * (1-v)
     if (passage?.depart && outer) {
@@ -555,10 +619,12 @@ export function createWorld(
       if (coast) target.y += v * (coast.root.position.y - passage.altitude)
       eye.y = target.y + Math.cos(tilt) * T.MathUtils.lerp(a.radius,b.radius,v)
     }
-    if (passage && !passage.depart && blend) {
-      blend.style.opacity = String(1 - ease(Math.min(1, fraction * 2.6)))
+    if (passage && !passage.depart && blend && !passage.inner) {
+      const fade=ease(Math.min(1,fraction*2.6))
+      blend.style.opacity=String(1-fade)
+
     }
-    apply({target, eye, zoom: magnification(from.zoom, to.zoom, v)})
+    apply({target, eye, zoom: magnification(from.zoom, to.zoom, route?.dolly ?? v)})
     if (fraction >= 1) {
       flight = null
       controls.enabled = !passage
@@ -813,7 +879,7 @@ export function createWorld(
     camera.updateProjectionMatrix()
     renderer.setSize(width, height, false)
     if (items.length && (mobile !== width < 640 || wasImmersive !== immersive())) {
-      poses.clear()
+      // Each viewport class retains independent camera bookmarks.
       arrange()
       trails()
       viewChanged = false
@@ -831,6 +897,13 @@ export function createWorld(
     delete host.dataset.landmark
     lights = undefined
     drift = undefined
+    if(activeShell){
+      activeShell.floor.removeFromParent()
+      for(const entry of activeShell.entries)entry.removeFromParent()
+      release(lastShell)
+      lastShell=activeShell
+      activeShell=undefined
+    }
     freeInstance(landscape)
     landscape.clear()
     landscape.position.set(0, 0, 0)
@@ -1141,6 +1214,14 @@ export function createWorld(
         blend.setAttribute('aria-hidden','true')
         blend.getContext('2d')?.drawImage(canvas,0,0)
         host.appendChild(blend)
+        if(passage.inner){
+          // Compositor motion spans the React handoff, even on the first cold entry.
+          blend.animate([
+            {opacity:1,transform:'scale(1)'},
+            {opacity:1,transform:passage.forward?'scale(1.055)':'scale(.967)',offset:.16},
+            {opacity:0,transform:passage.forward?'scale(1.32)':'scale(.81)'}
+          ],{duration:365,easing:'ease-out',fill:'forwards'})
+        }
       }
       if (handoff) {
         const done = handoff
@@ -1164,7 +1245,7 @@ export function createWorld(
       .map((it) => (it.root.visible ? it.detail : 'off'))
       .join('/')
     host.dataset.angles = outer ? items.map((i) => i.root.rotation.y.toFixed(3)).join('/') : ''
-    host.dataset.lens = outer ? 'perspective' : 'orthographic'
+    host.dataset.lens = viewCamera===lens ? 'perspective' : 'orthographic'
     host.dataset.renderedMap = map
     host.dataset.landscape = district?.island.relief ?? district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
     host.dataset.phase = pending || passage || flight || waitingForGround ? 'loading' : 'ready'
@@ -1207,7 +1288,7 @@ export function createWorld(
   function land() {
     const {target,focus} = arrival!
     arrival = null
-    tween(target, 640, () => finishPassage(focus))
+    tween(target, passage?.inner ? 590 : 640, () => finishPassage(focus))
   }
   function cancelTravel() {
     if (!passage?.depart) return
@@ -1224,15 +1305,17 @@ export function createWorld(
   function depart(source: string, title: string, target: CameraPose, urls: string[], done: () => void) {
     gesture.cancel()
     locked = true
-    const trip = passage = {original:pose(), source, altitude:items.find(i=>i.site.id===source)?.root.position.y ?? 0, forward:!!source, depart:true}
-    poses.set(map,trip.original)
+    const inner = source ? !!items.find(i=>i.site.id===source)?.site.gateway : !!realm
+    const trip = passage = {original:pose(), source, inner, altitude:items.find(i=>i.site.id===source)?.root.position.y ?? 0, forward:!!source, depart:true}
+    remember(map,trip.original)
+    if(source)via.set(map,source)
     navigating(title)
     const assets: Promise<unknown>[] = urls.map(prepare)
     const island = items.find(i=>i.site.id===source)?.site.island
     if (island && !bare) assets.push(warmCoast(island,trip,urls[0]))
     else if (source && !bare) assets.push(loadCrystals())
     else if (!source && district && urls.length) assets.push(warmReturn(district.island,trip))
-    const approach = new Promise<void>(resolve => tween(target, source ? 740 : 480,resolve))
+    const approach = new Promise<void>(resolve => tween(target, inner ? (source ? 760 : 510) : source ? 740 : 480,resolve))
     Promise.all([...assets,approach]).then(() => {
       if (disposed || passage !== trip) return
       controls.enabled = false
@@ -1244,6 +1327,16 @@ export function createWorld(
       cancelTravel()
       if (source) host.dataset.assetError = source
     })
+  }
+  function gatewayPose(item:Item, base:CameraPose):CameraPose{
+    const target=item.root.position.clone()
+    const size=item.site.realm && items.length===1 ? 1.46 : item.site.realm ? 1 : 1.23
+    target.y+=size*(item.site.gateway==='region'?1.24:1.42)
+    const orbit=new T.Spherical().setFromVector3(base.eye.clone().sub(base.target))
+    orbit.phi=T.MathUtils.lerp(orbit.phi,1.14,.82)
+    const eye=new T.Vector3().setFromSpherical(orbit).add(target)
+    const zoom=Math.min(controls.maxZoom,Math.max(base.zoom,Math.min(width,height)/(3.65*size*scale)))
+    return {target,eye,zoom}
   }
   function travel(id: string) {
     const item = items.find(i=>i.site.id===id)
@@ -1258,7 +1351,7 @@ export function createWorld(
       }
       if (outer && island) parentModels.set(island.id,items.flatMap(i=>
         i.site.island ? [overviewModels[i.site.island.relief ?? i.site.island.landmark ?? i.site.island.climate]] : []))
-      const approach = zoomed(id, 1.65)
+      const approach = site.gateway ? gatewayPose(item,pose()) : zoomed(id, 1.65)
       if (outer) {
         // Aim just above the shore, along the user's current meridian.
         const localScale = overviewScale * root.scale.x
@@ -1294,9 +1387,9 @@ export function createWorld(
     const urls = layer && district?.region === undefined ? parentModels.get(layer.id) ?? [] : []
     const target = home()
     target.eye.copy(camera.position).sub(controls.target).add(target.target)
-    target.zoom *= district?.region === undefined ? .83 : .62
+    target.zoom = realm ? camera.zoom*.66 : target.zoom*(district?.region === undefined ? .83 : .62)
     depart('', '上层地图', target, urls, done)
-    if (interrupted) poses.set(map,interrupted)
+    if (interrupted) remember(map,interrupted)
   }
   let paths: Atlas3DEdgeInput[] = []
   // One batch for the rock spines and plank trails. Never imply a prerequisite
@@ -1418,7 +1511,7 @@ export function createWorld(
       fromDistrict = district
     const entering = outer ? items.find((i) => i.site.id === 'map:' + id && i.site.island)?.root : undefined
     host.dataset.phase = 'loading'
-    const restore = same ? pose() : poses.get(id)
+    const restore = same ? pose() : recall(id)
     if (!same) {
       flight = null
       controls.enabled = true
@@ -1453,6 +1546,9 @@ export function createWorld(
     map = id
     epoch++
     if (!same) selected = null
+    release(incoming)
+    incoming=sites[0]?.realm ? lastShell : undefined
+    if(incoming)lastShell=undefined
     clean()
     ground = tone
     district = sites[0]?.district
@@ -1534,13 +1630,13 @@ export function createWorld(
     arrange()
     trails()
     const target = restore ? { ...restore, eye: restore.eye.clone() } : home()
-    if (entering && district) {
+    if (entering && district && !restore) {
       target.eye
         .copy(from.eye)
         .sub(from.target)
         .applyAxisAngle(upAxis, -entering.rotation.y)
         .add(target.target)
-    } else if (!restore && (entering || fromDistrict) && district) {
+    } else if (!restore && (entering || fromDistrict) && district && !realm) {
       target.eye.copy(from.eye).sub(from.target).add(target.target)
     }
     controls.minZoom = Math.min(0.25, home().zoom * 0.6)
@@ -1578,13 +1674,24 @@ export function createWorld(
           zoom: from.zoom / ratio,
         }
       } else if (former && fromDistrict && district && !realm && fromDistrict.region === undefined) initialPose = from
+      const backTo=via.get(id) ?? 'map:' + (outer ? fromDistrict?.island.id : former)
+      if(passage?.inner && !outer){
+        const gate=items.find(i=>i.site.id===backTo && i.site.gateway)
+        if(passage.forward){
+          const start=target.target.clone()
+          start.y+=1.25
+          const orbit=new T.Spherical().setFromVector3(target.eye.clone().sub(target.target))
+          orbit.phi=Math.min(1.13,orbit.phi+.21)
+          initialPose={target:start,eye:new T.Vector3().setFromSpherical(orbit).add(start),zoom:target.zoom*.69}
+        }else if(gate)initialPose=gatewayPose(gate,target)
+      }
       apply(initialPose)
       if (passage) {
         passage.depart = false
         controls.enabled = false
         locked = true
         horizon = outer && !reduce.matches ? 1 : 0
-        arrival = { target, focus: passage.forward ? undefined : 'map:' + (outer ? fromDistrict?.island.id : former) }
+        arrival = { target, focus: passage.forward ? undefined : backTo }
       } else tween(target, 400)
     } else if (!flight) apply(target)
     viewChanged = !!restore
@@ -1717,6 +1824,7 @@ export function createWorld(
       }
     },
     dispose() {
+      if(!passage && !flight && !locked && viewChanged)remember(map,pose())
       disposed = true
       blend?.remove()
       dropSamples()
@@ -1736,6 +1844,9 @@ export function createWorld(
       document.removeEventListener('visibilitychange', changed)
       reduce.removeEventListener('change', changed)
       clean()
+      release(lastShell)
+      release(incoming)
+      lastShell=incoming=undefined
       wildlife.dispose()
       clouds?.dispose()
       dial.geometry.dispose()

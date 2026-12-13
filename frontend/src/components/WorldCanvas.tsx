@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { forwardRef, useLayoutEffect, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { Scan, ListTree, LocateFixed, Plus, Minus, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -16,6 +16,7 @@ type Props = {
   gains?: ReadonlyMap<string, unknown>
   sites: Site[]
   edges: Atlas3DEdgeInput[]
+  projectId?: string
   mapId: string
   depth: number
   biome: AtlasBiome
@@ -33,7 +34,7 @@ const weather = {
   C08: ['#544880', '#161838', '#a299d5'],
 }
 export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
-  { sites, edges, onOpenSite, mapId, ground, gains, onUnavailable },
+  { sites, edges, onOpenSite, projectId, mapId, ground, gains, onUnavailable },
   ref,
 ) {
   const host = useRef<HTMLDivElement>(null)
@@ -100,7 +101,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
     }),
     [],
   )
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!host.current || fallback) return
     try {
       engine.current = createWorld(
@@ -111,6 +112,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
         setFocus,
         setDestination,
         key=>unavailable.current?.(key),
+        projectId,
       )
     } catch {
       setFallback('graphics')
@@ -119,8 +121,8 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
       engine.current?.dispose()
       engine.current = null
     }
-  }, [fallback])
-  useEffect(() => {
+  }, [fallback,projectId])
+  useLayoutEffect(() => {
     engine.current?.setWorld(mapId, sites, edges, tone)
   }, [mapId, sites, edges, tone])
   useEffect(() => {
