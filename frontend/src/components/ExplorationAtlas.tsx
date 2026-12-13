@@ -13,7 +13,7 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-import { assembleIsland, type Layers, clearingProgress, ecologyFor, habitats, type Habitat, wonders, type Wonder, landforms, planIslands } from '@/lib/island-plan'
+import { walls, vistas, assembleIsland, type Layers, clearingProgress, ecologyFor, habitats, type Habitat, wonders, type Wonder, landforms, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
@@ -317,7 +317,11 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
     for (const [id, base] of result) {
       const choice = Object.hasOwn(localWonder,id) ? localWonder[id] : base.wonder
-      result.set(id, assembleIsland(base, choice, layers[id]))
+      const custom = layers[id]
+      const next = assembleIsland(base, choice, custom)
+      if (custom && Object.hasOwn(custom,'wall') && !custom.wall) delete next.wall
+      if (custom && Object.hasOwn(custom,'vista') && !custom.vista) delete next.vista
+      result.set(id, next)
     }
     return result
   }, [world, atlas, root, scopes, project.id, localTerrain, localHabitat, localWonder, layers])
@@ -650,21 +654,20 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     </Button>)}
                 </div>
                 <details className="text-xs text-sky-100">
-                  <summary className="cursor-pointer py-1">局部搭配 · 植被 / 云瀑 / 天空</summary>
-                  {(['flora','falls','air'] as const).map(slot =>
+                  <summary className="cursor-pointer py-1">局部搭配 · 岩腹 / 植被 / 景观 / 天空</summary>
+                  {(['wall','flora','vista','air'] as const).map(slot =>
                     <label key={slot} className="flex items-center justify-between gap-2 py-1">
-                      {{flora:'植被',falls:'云瀑',air:'天空'}[slot]}
+                      {{wall:'岩腹',flora:'植被',vista:'景观',air:'天空'}[slot]}
                       <select className="rounded border border-sky-200/20 bg-slate-900 p-1"
-                        value={String(layers[previewIsland.id]?.[slot] ?? '')}
+                        value={previewIsland[slot] ?? ''}
                         onChange={event => {
                           const raw = event.target.value
                           const id = previewIsland.id
                           setLayers(prev => ({...prev,[id]:{...prev[id],
-                            [slot]: !raw ? undefined : slot === 'falls' ? raw === 'true' : raw}}))
+                            [slot]: raw || undefined}}))
                         }}>
-                        <option value="">跟随生态</option>
-                        {slot === 'falls' ? <><option value="true">开启</option><option value="false">关闭</option></> :
-                          Object.entries(habitats).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+                        <option value="">{slot === 'wall' ? '原生岩腹' : '跟随生态'}</option>
+                        {Object.entries(slot === 'wall' ? walls : slot === 'vista' ? vistas : habitats).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
                       </select>
                     </label>)}
                 </details>

@@ -1,4 +1,5 @@
-import { mounts } from './island-plan'
+import { activeVista, vistaSite, mounts } from './island-plan'
+import { dressCliff, addVista } from './cliff'
 import * as T from 'three'
 import { animateSurface, cloudFalls } from './coast-effects'
 import { Parts, seeded, tau, type Point } from '../asset-lab/parts'
@@ -164,16 +165,28 @@ export function applyHabitat(scene:T.Group,island:Island,time:{value:number},far
   const key=island.habitat
   animateSurface(scene,island,time)
   if(key) surface(scene,island,key)
-  if(island.falls ?? (key==='cloud')) scene.add(cloudFalls(island,time,far))
+  const vista=activeVista(island)
+  if(vista==='falls') scene.add(cloudFalls(island,time,far))
+  const sites=planting[island.relief??island.climate]
+  const reserved=vista==='stones'||vista==='gate' ? vistaSite(sites,island) : -1
   const flora=island.flora ?? key
+  if(island.wall || reserved>=0) {
+    const accents=new Parts()
+    if(island.wall) dressCliff(scene,accents,island,island.wall,far)
+    if(reserved>=0) addVista(accents,sites[reserved],island,vista)
+    const batch=accents.finish()
+    batch.name='CoastalAccents'
+    batch.userData.unique=true
+    scene.add(batch)
+  }
   if(!flora) return
   const p=new Parts(),random=seeded(island.seed)
-  const sites=planting[island.relief??island.climate]
   for(const [i,[x,y,z]] of sites.entries()){
     if(far&&i>=14) break
     const wetland=island.relief==='lagoon'
     const size=wetland ? (.66+.5*random())*(i<7?1:.55)*(z>4 ? .69:1) : (.81+.55*random())*(i<9||z< -4?1:.61)*(z>3 ? .66:1)
     const angle=random()*tau
+    if(reserved>=0 && Math.hypot(x-sites[reserved][0],z-sites[reserved][2])<1.75) continue
     if (island.wonder) {
       const [mx,,mz,scale]=mounts[island.relief ?? island.climate]
       if (Math.hypot(mx-x,mz-z)<2.25*scale+size) continue

@@ -13,13 +13,23 @@ export type Habitat = keyof typeof habitats
 export const wonders = {mobius:'莫比乌斯花园', planet:'星球孵化器', jelly:'倒生水母', chrono:'时间果核',
   antlers:'梦境鹿角', scroll:'云端画卷', starflower:'捕星花', droplet:'失重水滴'} as const
 export type Wonder = keyof typeof wonders
-// A and B share a mesh. Fit both LODs and shrink the footprint near study routes.
+// Fit both LODs and shrink the footprint near study routes.
 export const mounts = {
   grove:[.42,1.09,-1.36,1], fjord:[2,1.31,-.2,.86], mesa:[0,.75,-1.8,.94],
   crescent:[-5,1.34,-5.2,.72], caldera:[-6,1.06,-3.4,.95],
   lagoon:[0,2.11,-5.8,.88], spine:[.8,2.07,-1.4,.9], bloom:[4,.63,-.1,.73],
 } as const satisfies Record<Landform | Climate, readonly [number,number,number,number]>
-export type Layers = { flora?: Habitat; falls?: boolean; air?: Habitat }
+export const walls = { geode:'潮晶洞脉', roots:'古木悬根', strata:'赤金断层' } as const
+export const vistas = { falls:'云瀑', stones:'引力浮石', gate:'残月星门', none:'无' } as const
+export type Wall = keyof typeof walls
+export type Vista = keyof typeof vistas
+// Paired near/far seaward sockets at y=-1.1. The crescent has an open bay.
+export const sockets = {
+  grove:[[-5,7.5],[5,8.3]], fjord:[[-5,7.3],[5,7.1]], mesa:[[-5,9],[5,7.5]],
+  crescent:[[-5,9.4],[-1,10.7]], caldera:[[-5,8.4],[5,9.6]],
+  lagoon:[[-5,9.6],[5,8.3]], spine:[[-5,7.3],[5,4.2]], bloom:[[-5,10.4],[5,9.7]],
+} as const
+export type Layers = { wall?: Wall; vista?: Vista; flora?: Habitat; falls?: boolean; air?: Habitat }
 export type Island = Layers & {
   wonder?: Wonder
   habitat?: Habitat
@@ -67,7 +77,25 @@ export function assembleIsland(base: Island, choice: Wonder | null | undefined, 
     if (key && Object.hasOwn(habitats,key)) island[slot] = key
   }
   if (typeof layers.falls === 'boolean') island.falls = layers.falls
+  if (layers.wall && Object.hasOwn(walls,layers.wall)) island.wall = layers.wall
+  if (layers.vista && Object.hasOwn(vistas,layers.vista)) island.vista = layers.vista
   return island
+}
+
+export function activeVista(island: Island): Vista {
+  return island.vista ?? ((island.falls ?? (island.habitat === 'cloud')) ? 'falls' : 'none')
+}
+
+export function vistaSite(sites: number[][], island: Island) {
+  const [mx,,mz] = mounts[island.relief ?? island.climate]
+  let best = -1, score = -Infinity
+  for (let i=0; i<Math.min(14,sites.length); i++) {
+    const [x,y,z] = sites[i]
+    if (z < 2 || y < 0 || Math.hypot(mx-x,mz-z) < 4.1) continue
+    const weight = z - Math.abs(Math.abs(x)-5)*.58 - Math.abs(y-.8)
+    if (weight>score) { best=i; score=weight }
+  }
+  return best
 }
 
 // One assignment for the whole branch. No per-level reseeding or migration.
@@ -128,7 +156,10 @@ export function planIslands(
       ...(stable ? { coastSlot: slot } : {}),
       slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][Math.min(4, size(m))],
       ...(dense ? { clusterSizes: [0,1,2,3].map(j => Math.floor(size(m)/4) + Number(j < size(m)%4)) } : {}),
-    }, wonder as Wonder | null))
+    }, wonder as Wonder | null, {
+      wall: query.get('walls')?.split(',')[i] as Wall | undefined,
+      vista: query.get('vistas')?.split(',')[i] as Vista | undefined,
+    }))
   })
   return result
 }

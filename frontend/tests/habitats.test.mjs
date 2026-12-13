@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {habitats, landforms, planIslands} from '../src/lib/island-plan.ts'
+import {activeVista, vistaSite, walls, vistas, sockets, habitats, landforms, planIslands} from '../src/lib/island-plan.ts'
 
 const read = name => JSON.parse(readFileSync(new URL('../src/asset-lab/models/'+name+'.json',import.meta.url)))
 const profiles = ['grove','fjord','mesa',...Object.keys(landforms)]
@@ -73,4 +73,40 @@ test('wetland thickets leave dry routes and open bays',()=>{
   assert.ok(sites.every(([,y])=>y>=.37))
   assert.ok(sites.some(([x,,z],i)=>sites.slice(i+1).some(([u,,v])=>Math.hypot(u-x,v-z)<1.55)))
   assert.ok(Object.values(paths).flat().every(([,y])=>y>.08))
+})
+test('local cliff and vista choices keep original paths and reject non-catalog IDs',()=>{
+  const base=plan()
+  for(const wall of Object.keys(walls)) for(const vista of Object.keys(vistas)){
+    const next=plan('walls='+wall+'&vistas='+vista)
+    for(const [key,item] of base) assert.deepEqual(next.get(key),key==='grove'?{...item,wall,vista}:item)
+  }
+  assert.deepEqual(plan('walls=constructor&vistas=__proto__'),base)
+  assert.equal(activeVista({habitat:'cloud'}),'falls')
+  assert.equal(activeVista({habitat:'cloud',vista:'none'}),'none')
+})
+
+test('both detail levels share the same reserved vista outside landmark radius',()=>{
+  const sites=read('planting')
+  for(const [key,item] of plan()){
+    const i=vistaSite(sites[key],item)
+    assert.ok(i>=0 && i<14,key)
+    assert.equal(i,vistaSite(sites[key].slice(0,14),item))
+  }
+  assert.equal(vistaSite([],plan().get('grove')),-1)
+})
+
+test('cliff sockets intersect each of the sixteen near and far terrain meshes',async()=>{
+  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js')
+  const {Raycaster,Vector3}=await import('three')
+  const ray=new Raycaster(new Vector3(),new Vector3(0,0,-1))
+  for(const key of profiles) for(const prefix of ['','atlas-']){
+    const data=readFileSync(new URL('../src/asset-lab/models/'+prefix+key+'.glb',import.meta.url))
+    const {scene}=await new GLTFLoader().parseAsync(data.buffer.slice(data.byteOffset,data.byteOffset+data.length),'')
+    scene.updateMatrixWorld(true)
+    for(const [x,z] of sockets[key]){
+      ray.ray.origin.set(x,-1.1,16)
+      const hit=ray.intersectObject(scene.getObjectByName('Valley')??scene,true)[0]
+      assert.ok(hit && Math.abs(hit.point.z-z)<.34,prefix+key+' socket '+x)
+    }
+  }
 })
