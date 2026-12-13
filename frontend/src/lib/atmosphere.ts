@@ -98,7 +98,11 @@ export function atmosphere(
   const particles = new T.BufferGeometry()
   const positions: number[] = [],
     uv: number[] = []
-  for (let i = 0; i < (distant ? 36 : 112); i++) {
+  // Even spacing keeps a shoreline visible from any orbit. Append to the
+  // existing weather batch so a clear island pays no extra draw or fill.
+  const count = distant ? 36 : 112
+  const banks = life && life.coverage < 1 ? 18 : 0
+  for (let i = 0; i < count + banks; i++) {
     const a = rng() * tau,
       b = rng(),
       c = rng()
@@ -110,7 +114,7 @@ export function atmosphere(
       [1, 1],
       [-1, 1],
     ]) {
-      positions.push(a, b, c)
+      positions.push(i < count ? a : -tau * (i - count + 0.5) / banks, b, c)
       uv.push(u, v)
     }
   }
@@ -122,7 +126,10 @@ export function atmosphere(
       uniforms,
       transparent: true,
       depthWrite: false,
-      blending: T.AdditiveBlending,
+      // Premultiplied fog occludes terrain. Zero-alpha emissions stay additive.
+      blending: T.CustomBlending,
+      blendSrc: T.OneFactor,
+      blendDst: T.OneMinusSrcAlphaFactor,
       vertexShader: `
     varying vec2 v;
     varying float glow,style;
@@ -167,14 +174,16 @@ export function atmosphere(
         shape=vec2(.24);
         glow=.5+.48*sin(2.*t+a);
       }
-      // Reuse the existing particle batch. Wisps disperse as the shore
-      // opens up. Golden wing pairs appear only in the final two stages.
-      if(c<.19&&stage<3.){
+      if(a<0.){
         style=5.;
-        p=vec3(11.*cos(a+.09*time),1.3+1.4*b+.44*sin(t),9.7*sin(a+.09*time));
-        angle=.13*sin(t+a);
-        shape=vec2(5.6,1.48);
-        glow=.21*(1.-coverage)*(.71+.29*sin(t));
+        float fog=(1.-coverage)*(stage==0.?1.:.68);
+        float arc=-a+.046*time+climate*1.35;
+        float radius=14.1-3.45*fog+2.7*(b-.5);
+        p=vec3(radius*cos(arc),.65+1.18*fog+1.2*c+.38*sin(time*.51-a),.84*radius*sin(arc));
+        angle=.12*sin(a+time*.27);
+        // Cloud banks are landscape-scale even at the distant particle LOD.
+        shape=vec2(5.6+2.7*c,1.58+1.25*b)*(.74+.36*fog)*(particleScale<.5?1.16:1.);
+        glow=fog*(.43+.15*b)*(particleScale<.5?1.:.66);
       }else if(c<.15&&stage>=3.){
         style=6.;
         p=vec3(8.*cos(a+t*.27),3.+1.8*b+.62*sin(t*2.),6.8*sin(a+t*.27));
@@ -195,6 +204,7 @@ export function atmosphere(
       fragmentShader: `
       varying float glow,style;
       uniform vec3 high;
+      uniform float time;
       varying vec2 v;
       void main(){
        float d=length(v);
@@ -211,8 +221,11 @@ export function atmosphere(
          opacity=1.-smoothstep(.74,1.,abs(v.x)+v.y*v.y);
        }
        if(style==5.){
-         color=vec3(.43,.72,1.);
-         opacity=exp(-3.*v.x*v.x-6.*pow(abs(v.y-.17*sin(4.*v.x)),2.))*(1.-smoothstep(.66,1.,d));
+         float fold=sin(6.*v.x+time*.39)+.43*sin(13.*v.x-1.7*v.y-time*.32);
+         float y=v.y-.15*fold;
+         float field=v.x*v.x+y*y*(1.25+.23*fold);
+         color=mix(vec3(.13,.20,.44),vec3(.68,.89,1.),smoothstep(-.52,.75,y+.11*fold));
+         opacity=(1.-smoothstep(.02,.97,field))*(1.-smoothstep(.78,1.,abs(v.y)));
        }else if(style==6.){
          color=vec3(1.,.74,.17);
          vec2 wing=vec2(abs(v.x)-.44,v.y-.22);
@@ -220,6 +233,8 @@ export function atmosphere(
        }
        gl_FragColor=vec4(color,glow*opacity);
        #include <colorspace_fragment>
+       gl_FragColor.rgb*=gl_FragColor.a;
+       if(style!=5.) gl_FragColor.a=0.;
       }`,
     }),
   )
