@@ -128,11 +128,40 @@ def resolve_world(seed, scopes, selections=None, previous=None):
             used.add(_pair(recipe))
     return result
 
-CATALOGUE_PROMPT = PROMPT
+GATES = tuple(f"G{i:02}" for i in range(1, 13))
+ROOMS = {
+    "region": "folio whale falls dial moon aurora engine tea".split(),
+    "sanctuary": "loop seed altar mirror amber archive abyss paper".split(),
+}
+CATALOGUE_PROMPT = PROMPT + """
+下级地图可在 atlas_choices 追加 {"continent_id":"已存在的章或节节点ID","gate":"G06","room":"seed"}。
+gate 表示进入该地图的入口。按含义选择 G01 竖琴波动、G02 水滴传输、G03 风铃时序、G04 星镜观测、
+G05 蝶翼变换、G06 树枝层级、G07 风帆路径、G08 钥匙查找、G09 气球升阶、G10 莲花聚合、G11 羽笔语言、G12 棱镜分解。
+room 为可选主题。有子地图用 folio 书山、whale 星湾、falls 林泽、dial 时钟、moon 花海、aurora 冰窟、engine 机械、tea 茶庭；
+直达知识点用 loop 回廊、seed 种子、altar 星坛、mirror 镜面、amber 琥珀、archive 书阁、abyss 深海、paper 折纸。勿为美术新增层级。
+"""
+
+
+def passage(item, kind=None):
+    if not isinstance(item, dict):
+        return {}
+    allowed = ROOMS[kind] if kind else ROOMS["region"] + ROOMS["sanctuary"]
+    return {k: item[k] for k, ids in (("gate", GATES), ("room", allowed))
+            if isinstance(item.get(k), str) and item[k] in ids}
+
 
 
 def outline_art(raw):
-    return {"suggestions": suggestions(raw), "designs": read_designs(raw)}
+    result = {"suggestions": suggestions(raw), "designs": read_designs(raw)}
+    requests = {}
+    for item in raw[:512] if isinstance(raw, list) else ():
+        if pick := passage(item):
+            key = item.get("continent_id")
+            if isinstance(key, str) and 0 < len(key) <= 96:
+                requests.setdefault(key, {}).update(pick)
+    if requests:
+        result["passages"] = requests
+    return result
 
 
 def suggestions(raw):
@@ -266,5 +295,24 @@ def project_world(definition, seed, previous=None):
                 members[key] = [region.id, *[n.id for n in region.nodes]]
                 capacity[key] = len(region.nodes)
         install(resolved, old, designs, members, capacity)
+    # Bind only to actual descendants. Prefer stable node IDs to presentation IDs.
+    requests = (definition.atlas_world or {}).get("passages") if fresh else None
+    saved = old.get("islands")
+    if definition.exploration_map:
+        todo = list(definition.exploration_map.children)
+        while todo:
+            ancestor = todo.pop()
+            for child in ancestor.children:
+                todo.append(child)
+                key = aliases[child.id]
+                kind = "region" if child.children else "sanctuary"
+                prior = saved.get(key) if isinstance(saved, dict) else None
+                choice = passage(prior, kind)
+                if isinstance(requests, dict):
+                    for candidate in [key.removeprefix("node:"), child.id, *child.node_ids]:
+                        choice = passage(requests.get(candidate), kind)
+                        if choice:
+                            break
+                resolved["islands"][key].update(choice)
     resolved["by_map"] = aliases
     return resolved

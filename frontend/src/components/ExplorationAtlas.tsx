@@ -1,3 +1,4 @@
+import { arrangePortals, portals, type Portal } from '@/lib/atlas-portals'
 import { chooseRealm, themes } from '@/lib/realm-themes'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Compass, Route } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
@@ -440,8 +441,20 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const realm = region === undefined ? undefined : current.children.length ? 'region' : 'sanctuary'
   const [themeOverrides,setThemeOverrides] = useState<Record<string,string>>({})
   const themeKey=JSON.stringify([project.id,current.id])
+  const [gateOverrides,setGateOverrides]=useState<Record<string,Portal>>({})
+  const savedRoom=atlas?.islands[atlas.by_map[current.id]]?.room
+  const gatePlan=useMemo(()=>{
+    const children=current.children.map(child=>{
+      const saved=atlas?.islands[atlas.by_map[child.id]]
+      const kind=child.children.length?'region':'sanctuary'
+      const room=chooseRealm(kind,project.id,current.id,child.id,island?.habitat??island?.climate??'',
+        themeOverrides[JSON.stringify([project.id,child.id])]??saved?.room)
+      return {id:child.id,title:child.title,requested:saved?.gate,room}
+    })
+    return arrangePortals(themeKey,children)
+  },[current,atlas,project.id,island,themeKey,themeOverrides])
   const theme=realm && island ? chooseRealm(realm,project.id,path.at(-2)?.id ?? '',current.id,
-    island.habitat ?? island.climate,themeOverrides[themeKey] ?? new URLSearchParams(location.search).get(realm+'Theme')) : undefined
+    island.habitat ?? island.climate,themeOverrides[themeKey] ?? new URLSearchParams(location.search).get(realm+'Theme') ?? savedRoom) : undefined
   const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
   const overviewOnHud = new Set(scope.overviewIds.filter(id => !scope.visibleIds.includes(id)))
@@ -495,6 +508,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         island: current === root ? livingIslands.get(map.id) : undefined,
         district: island ? { island, region, index } : undefined,
         realm, theme,
+        portal: island ? gateOverrides[JSON.stringify([project.id,map.id])] ?? gatePlan.get(map.id) : undefined,
         gateway: island ? (map.children.length ? 'region' : 'sanctuary') : undefined,
         terrain: true,
         biome: childBiome,
@@ -569,7 +583,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
 
     return { sites3D: nextSites, edges3D: [...edgeMap.values()], actions: nextActions }
-  }, [livingIslands, islands, island, region, realm, theme, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
+  }, [gateOverrides,gatePlan,livingIslands, islands, island, region, realm, theme, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
 
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()
@@ -662,6 +676,34 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                       onClick={() => onOpenNode(entry.node, entry.region)}>
                       <span className="text-sky-200/70">{entry.region.title}</span>{entry.node.title}
                     </Button>
+                  })}
+                </CollapsibleContent>
+              </Collapsible>}
+              {island && current.children.length>0 && <Collapsible>
+                <CollapsibleTrigger asChild>
+                  <Button size="sm" variant="ghost">入口造型 · 本次预览<ChevronDown /></Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="space-y-2">
+                  {current.children.map(child=>{
+                    const key=JSON.stringify([project.id,child.id])
+                    const selected=gateOverrides[key]??gatePlan.get(child.id)
+                    return <div key={child.id} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span>{child.title}</span>
+                        {gateOverrides[key] && <Button size="sm" variant="link" className="h-6 text-xs text-sky-200"
+                          onClick={()=>setGateOverrides(prev=>{
+                            const next={...prev}
+                            delete next[key]
+                            return next
+                          })}>还原入口</Button>}
+                      </div>
+                      <div className="grid grid-cols-3 gap-1" role="group" aria-label={child.title+'入口'}>
+                        {(Object.keys(portals) as Portal[]).map(id=>
+                          <Button key={id} size="sm" variant="outline" aria-pressed={selected===id}
+                            className="h-7 px-1 text-xs aria-pressed:border-sky-300 aria-pressed:bg-sky-800"
+                            onClick={()=>setGateOverrides(prev=>({...prev,[key]:id}))}>{portals[id]}</Button>)}
+                      </div>
+                    </div>
                   })}
                 </CollapsibleContent>
               </Collapsible>}

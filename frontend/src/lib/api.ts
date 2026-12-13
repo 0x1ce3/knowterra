@@ -289,6 +289,8 @@ export interface AtlasWorld {
   version: string
   by_map: Record<string, string>
   islands: Record<string, {
+    gate?: string
+    room?: string
     parent: string
     slot: number
     design?: {

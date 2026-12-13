@@ -1,3 +1,4 @@
+import type { Portal } from './atlas-portals'
 import auroraURL from '../asset-lab/models/realm-aurora.glb?url'
 import engineURL from '../asset-lab/models/realm-engine.glb?url'
 import teaURL from '../asset-lab/models/realm-tea.glb?url'
@@ -69,6 +70,7 @@ export type Site = Atlas3DSiteInput & {
   theme?: RealmTheme
   realm?: Realm
   gateway?: Realm
+  portal?: Portal
   island?: Island
   district?: District
   kit?: Recipe
@@ -369,6 +371,46 @@ export function createWorld(
     shell.floor.add(...shell.entries)
     freeInstance(shell.floor)
   }
+  // Vite exposes URLs only. Decode visible portals; the ordinary shell owns disposal.
+  const portalFiles=import.meta.glob<string>('../asset-lab/models/gate-G*.glb',
+    {eager:true,query:'?url',import:'default'})
+  async function loadPortals(token:number) {
+    const visible=items.filter(i=>i.site.gateway && i.site.portal)
+    const gates=new Map<string,T.Group>()
+    await Promise.all(visible.map(async ({site})=>{
+      const url=portalFiles['../asset-lab/models/gate-'+site.portal+'.glb']
+      if(!url)return
+      try{
+        const {scene}=await loader.loadAsync(url)
+        scene.traverse(o=>{ if(o instanceof T.Mesh)o.userData.unique=true })
+        const frame=scene.getObjectByName('Frame'), core=scene.getObjectByName('Focus')
+        if(!(frame instanceof T.Mesh && core instanceof T.Mesh)){
+          freeInstance(scene)
+          return
+        }
+        core.material=core.material.clone()
+        for(const part of [frame,core]){
+          part.material.side=T.DoubleSide
+          part.material.roughness=.61
+          part.material.metalness=.12
+        }
+        core.name=site.portal!
+        core.material.emissive.set(lit(site.status)?'#46d8ac':'#ffcf8b')
+        core.material.emissiveIntensity=lit(site.status)?.29:.084
+        if(lit(site.status))frame.material.emissive.set('#123b2d')
+        const group=new T.Group()
+        group.add(frame,core)
+        gates.set(site.id,group)
+      }catch{
+        console.warn('入口资源不可用，保留原生入口',site.portal)
+      }
+    }))
+    if(disposed || token!==epoch){
+      gates.forEach(g=>freeInstance(g))
+      return
+    }
+    return gates
+  }
   async function loadGround(token: number) {
     waitingForGround = true
     try {
@@ -382,7 +424,7 @@ export function createWorld(
           : coast.habitat === 'dream' || coast.habitat === 'sakura' ? '#ff9ad8' : '#72e9f9'
         const theme=items[0]?.site.theme
         const key=JSON.stringify([map,realm,theme,seed,accent,coast.climate,
-          items.map(({site:s})=>[s.id,s.gateway,s.family,s.status,s.order,s.next])])
+          items.map(({site:s})=>[s.id,s.gateway,s.portal,s.family,s.status,s.order,s.next])])
         if(incoming?.key===key && (!theme || incoming.floor.name===theme)){
           activeShell=incoming
           incoming=undefined
@@ -520,7 +562,9 @@ export function createWorld(
               orbit.position.y=.17*Math.sin(t*1.43)
             }
           }
-          const entries=items.map(({site})=>site.gateway ? threshold(site.gateway,lit(site.status),timer)
+          const gates=await loadPortals(token)
+          if(!gates){ freeInstance(floor);return }
+          const entries=items.map(({site})=>site.gateway ? gates.get(site.id) ?? threshold(site.gateway,lit(site.status),timer)
             : riverCrystal(site,site.district!.index,coast.climate,models))
           activeShell={animate,key,floor,entries,clock:timer,dust}
         }
@@ -584,6 +628,8 @@ export function createWorld(
         return
       }
       if (models) {
+        const gates=await loadPortals(token)
+        if(!gates){freeInstance(model);return}
         // Sample the authored surface once at load, never on animation frames.
         const floor = model.getObjectByName(district?.island.relief ?? variant ?? 'Valley')
         model.updateMatrixWorld(true)
@@ -599,7 +645,7 @@ export function createWorld(
           const d = site.district
           const index = d ? d.region !== undefined ? d.index : clearingFor(d.island,d.index).slot
             : [...clearings.keys()].indexOf(site.id)
-          root.add(site.gateway ? threshold(site.gateway,lit(site.status),clock) : riverCrystal(site,index,variant ?? 'grove',models))
+          root.add(site.gateway ? gates.get(site.id) ?? threshold(site.gateway,lit(site.status),clock) : riverCrystal(site,index,variant ?? 'grove',models))
         }
         if (district && items.length) {
           lights = clearingLight(items,paths,floor,bursts)
@@ -1259,6 +1305,16 @@ export function createWorld(
           const phase = (clock?.value ?? 0) * 1.37 + root.position.x
           core.position.y = .16 + (focus ? .12 : 0) + (reduce.matches ? 0 : .047*Math.sin(phase))
           core.rotation.y = reduce.matches ? 0 : .105*Math.sin(phase*.73)
+          if(site.portal && core.name===site.portal){
+            const t=clock?.value ?? 0
+            const fast=site.portal==='G03'||site.portal==='G05'
+            const swing=site.portal==='G06'
+            core.position.y=swing ? 0 : (focus ? .1 : 0)+(reduce.matches ? 0 : .068*Math.sin(phase*(fast ? 1.63 : 1)))
+            core.rotation.z=reduce.matches ? 0 : (site.portal==='G07' ? .11 : fast ? .07 : swing ? .08 : .031)*Math.sin(t*1.52)
+            if(swing)core.position.x=2.08*Math.sin(core.rotation.z)
+            if(site.portal==='G12'||site.portal==='G02'||site.portal==='G10')
+              core.rotation.y=reduce.matches?0:t*.41
+          }
           const m = core.material
           m.userData.base ??= m.emissiveIntensity
           m.emissiveIntensity = m.userData.base + (focus ? 0.22 : related.has(site.id) ? 0.085 : 0)
