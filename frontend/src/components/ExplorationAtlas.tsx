@@ -12,7 +12,7 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-import { ecologyFor, planIslands } from '@/lib/island-plan'
+import { clearingProgress, ecologyFor, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
@@ -361,7 +361,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         }),
         ...scopes.get(map.id)!.visibleIds.map(id => project.progress[id]?.mastered ? 2 : project.progress[id]?.explored ? 1 : 0),
       ]
-      result.set(map.id, { ...base, progress, ecology: ecologyFor(mapMetrics(map)) })
+      result.set(map.id, { ...base, progress: clearingProgress(base, progress), ecology: ecologyFor(mapMetrics(map)) })
     }
     return result
   }, [islands, root, scopes, mapMetrics, project.progress])
@@ -443,14 +443,27 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       owners.set(id, id)
       const blocks = [...(entry.node.blocks ?? []), ...(entry.node.lesson?.pages.flatMap(p => p.blocks) ?? [])]
       const traversal = world && blocks.find(block => block.type === 'binary-traversal')
+      const output = traversal ? trace(traversal).at(-1)?.output : undefined
+      const compareOrders = output && traversal && traversal.mode === 'orders' &&
+        /三种输出|三序|三种遍历/.test(traversal.title + (entry.node.lesson?.goal ?? ''))
+      const applied = /迁移|综合应用|换个场景/.test(entry.node.title)
+      const contrast = /辨析|能否唯一|唯一性|判断.*唯一/.test(entry.node.title)
+      const comparison = compareOrders && traversal
+        ? (['pre', 'in', 'post'] as const).map(order =>
+            trace({ ...traversal, default_order: order }).at(-1)?.output ?? [])
+        : undefined
       const [lx, lz] = layoutArchipelago(leafCount, index, 5.6, world ? 9.6 : 4.6)
       nextSites.push({
         id,
         title: entry.node.title,
         district: island ? { island, region, index: childCount + index } : undefined,
         terrain: false,
-        family: crystalKind(blocks, /应用|迁移|综合/.test(entry.node.title)),
-        output: traversal ? trace(traversal).at(-1)?.output : undefined,
+        order: output && traversal && !compareOrders && traversal.mode === 'orders' ? traversal.default_order : undefined,
+        family: compareOrders || contrast ? 'K05' : applied ? 'K06'
+          : crystalKind(blocks, /应用|综合/.test(entry.node.title)),
+        output,
+        comparison,
+        goal: entry.node.lesson?.goal ?? undefined,
         biome,
         status: leafStatus(id),
         next: id === nextId,

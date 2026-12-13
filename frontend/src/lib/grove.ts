@@ -1,4 +1,7 @@
 import * as T from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import specimens from '../asset-lab/models/star-crystals.glb?url'
+import type { Crystal } from './crystal-kind'
 import { Parts, seeded, tau, type Point } from '../asset-lab/parts'
 import type { Climate } from './atmosphere'
 import type { Atlas3DSiteInput } from './atlas-3d-scene'
@@ -108,101 +111,82 @@ export function folioTree() {
   return tree
 }
 
-const hues = [
-  ['#853d15', '#dc6022', '#ffad33', '#fff39e'],
-  ['#0b5059', '#009d85', '#35efbf', '#ddfff3'],
-  ['#352683', '#6646cd', '#c9a0ff', '#faebff'],
-  ['#094286', '#008fda', '#69e2ff', '#edffff'],
-]
 
-function shard(p: Parts, [x, y, z]: Point, h: number, r: number, lean: number, palette: string[]) {
-  const at = (k: number, t: number, scale: number): Point => [
-    x + lean * t + r * scale * Math.sin((k * tau) / 6 + 0.23),
-    y + t * h,
-    z + r * scale * Math.cos((k * tau) / 6 + 0.23),
-  ]
-  for (let i = 0; i < 6; i++) {
-    const a = at(i, 0, 0.63),
-      b = at(i + 1, 0, 0.63),
-      c = at(i, 0.67, 1),
-      d = at(i + 1, 0.67, 1),
-      top = at(i, 1, 0)
-    p.tri(a, b, d, palette[i % 2])
-    p.tri(a, c, d, palette[1 + (i % 2)])
-    p.tri(c, d, top, palette[2 + (i % 2)])
-    if (i % 2 === 0) p.beam(c, top, 0.013, palette[3], 0.006, 4)
-  }
+// CPU templates only. GPU instances belong to the current map and freeInstance.
+type Library = Map<string, T.BufferGeometry>
+let library: Promise<Library> | undefined
+export function loadCrystals() {
+  return library ??= new GLTFLoader().loadAsync(specimens).then(({ scene }) => {
+    const models: Library = new Map()
+    scene.updateMatrixWorld(true)
+    scene.traverse(o => {
+      if (!(o instanceof T.Mesh)) return
+      const mesh = o.geometry.applyMatrix4(o.matrixWorld)
+      mesh.computeVertexNormals()
+      models.set(o.name, mesh)
+      o.material.dispose()
+    })
+    return models
+  }).catch(() => {
+    library = undefined
+    return new Map<string, T.BufferGeometry>()
+  })
 }
 
-export function riverCrystal(site: Pick<Atlas3DSiteInput, "status" | "next">, index: number, climate: Climate) {
-  const group = new T.Group(),
-    p = new Parts(),
-    gem = new Parts(),
-    rng = seeded(520 + index)
-  const warm = index === 0,
-    root = climate === 'grove' && (index === 1 || index === 3)
-  for (let i = 0; i < 13; i++) {
-    const a = (i * tau) / 13,
-      r = 0.65 + rng() * 0.36
-    const height = (warm ? 0.89 : root ? 0.29 : 0.55) * (0.34 + 0.72 * rng()) * (1 - 0.54 * Math.cos(a))
-    p.rock(
-      [r * Math.sin(a), height * 0.21, r * Math.cos(a)],
-      [0.33 + rng() * 0.16, height, 0.37],
-      climate === 'fjord'
-        ? ['#4185c4', '#ade8fa', '#4db6cd'][i % 3]
-        : climate === 'mesa'
-          ? ['#bd5828', '#a1371e', '#ec9440'][i % 3]
-          : warm
-            ? ['#ae5734', '#df8549', '#f3ae6c'][i % 3]
-            : root
-              ? ['#357351', '#7daa32'][i % 2]
-              : ['#405572', '#708699', '#a0b5ba'][i % 3],
-      a,
-    )
-  }
-  if (root) {
-    for (const sign of [-1, 1]) {
-      branch(
-        p,
-        [
-          [-1.29 * sign, -0.22, 0.52],
-          [-0.62 * sign, 0.19, 0.71],
-          [-0.49 * sign, 0.32, 0.43],
-          [-0.93 * sign, 0.74, -0.06],
-          [-0.71 * sign, index === 1 ? 1.54 : 1.02, -0.41],
-        ],
-        0.195,
-        0.046,
-      )
-      pages(p, [-0.71 * sign, index === 1 ? 1.47 : 0.96, -0.41], 0.37, 0.2, '#f4c457')
+const beds = {
+  grove: ['#254a48','#25805b','#8abb37','#ffe892'],
+  mesa: ['#792444','#ba452e','#ec8a34','#ffdf87'],
+  fjord: ['#203d81','#397bc2','#66d6de','#ebffff'],
+}
+
+export function riverCrystal(
+  site: Pick<Atlas3DSiteInput, 'status' | 'next' | 'terrain'> & {
+    family?: Crystal['id']; order?: 'pre' | 'in' | 'post'
+  },
+  index: number, climate: Climate, models: Library,
+) {
+  const group = new T.Group(), p = new Parts(), rng = seeded(520+index)
+  const colors = beds[climate]
+  const complete = site.status === 'complete'
+  const rim = complete ? '#66ffd1' : site.next ? '#ffce56' : colors[2]
+  // A buried root and irregular overlapping scales keep sloping ground visible.
+  p.rock([0,-.12,0],[.78,.46,.71],colors[0],index)
+  for (let i=0;i<10;i++) {
+    const a = i*tau/10 + .14*rng(), r = .59+.16*rng()
+    const x = Math.sin(a), z = Math.cos(a)
+    const lift = .20+.12*rng()-.12*z
+    p.rock([x*r,-.085,z*r],[.31,lift+.14,.34],colors[1+i%2],a)
+    const tip: Point = [x*(r+.22),lift+.11,z*(r+.22)]
+    const left: Point = [x*.58-.18*z,.2,z*.58+.18*x]
+    const right: Point = [x*.58+.18*z,.2,z*.58-.18*x]
+    const keel: Point = [x*.68,lift+.18,z*.68]
+    for (const side of [left,right]) {
+      p.tri([0,.07,0],side,keel,colors[1])
+      p.tri(side,keel,tip,side===left ? rim : colors[3])
     }
+    if (i%3===0) p.add(new T.OctahedronGeometry(),rim,tip,undefined,[.075,.135,.075])
   }
-  const palette = climate === 'mesa' && warm ? ['#771230', '#d31e50', '#ff6376', '#ffebbc'] : hues[index]
-  if (index === 1) {
-    // A split geode frames the smaller stone between two rising blades.
-    for (const sign of [-1, 1]) shard(gem, [sign * 0.38, 0.02, -0.08], 1.97, 0.295, 0.24 * sign, palette)
-    shard(gem, [0, 0.04, 0.31], 1.38, 0.37, 0, palette)
-  } else if (index === 3) {
-    shard(gem, [0, 0.02, 0], 1.72, 0.54, 0.05, palette)
-    for (let i = 0; i < 5; i++) {
-      const a = (i * tau) / 5
-      pages(p, [0.52 * Math.sin(a), 0.29, 0.52 * Math.cos(a)], 0.56, a, '#fbd568')
-    }
-  } else {
-    shard(gem, [0, 0.035, 0], warm ? 2.31 : 1.88, warm ? 0.49 : 0.38, warm ? 0.24 : 0, palette)
-    for (const sign of [-1, 1]) {
-      shard(gem, [sign * 0.39, 0.016, 0.24], warm ? 0.83 : 1.52, 0.237, 0.41 * sign, palette)
-      if (!warm) shard(gem, [sign * 0.61, 0.018, 0.32], 0.92, 0.17, 0.39 * sign, palette)
-    }
+  // Gold settings open into two arcs on discovery and close on mastery.
+  if (site.status !== 'unseen' || site.next) {
+    const arc = complete ? Math.PI : site.status === 'explored' ? 2.48 : 1.52
+    for (const sign of [-1,1])
+      p.add(new T.TorusGeometry(.72,.038,4,16,arc),rim,[0,.38,0],
+        new T.Quaternion().setFromEuler(new T.Euler(Math.PI/2,0,sign*Math.PI/2)))
   }
-  const core = batch(gem)
-  const completed = site.status === 'complete'
-  if (completed || site.next)
-    pages(p, [0, warm ? 2.55 : 2.17, 0], 0.53, 0.14, completed ? '#77ffc2' : '#ffe09a')
-  if (site.status === 'unseen' && !site.next) core.material.color.set('#abc5d9')
-  core.material.roughness = 0.29
-  core.material.emissive.set(completed ? '#18efa3' : site.next ? '#ffd35c' : palette[1])
-  core.material.emissiveIntensity = completed ? 0.38 : site.next ? 0.22 : site.status === 'unseen' ? 0 : 0.14
-  group.add(batch(p), core)
+  const family = site.family ?? (site.terrain ? 'K06' : 'K02')
+  const name = family === 'K03' && site.order ? family+site.order : family
+  const source = models.get(name)
+  const geo = source?.clone() ?? new T.OctahedronGeometry(.65).translate(0,1.36,0)
+  const material = new T.MeshStandardMaterial({
+    vertexColors: !!source, flatShading:true, side:T.DoubleSide,
+    roughness: site.status==='unseen' ? .54 : .31, metalness:.11,
+    emissive: complete ? '#4bf7ba' : site.next ? '#ffc158' : '#658dfa',
+    emissiveIntensity: complete ? .14 : site.next ? .095 : site.status==='unseen' ? .015 : .071,
+  })
+  const core = new T.Mesh(geo,material)
+  core.name = source ? name : 'fallback'
+  core.userData.unique = true
+  core.position.y = .16
+  group.add(batch(p),core)
   return group
 }

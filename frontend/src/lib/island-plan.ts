@@ -7,6 +7,7 @@ export type Island = {
   landmark?: Study
   coastSlot?: number
   slots: number[]
+  clusterSizes?: number[]
   seed: number
   progress?: number[]
   ecology?: Ecology
@@ -61,7 +62,10 @@ export function planIslands(
     let key = slot !== undefined && Number.isInteger(slot) && slot >= 0 ? slot % presets.length : i
     while (used.has(key)) key = (key + 1) % presets.length
     used.add(key)
-    if (!fits(m)) return
+    // Flat 5–12 point maps use four real clearings. Do not silently
+    // remap old projects or flatten chapters into synthetic course nodes.
+    const dense = stable && !m.children.length && size(m) > 4 && size(m) <= 12
+    if (!dense && !fits(m)) return
     const forced = query.get('map') === m.id ? query.get('terrain') : null
     const selected = query.get('landmark')
     const recipe =
@@ -79,7 +83,8 @@ export function planIslands(
       id: m.id,
       ...recipe,
       ...(stable ? { coastSlot: slot } : {}),
-      slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][size(m)],
+      slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][Math.min(4, size(m))],
+      ...(dense ? { clusterSizes: [0,1,2,3].map(j => Math.floor(size(m)/4) + Number(j < size(m)%4)) } : {}),
     })
   })
   return result
@@ -101,4 +106,23 @@ export function ecologyFor({
   const stage = coverage === 0 ? 0 : coverage <= 0.3 ? 1 : coverage <= 0.6 ? 2 : coverage < 1 ? 3 : 4
   return { coverage, mastery, stage }
 }
+export function clearingFor(island: Island, index: number) {
+  if (!island.clusterSizes) return { slot: island.slots[index], offset: 0, count: 1 }
+  for (const [slot, count] of island.clusterSizes.entries()) {
+    if (index < count) return { slot, offset: index, count }
+    index -= count
+  }
+  throw new RangeError('Invalid clearing index')
+}
+
+export function clearingProgress(island: Island, states: number[]) {
+  if (!island.clusterSizes) return states
+  let start = 0
+  return island.clusterSizes.map(size => {
+    const group = states.slice(start, start + size)
+    start += size
+    return group.length === size && group.every(n => n === 2) ? 2 : group.some(Boolean) ? 1 : 0
+  })
+}
+
 export type Ecology = ReturnType<typeof ecologyFor>

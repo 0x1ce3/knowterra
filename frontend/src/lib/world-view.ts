@@ -20,7 +20,8 @@ import {
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { animateMeadow } from './meadow'
-import { folioTree, riverCrystal } from './grove'
+import { clearingFor } from './island-plan'
+import { folioTree, loadCrystals, riverCrystal } from './grove'
 import fjordURL from '../asset-lab/models/fjord.glb?url'
 import mesaURL from '../asset-lab/models/mesa.glb?url'
 import climates from '../asset-lab/models/climates.json'
@@ -44,13 +45,17 @@ export type Site = Atlas3DSiteInput & {
   island?: Island
   district?: District
   kit?: Recipe
+  order?: 'pre' | 'in' | 'post'
   family?: Crystal['id']
   output?: string[]
+  comparison?: string[][]
+  goal?: string
 }
 type CameraPose = { target: T.Vector3; eye: T.Vector3; zoom: number }
 type Item = {
   site: Site
   root: T.Group
+  groundHeight?: number
   quality?: boolean
   detail?: Detail
   busy?: boolean
@@ -211,6 +216,7 @@ export function createWorld(
   async function loadGround(token: number) {
     waitingForGround = true
     try {
+      const crystals = grove && !bare ? loadCrystals() : undefined
       const { scene: model } = await new GLTFLoader().loadAsync(
         variant === 'fjord'
           ? fjordURL
@@ -224,12 +230,33 @@ export function createWorld(
                 ? meadowURL
                 : valleyURL,
       )
+      const models = await crystals
       model.traverse((o) => {
         if (o instanceof T.Mesh) o.userData.unique = true
       })
       if (disposed || token !== epoch) {
         freeInstance(model)
         return
+      }
+      if (models) {
+        // Sample the authored surface once at load, never on animation frames.
+        const floor = model.getObjectByName(variant ?? 'Valley')
+        model.updateMatrixWorld(true)
+        const probe = new T.Raycaster(undefined, new T.Vector3(0,-1,0), 0, 1.2)
+        for (const item of items) {
+          const { site, root } = item
+          if (floor && site.district) {
+            probe.ray.origin.copy(root.position)
+            probe.ray.origin.y += .6
+            const hit = probe.intersectObject(floor, true).find(h => h.face && h.face.normal.clone().transformDirection(h.object.matrixWorld).y > .75)
+            if (hit) item.groundHeight = root.position.y = hit.point.y
+          }
+          const d = site.district
+          const index = d ? d.region !== undefined ? d.index : clearingFor(d.island,d.index).slot
+            : [...clearings.keys()].indexOf(site.id)
+          root.add(riverCrystal(site,index,variant ?? 'grove',models))
+        }
+        host.dataset.crystals = items.map(i=>i.root.children[0]?.children[1]?.name).join('/')
       }
       if (district) {
         const island = district.island
@@ -526,9 +553,10 @@ export function createWorld(
   // Narrow screens use a two-column reading order without changing the saved world.
   function arrange() {
     if (clay) {
-      items.forEach(({ root, site }) => {
+      items.forEach(({ root, site, groundHeight }) => {
         if (site.district) root.position.copy(landing(site.district, items.length).p)
         else root.position.fromArray(clearings.get(site.id)!)
+        if (groundHeight !== undefined) root.position.y = groundHeight
       })
       return
     }
@@ -601,6 +629,7 @@ export function createWorld(
     floats.clear()
     showcase?.dispose()
     showcase = undefined
+    delete host.dataset.crystals
     delete host.dataset.landmark
     freeInstance(landscape)
     landscape.clear()
@@ -736,6 +765,7 @@ export function createWorld(
           Number(b.site.id === selected) - Number(a.site.id === selected) ||
           Number(b.site.next) - Number(a.site.next),
       )
+    const labelledClearings = new Set<number>()
     let pending = 0
     for (const item of active) {
       const { site, root } = item
@@ -748,7 +778,7 @@ export function createWorld(
           : 1) *
         scale *
         camera.zoom *
-        (site.terrain && !clay ? 8.7 * root.scale.x : district?.region !== undefined ? 1.62 : 3.6)
+        (site.terrain && !clay ? 8.7 * root.scale.x : district?.region !== undefined || district?.island.clusterSizes ? 1.62 : 3.6)
       point.copy(root.position).project(viewCamera)
       const x = ((1 + point.x) * width) / 2
       const center = ((1 - point.y) * height) / 2
@@ -769,17 +799,25 @@ export function createWorld(
       }
       if (!outer)
         root.scale.setScalar(
-          (district?.region !== undefined ? 0.45 : 1) * (focus && !site.island ? 1.044 : 1),
+          (district?.region !== undefined ? 0.45 : district?.island.clusterSizes ? .52 : 1) * (focus && !site.island ? 1.044 : 1),
         )
       if (clay && grove) {
         const core = root.children[0]?.children[1]
         if (core instanceof T.Mesh) {
+          const phase = (clock?.value ?? 0) * 1.37 + root.position.x
+          core.position.y = .16 + (focus ? .12 : 0) + (reduce.matches ? 0 : .047*Math.sin(phase))
+          core.rotation.y = reduce.matches ? 0 : .105*Math.sin(phase*.73)
           const m = core.material
           m.userData.base ??= m.emissiveIntensity
-          m.emissiveIntensity = m.userData.base + (focus ? 0.52 : related.has(site.id) ? 0.29 : 0)
+          m.emissiveIntensity = m.userData.base + (focus ? 0.22 : related.has(site.id) ? 0.085 : 0)
         }
       }
       if (!visible || !label || (clay && !marked)) continue
+      // A cluster gets one caption at overview zoom. Pointer focus or the
+      // recommended stop wins; zooming in restores the individual labels.
+      const cluster = site.district?.island.clusterSizes && extent < 96
+        ? clearingFor(site.district.island, site.district.index).slot : undefined
+      if (cluster !== undefined && labelledClearings.has(cluster)) continue
       const w = clay
         ? Math.min(
             width - 12,
@@ -826,10 +864,10 @@ export function createWorld(
           : clay && grove
             ? width < 640 &&
               (site.district
-                ? site.district.island.slots[site.district.index] === 0
+                ? clearingFor(site.district.island,site.district.index).slot === 0
                 : site.id === 'traversal-pre')
               ? center - extent * 0.72 - h - 8
-              : center + Math.min(34, extent * 0.18)
+              : center + (cluster !== undefined ? extent * .61 : Math.min(34, extent * 0.18))
             : clay
               ? center - h / 2
               : center + extent * (site.island && immersive() ? 0.289 : site.terrain ? 0.399 : 0.322)
@@ -860,6 +898,7 @@ export function createWorld(
           overlaps(top))
       )
         continue
+      if (cluster !== undefined) labelledClearings.add(cluster)
       drawn.push({ x: left, y: top, w, h })
       label.style.width = w + 'px'
       label.style.transform = 'translate3d(' + Math.round(left) + 'px,' + Math.round(top) + 'px,0)'
@@ -1155,18 +1194,6 @@ export function createWorld(
       const root = new T.Group()
       root.position.set(site.x, 0, site.z)
       if (outer) root.rotation.y = orientations.get(site.id) ?? 0
-      if (clay && grove && !bare)
-        root.add(
-          riverCrystal(
-            site,
-            site.district
-              ? site.district.region !== undefined
-                ? site.district.index
-                : site.district.island.slots[site.district.index]
-              : [...clearings.keys()].indexOf(site.id),
-            variant ?? 'grove',
-          ),
-        )
       if (!clay && !site.terrain) root.add(shelf(site, tone))
       scene.add(root)
       const item = { site, root }
@@ -1263,7 +1290,10 @@ export function createWorld(
     canvas.style.cursor = id ? 'pointer' : 'grab'
     hover(id)
   }
-  function leave() {
+  function leave(event: PointerEvent) {
+    // The button sits above the canvas. A late pointerleave must not clear
+    // the selection that the button has just acquired.
+    if (event.relatedTarget instanceof Element && event.relatedTarget.closest('[data-site]')) return
     hover(null)
   }
   function click(e: PointerEvent) {

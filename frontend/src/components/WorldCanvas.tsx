@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { createWorld, type Site } from '@/lib/world-view'
-import { states } from '@/lib/crystal-kind'
+import { families, states } from '@/lib/crystal-kind'
 import type { Atlas3DEdgeInput } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 import type { AtlasBiome } from '@/lib/atlas-biomes'
@@ -46,6 +46,11 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   const listRef = useRef<HTMLDivElement>(null)
   const current = sites.find((s) => s.id === focus)
   const output = current?.output
+  const orderHint = current?.order && {
+    pre: '先序 · 进入子树，先记下根',
+    in: '中序 · 左子树结束，再记下根',
+    post: '后序 · 左右子树都结束，最后记下根',
+  }[current.order]
   const [step, setStep] = useState(0)
   useEffect(() => {
     setStep(0)
@@ -197,6 +202,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               aria-label={[
                 s.title,
                 s.guide,
+                s.family && families[s.family],
                 states[s.status],
                 s.countText,
                 s.next ? '推荐下一站' : '',
@@ -284,12 +290,16 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               </Button>
             ))}
           </div>
-          {output?.length && !directory ? (
-            <Card className="terra-glass absolute bottom-16 left-3 z-[5] max-w-[min(88%,25rem)] gap-1 px-3 py-2 text-xs text-sky-50 pointer-events-none">
-              <span className="truncate">{current?.title} · 输出</span>
-              <span data-trace className="truncate font-mono text-amber-100">
-                {output.slice(0, step < 0 ? undefined : step + 1).join(' → ')}
-              </span>
+          {current?.family && !directory && (output?.length || current.goal) ? (
+            <Card className="terra-glass pointer-events-none absolute bottom-16 left-3 z-[5] max-w-[min(80%,25rem)] gap-1 px-3 py-2 text-xs text-sky-50">
+              <span className="text-sky-200">{families[current.family]} · {orderHint ??
+                (current.comparison ? '同一棵树，比较根的位置' : current.title)}</span>
+              {output?.length ? (current.comparison ?? [output]).map((row, i) => (
+                <span key={i} data-trace className="truncate font-mono text-amber-100">
+                  {current.comparison && ['先序　', '中序　', '后序　'][i]}
+                  {row.slice(0, step < 0 ? undefined : step + 1).join(' → ')}
+                </span>
+              )) : <span className="line-clamp-2">{current.goal}</span>}
             </Card>
           ) : null}
           {directory && (

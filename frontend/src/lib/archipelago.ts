@@ -1,8 +1,8 @@
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import type { Island, District } from './island-plan'
+import { clearingFor, type Island, type District } from './island-plan'
 import { atmosphere } from './atmosphere'
-import { folioTree, riverCrystal } from './grove'
+import { folioTree, loadCrystals, riverCrystal } from './grove'
 import { stageLandmark } from './landmarks'
 import { freeInstance } from '../asset-lab/studio'
 import { animateMeadow } from './meadow'
@@ -33,13 +33,15 @@ export function anchorsOf({ climate, landmark }: Island) {
 
 export function landing(d: District, total: number) {
   const { island, region, index } = d
-  const slot = region ?? island.slots[index]
+  const cluster = region === undefined ? clearingFor(island, index) : { slot: region, count: total, offset: index }
+  const slot = cluster.slot
   const [x, y, z] = anchorsOf(island)[slot]
   const p = new T.Vector3(x, y, z)
-  if (region !== undefined && total > 1) {
-    const a = (Math.PI * 2 * index) / total + (total === 2 ? 0 : 0.55)
-    p.x += Math.cos(a) * 0.81
-    p.z += Math.sin(a) * 0.81
+  if (cluster.count > 1) {
+    const a = (Math.PI * 2 * cluster.offset) / cluster.count + (cluster.count === 2 ? 0 : 0.55)
+    const radius = island.clusterSizes ? 1.14 : .81
+    p.x += Math.cos(a) * radius
+    p.z += Math.sin(a) * radius
   }
   return { slot, p }
 }
@@ -261,9 +263,10 @@ export async function overviewIsland(
     const level = island.progress?.[j] ?? 0
     if (detail === 'near') {
       const crystal = riverCrystal(
-        { status: level === 2 ? 'complete' : level === 1 ? 'explored' : 'unseen', next: false },
+        { status: level === 2 ? 'complete' : level === 1 ? 'explored' : 'unseen', next: false, terrain: false },
         i,
         island.climate,
+        await loadCrystals(),
       )
       crystal.position.set(x, y, z)
       scene.add(crystal)
