@@ -1,0 +1,235 @@
+"""UI-9.3 offline acceptance. Real multipart files, deterministic outlines and ONE fixture quiz per course.
+
+Run with PYTHONPATH=backend. Supply the 3.3 traversal PDF, the 23-2 physics PDF
+and ordered data structures slides (Preliminaries first). Use an empty output
+directory outside source control. Keep the resulting SQLite file private. It contains course text and PDFs.
+"""
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+from time import perf_counter
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from knowterra import model
+from knowterra.atlas_design import TERRAIN
+from knowterra.atlas_recipes import project_world
+from knowterra.schema import Lesson, ProjectDefinition
+from knowterra.store import Store
+
+
+# These partitions are fixtures, not machine-inferred coverage or teaching quality.
+PARTS = {
+    "physics": [
+        ("电子的双缝实验", [("单次落点与统计条纹", 2), ("从随机到概率分布", 4)]),
+        ("波函数的物理意义", [("概率密度", 5), ("归一化条件", 6)]),
+        ("薛定谔方程", [("平面波与自由粒子", 8), ("势能与波动方程", 10)]),
+        ("定态与应用", [("定态波函数", 13), ("区间概率", 14)]),
+    ],
+    "traversal": [
+        ("递归遍历", [("先序遍历", 2), ("中序遍历", 3), ("后序遍历", 4), ("访问时机", 5)]),
+        ("栈与队列", [("非递归遍历", 8), ("层序遍历", 11)]),
+        ("遍历的应用", [("输出叶结点", 12), ("求树高", 13), ("表达式树", 14), ("由序列重建", 17)]),
+    ],
+}
+QUIZ = {
+    "physics": ("逐个发射电子时，每次屏幕只留下一个点。把许多次落点叠在一起，才看得到明暗相间的条纹。",
+                "只记录一个电子的落点，能看到完整干涉条纹吗？", ["不能", "能"]),
+    "traversal": ("先序遍历先访问根，再递归访问左、右子树。",
+                  "根为 A、左孩子为 B，先序遍历先输出谁？", ["A", "B"]),
+    "slides": ("同样一柜衣服，按季节分类能缩小查找范围，但会占用不同的收纳空间。选择组织方式要考虑任务和资源。",
+               "选择衣服的分类方法要考虑什么？", ["查找任务和可用空间", "只考虑衣服总数"]),
+}
+TITLES = {"physics": "波函数与薛定谔方程", "traversal": "二叉树的遍历", "slides": "数据结构"}
+
+
+def art(ids):
+    return [{"continent_id": name, "design": {"terrain": terrain}}
+            for name, terrain in zip(ids, model_terrains())]
+
+
+def model_terrains():
+    # Force one invalid value to exercise the local catalogue fallback.
+    return [*TERRAIN, "invalid-fixture", TERRAIN[0]]
+
+
+def make_outline(case, messages):
+    instruction, prompt = (m["content"] for m in messages[:2])
+    if instruction == model.REDUCE_OUTLINE_INSTRUCTIONS:
+        ids = [n["id"] for n in json.loads(prompt) if n["level"] == "chapter"]
+        return {"title": TITLES[case], "domains": [{"chapter_ids": [i]} for i in ids],
+                "atlas_choices": art(ids), "edges": [
+                    {"source": a, "target": b, "label": "下一章"} for a, b in zip(ids, ids[1:])]}
+    labels = list(re.finditer(r"^\[来源 (\d+)\].*$", prompt, re.M))
+    refs = [int(m[1]) for m in labels]
+    nodes, leaves = [], []
+
+    def add(title, level, pages, parent=None):
+        key = f"n{len(nodes)}"
+        nodes.append(dict(id=key, title=title, summary="离线验证 · " + title, level=level,
+                          parent_id=parent, source_pages=pages))
+        if level == "leaf":
+            leaves.append(key)
+        return key
+
+    if case == "slides":
+        name = Path(prompt.splitlines()[0].removeprefix("课件 ")).stem
+        chapter = add(name, "chapter", refs[:9] if refs[0] == 1 else refs[:1])
+        start = 0
+        if refs[0] == 1:
+            add("衣柜分类与数据组织", "leaf", refs[9:13], chapter)
+            start = 13
+        for offset in range(start, len(refs), 30):
+            part = add(f"{name} · 第 {offset + 1}–{min(offset + 30, len(refs))} 页",
+                       "section", refs[offset:offset + 1], chapter)
+            for i in range(offset, min(offset + 30, len(refs)), 10):
+                text = prompt[labels[i].end():labels[i + 1].start() if i + 1 < len(labels) else None]
+                heading = next((s.strip() for s in text.splitlines() if len(s.strip()) > 2), name)
+                add(f"{i + 1} · {heading[:46]}", "leaf", refs[i:i + 10], part)
+    else:
+        start = 0
+        for name, parts in PARTS[case]:
+            chapter = add(name, "chapter", refs[start:start + 1])
+            for title, end in parts:
+                add(title, "leaf", refs[start:end], chapter)
+                start = end
+        if refs != list(range(1, start + 1)):
+            raise ValueError("PDF page numbers do not match the fixture")
+    # Deliberately test an edgeless PDF and a dense acyclic PDF.
+    pairs = [] if case == "physics" else (
+        [(a, b) for i, a in enumerate(leaves) for b in leaves[i + 1:]]
+        if case == "traversal" else zip(leaves, leaves[1:]))
+    return {"title": TITLES[case], "description": "本地离线验收",
+            "regions": [dict(id="r", title=name if case == "slides" else TITLES[case], summary="模拟分区", nodes=nodes)],
+            "edges": [dict(source=a, target=b, label="学习顺序") for a, b in pairs],
+            "atlas_choices": art(n["id"] for n in nodes if n["level"] == "chapter")}
+
+
+def inspect(project):
+    nodes = [n for r in project["regions"] for n in r["nodes"]]
+    expected = Counter(n["id"] for n in nodes)
+    seen, stack = Counter(), [project["exploration_map"]]
+    while stack:
+        part = stack.pop()
+        seen.update(part["node_ids"])
+        stack.extend(part["children"])
+    designs = {k: v["design"] for k, v in project["atlas_world"]["islands"].items() if "design" in v}
+    requested = [(k, value, d["applied"].get(k)) for d in designs.values()
+                 for k, value in d["requested"].items()]
+    return dict(nodes=len(nodes), edges=len(project["edges"]), pages=project["source_coverage"]["total"],
+                missing=list((expected - seen).elements()), extra=list((seen - expected).elements()),
+                unmapped=project["source_coverage"]["unmapped"], continents=len(designs),
+                matched=sum(value == applied for _, value, applied in requested), requested=len(requested),
+                reasons=dict(Counter(r for d in designs.values() for r in d["reasons"])),
+                fallback=project["map_fallback"])
+
+
+def run_case(client, db, case, paths):
+    uploads = [("files", (p.name, p.read_bytes())) for p in paths]
+    started = perf_counter()
+    with patch.object(model, "complete", side_effect=lambda _, m: json.dumps(make_outline(case, m))) as mock:
+        response = client.post("/api/projects/stream", files=uploads, data={"title": "离线验证 · " + TITLES[case]})
+    response.raise_for_status()
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    if events[-1]["stage"] != "done":
+        raise ValueError(events[-1])
+    elapsed = round((perf_counter() - started) * 1000)
+    project = events[-1]["project"]
+    pid = project["id"]
+    result = inspect(project)
+    expected_continents = len(paths) if case == "slides" else len(PARTS[case])
+    if result["continents"] != expected_continents or (len(paths) > 8 and "invalid-id" not in result["reasons"]):
+        raise ValueError(result)
+    if (mock.call_count != len(paths) + int(len(paths) > 1) or result["missing"] or result["extra"]
+            or result["unmapped"] or not result["continents"] or result["fallback"]):
+        raise ValueError(result)
+    store = Store(db)
+    # Streaming creates durable background work even for an unconfigured model.
+    # Do not leave a billable backlog in a fixture database.
+    with store.connection() as connection:
+        connection.execute("DELETE FROM lesson_jobs WHERE project_id = ?", (pid,))
+    raw = store.get_project(pid)["definition"]
+    definition = ProjectDefinition.model_validate_json(raw)
+    records = store.list_material_records(pid)
+    if [r.filename for r in records] != [p.name for p in paths]:
+        raise ValueError("Material order changed")
+    actual = {(r.id, p.number) for r in records for p in r.pages}
+    cited = {(ref.material_id, ref.page) for r in definition.regions for n in r.nodes for ref in n.source_refs}
+    if actual != cited or len(records) != len(paths):
+        raise ValueError("Source binding mismatch")
+    leaf = next(n for r in definition.regions for n in r.nodes if n.level == "leaf")
+    intro, question, options = QUIZ[case]
+    leaf.lesson = Lesson.model_validate({
+        "pages": [dict(id="sample", title="离线样题 · " + leaf.title, introduction=intro, sources=leaf.source_refs)],
+        "practice": [[dict(question=question, options=options, answer_index=0, explanation=intro, review_page="sample")]],
+    })
+    if not store.update_definition(pid, raw, definition):
+        raise ValueError("Fixture not saved")
+    endpoint = f"/api/projects/{pid}"
+    reopened = client.get(endpoint).json()
+    if reopened["atlas_world"] != project["atlas_world"]:
+        raise ValueError("Reopening changed the world")
+    result.update(project_id=pid, first=leaf.title, node_id=leaf.id, mock_calls=mock.call_count, upload_ms=elapsed,
+                  stages=[e["stage"] for e in events], files=[
+                      dict(name=p.name, sha256=sha256(upload[1][1]).hexdigest(), pages=len(r.pages),
+                           visual_only=sum(page.visual_only for page in r.pages))
+                      for p, upload, r in zip(paths, uploads, records, strict=True)])
+    if case == "slides":
+        last = next(n for n in reversed(definition.regions[-1].nodes) if n.level == "leaf")
+        result.update(last=last.title, last_id=last.id)
+    return result, definition
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--physics", type=Path, required=True)
+    parser.add_argument("--traversal", type=Path, required=True)
+    parser.add_argument("--slides", nargs="+", type=Path, required=True)
+    parser.add_argument("--commit", help="Frozen revision of the exported source tree")
+    parser.add_argument("--serve", type=int, help="Serve the offline preview on this loopback port")
+    args = parser.parse_args()
+    if not 9 <= len(args.slides) <= 15:
+        parser.error("Need 9–15 slidesets to exercise the 8-file and append cases")
+    args.out.mkdir(parents=True, exist_ok=True)
+    if any(args.out.iterdir()):
+        parser.error("Choose an empty output directory")
+    db = args.out.resolve() / "offline.sqlite3"
+    for key in ("DATABASE_URL", "OBS_ENDPOINT", "OBS_BUCKET", "OBS_ACCESS_KEY", "OBS_SECRET_KEY",
+                "MODEL_URL", "MODEL_NAME", "API_KEY"):
+        os.environ["KNOWTERRA_" + key] = ""
+    os.environ["KNOWTERRA_DB_PATH"] = str(db)
+    from knowterra.main import create_app
+    report = {"mode": "offline-fixture", "commit": args.commit, "cases": {}}
+    settings = model.Settings(database=db)
+    with TestClient(create_app(settings)) as client:
+        for name, case, files in [
+            ("traversal", "traversal", [args.traversal]), ("physics", "physics", [args.physics]),
+            ("first8", "slides", args.slides[:8]), ("slides", "slides", args.slides),
+        ]:
+            result, definition = run_case(client, db, case, files)
+            report["cases"][name] = result
+            print(name, {k: v for k, v in result.items() if k not in ("files", "stages")}, flush=True)
+            if name == "first8":
+                old = definition.atlas_world
+            if name == "slides":
+                new = project_world(definition, old["seed"], old)
+                keys = [k for k, v in old["islands"].items() if "design" in v]
+                changed = [k for k in keys if old["islands"][k]["design"] != new["islands"][k].get("design")]
+                report["append_layout_replay"] = {"checked": len(keys), "changed": changed}
+                if changed or len(keys) != 8:
+                    raise ValueError(report["append_layout_replay"])
+    (args.out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if args.serve:
+        import uvicorn
+        uvicorn.run(create_app(settings), host="127.0.0.1", port=args.serve, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

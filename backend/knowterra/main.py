@@ -30,6 +30,7 @@ from .lesson_queue import LessonQueue
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .quality import has_current_score, regenerate_page, score_lesson
 from .schema import (
+    MAX_PROJECT_REGIONS,
     BinaryTraversalBlock,
     ChatTurn,
     CreateSessionRequest,
@@ -49,8 +50,7 @@ from .storage import AssetStorageError, LocalAssetStorage, create_asset_storage
 from .atlas_recipes import VERSION as ATLAS_VERSION, project_world
 from .traversal_course import TRAVERSAL_ID
 from .store import MaterialRecord, Store
-
-MAX_FILES_PER_PROJECT = 8
+MAX_FILES_PER_PROJECT = MAX_PROJECT_REGIONS - 1  # One region is reserved for the course overview.
 PRACTICE_JOB_SUFFIX = "#practice"
 EXPERIMENT_JOB_SUFFIX = "#experiment"
 logger = logging.getLogger(__name__)

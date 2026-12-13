@@ -20,7 +20,7 @@ import {
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
-const MAX_FILES = 8
+const MAX_FILES = 15 // 16 regions including the course overview
 const MAX_FILE_BYTES = 12 * 1024 * 1024
 
 function formatFileSize(bytes: number) {
@@ -51,7 +51,9 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
     const next = [...files]
     for (const file of Array.from(incoming)) {
       if (!/\.(pdf|pptx)$/i.test(file.name)) {
-        setError(`「${file.name}」不受支持，仅支持 PDF / PPTX`)
+        setError(/\.ppt$/i.test(file.name)
+          ? `「${file.name}」为旧版 PPT，请另存为 PPTX 或 PDF 后再添加`
+          : `「${file.name}」不受支持，仅支持 PDF / PPTX`)
         continue
       }
       if (file.size > MAX_FILE_BYTES) {
@@ -135,7 +137,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
 
   return (
     <DialogContent
-      className="sm:max-w-lg"
+      className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
       onInteractOutside={event => { if (busy) event.preventDefault() }}
       onEscapeKeyDown={event => { if (busy) event.preventDefault() }}
       showCloseButton={!busy}
@@ -150,7 +152,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
       </DialogHeader>
 
       {step === 'form' ? (
-        <form onSubmit={submit} className="space-y-4">
+        <form onSubmit={submit} className="min-w-0 space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor="project-title" className="text-xs">工程名称（可选）</Label>
             <Input
@@ -199,7 +201,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
           </div>
 
           {!!files.length && (
-            <ScrollArea className="max-h-40 rounded-md border p-2">
+            <ScrollArea className="min-w-0 rounded-md border p-2 [&>[data-slot=scroll-area-viewport]]:max-h-40 [&>[data-slot=scroll-area-viewport]>div]:!block">
               <div className="space-y-1.5">
                 {files.map((file, index) => (
                   <div
