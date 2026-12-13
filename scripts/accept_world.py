@@ -17,9 +17,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 if __package__:
-    from .fixtures.data_structures import chapter_draft, cross_links
+    from .fixtures.data_structures import chapter_draft, course_domains, cross_links
 else:
-    from fixtures.data_structures import chapter_draft, cross_links
+    from fixtures.data_structures import chapter_draft, course_domains, cross_links
 
 from knowterra import model
 from knowterra.atlas_design import TERRAIN
@@ -66,9 +66,18 @@ def model_terrains():
 def make_outline(case, messages):
     instruction, prompt = (m["content"] for m in messages[:2])
     if instruction == model.REDUCE_OUTLINE_INSTRUCTIONS:
-        ids = [n["id"] for n in json.loads(prompt) if n["level"] == "chapter"]
-        return {"title": TITLES[case], "domains": [{"chapter_ids": [i]} for i in ids],
-                "atlas_choices": art(ids), "edges": cross_links(json.loads(prompt))}
+        catalog = json.loads(prompt)
+        domains = course_domains(catalog)
+        picks = art(group["chapter_ids"][0] for group in domains)
+        # Use the semantic subject as the fixture art hint. The catalogue
+        # validator still decides what is actually safe to place.
+        for group, pick in zip(domains, picks):
+            if group.get("title") == "树":
+                pick["design"].update(terrain="lagoon", habitat="dream", wonder="antlers")
+        if any(n["title"] == "图" for n in catalog):
+            picks[-1]["design"]["terrain"] = "invalid-fixture"
+        return {"title": TITLES[case], "domains": domains,
+                "atlas_choices": picks, "edges": cross_links(catalog)}
     if case == "slides":
         return chapter_draft(prompt)
     labels = list(re.finditer(r"^\[来源 (\d+)\].*$", prompt, re.M))
@@ -131,7 +140,7 @@ def run_case(client, db, case, paths):
     project = events[-1]["project"]
     pid = project["id"]
     result = inspect(project)
-    expected_continents = len(paths) if case == "slides" else len(PARTS[case])
+    expected_continents = (5 if len(paths) == 8 else 6) if case == "slides" else len(PARTS[case])
     if result["continents"] != expected_continents or (len(paths) > 8 and "invalid-id" not in result["reasons"]):
         raise ValueError(result)
     if (mock.call_count != len(paths) + int(len(paths) > 1) or result["missing"] or result["extra"]
@@ -175,6 +184,16 @@ def run_case(client, db, case, paths):
                       levels=definition.node_counts_by_level())
         if result["headings"] != (78 if len(paths) == 8 else 88) or len(result["chapters"]) != len(paths):
             raise ValueError("Reference chapter or heading inventory changed")
+        roots = definition.exploration_map.children
+        result["continents_by_title"] = [m.title for m in roots]
+        expected = ["基础与算法分析", "线性表、栈与队列", "树", "内部排序"]
+        expected += ["查找与索引", "图"] if len(paths) == 10 else ["查找"]
+        if result["continents_by_title"] != expected:
+            raise ValueError(result["continents_by_title"])
+        if [m.title for m in roots[2].children] != ["二叉树", "一般树"]:
+            raise ValueError("Tree branches missing or reordered")
+        if len(paths) == 10 and (result["levels"]["leaf"] != 149 or result["edges"] != 4):
+            raise ValueError("Regrouping lost learning targets or dependencies")
         last = next(n for n in reversed(definition.regions[-1].nodes) if n.level == "leaf")
         result.update(last=last.title, last_id=last.id)
     return result, definition
@@ -214,10 +233,14 @@ def main():
                 old = definition.atlas_world
             if name == "slides":
                 new = project_world(definition, old["seed"], old)
-                keys = [k for k, v in old["islands"].items() if "design" in v]
+                # A standalone search chapter becomes a district under search + indexing.
+                # Only compare identities that remain continents after the regrouping.
+                prior = {k for k, v in old["islands"].items() if "design" in v}
+                keys = sorted(k for k in prior if "design" in new["islands"].get(k, {}))
                 changed = [k for k in keys if old["islands"][k]["design"] != new["islands"][k].get("design")]
-                report["append_layout_replay"] = {"checked": len(keys), "changed": changed}
-                if changed or len(keys) != 8:
+                report["append_layout_replay"] = {"checked": len(keys), "changed": changed,
+                                                  "reparented": sorted(prior.difference(keys))}
+                if changed or len(keys) != 4 or len(prior) != 5:
                     raise ValueError(report["append_layout_replay"])
     (args.out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 

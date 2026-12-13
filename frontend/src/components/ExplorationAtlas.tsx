@@ -1,6 +1,6 @@
 import { arrangePortals, portals, type Portal } from '@/lib/atlas-portals'
 import { chooseRealm, themes } from '@/lib/realm-themes'
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, Compass, Route } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, Compass, MapPin, Navigation, Route } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
@@ -632,6 +632,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       style={atlasBiomeVariables(biome) as CSSProperties}
       data-celebrating={activeFeedback ? true : undefined}
     >
+      {current===root && sheet.zones.length>1 && <ArchipelagoNav zones={sheet.zones}
+        active={zoneNumber} recommended={recommended} hint={hintZone} visit={showZone} />}
       <Suspense
         fallback={
           <div className="flex flex-1 items-center justify-center bg-[#060b14] text-sm text-sky-200/80">
@@ -653,8 +655,10 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         />
       </Suspense>
 
-      <div className="terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-4">
-        <Card className="terra-glass pointer-events-auto dark max-h-[42dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2 text-slate-100 sm:max-h-[66dvh] sm:w-fit sm:max-w-[min(45rem,calc(100vw-2rem))] sm:px-3 sm:py-2">
+      <div className={current===root && sheet.zones.length>1
+        ? 'terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 lg:absolute lg:top-0 lg:left-0 lg:w-[min(46vw,44rem)] lg:p-4'
+        : 'terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-4'}>
+        <Card className="terra-glass pointer-events-auto dark max-h-[42dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2 text-slate-100 sm:max-h-[66dvh] sm:w-fit sm:max-w-full sm:px-3 sm:py-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <nav className={path.length>1 ? "flex min-w-0 basis-full items-center gap-0.5 sm:flex-1" : "flex min-w-0 flex-1 items-center gap-0.5"} aria-label="地图层级">
               {path.length > 1 && <Button size="icon-sm" variant="ghost" className="size-7 shrink-0" aria-label="返回上层地图"
@@ -663,7 +667,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                 {path.map((map, index) => (
                   <Fragment key={map.id}>
                   {index>0 && <ChevronRight aria-hidden className="size-3 shrink-0 text-sky-200/55" />}
-                  <Button variant="ghost" size="sm" className="h-7 max-w-[10rem] shrink-0 justify-start px-1.5 text-xs"
+                  <Button variant="ghost" size="sm" className="h-7 max-w-[min(10rem,100%)] shrink-0 justify-start px-1.5 text-xs"
                     title={map.title} aria-current={map.id === current.id ? 'page' : undefined}
                     onClick={() => navigateToPath(path.slice(0, index + 1))}><span className="truncate">{map.title}</span></Button>
                   </Fragment>
@@ -691,10 +695,10 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
             </div>
           </div>
 
-          {sheet.zones.length>1 && <nav aria-label="地图分区" className="flex flex-wrap items-center gap-1 border-t border-sky-100/10 pt-1 text-xs tabular-nums">
+          {current!==root && sheet.zones.length>1 && <nav aria-label="地图分区" className="flex flex-wrap items-center gap-1 border-t border-sky-100/10 pt-1 text-xs tabular-nums">
             <Button variant="ghost" size="icon-sm" aria-label="上一分区" disabled={!zoneNumber} onPointerEnter={()=>hintZone(zoneNumber-1)} onFocus={()=>hintZone(zoneNumber-1)} onClick={()=>showZone(zoneNumber-1)}><ArrowLeft/></Button>
             <span aria-live="polite" className="text-sky-100">
-              {current===root ? zone.children.length ? '群岛' : '直属星晶' : '流域'} {zoneNumber+1}/{sheet.zones.length}
+              流域 {zoneNumber+1}/{sheet.zones.length}
               <span className="ml-2 text-sky-200/75">{zone.start+1}–{zone.end} / {sheet.total}</span>
             </span>
             <Button variant="ghost" size="icon-sm" aria-label="下一分区" disabled={zoneNumber+1===sheet.zones.length} onPointerEnter={()=>hintZone(zoneNumber+1)} onFocus={()=>hintZone(zoneNumber+1)} onClick={()=>showZone(zoneNumber+1)}><ArrowRight/></Button>
@@ -955,6 +959,61 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         </Card>
       </div>
     </div>
+  )
+}
+
+function ArchipelagoNav({ zones, active, recommended, visit, hint }: {
+  zones: { children: ExplorationMap[]; leaves: string[] }[]
+  active: number
+  recommended?: number
+  visit: (index: number) => void
+  hint: (index: number) => void
+}) {
+  const rail = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const list = rail.current
+    const button = list?.children[active] as HTMLElement | undefined
+    if (list && button) list.scrollLeft = button.offsetLeft - (list.clientWidth - button.offsetWidth) / 2
+  }, [active, zones])
+  return (
+    <nav aria-label="群岛航线"
+      className="relative z-[8] mx-2 mt-1.5 min-w-0 shrink-0 lg:absolute lg:top-4 lg:right-4 lg:m-0 lg:w-[min(52vw,39rem)]">
+      <Card className="terra-glass dark flex-row items-center gap-1 rounded-2xl p-1 text-sky-50">
+        <Button size="icon-sm" variant="ghost" aria-label="上一分区" disabled={!active}
+          onPointerEnter={() => hint(active-1)} onFocus={() => hint(active-1)} onClick={() => visit(active-1)}
+          className="rounded-full text-sky-100 enabled:hover:bg-sky-200/15"><ArrowLeft /></Button>
+        <div ref={rail} className="terra-breadcrumb relative flex min-w-0 flex-1 gap-1 overflow-x-auto">
+          {zones.map(({children, leaves}, i) => {
+            const current = active === i
+            const label = children.length ? '群岛' : '直属星晶'
+            const names = children.map(m => m.title).join(' · ') || leaves.length+' 个知识点'
+            return (
+              <Button key={i} variant="ghost" aria-current={current ? 'location' : undefined}
+                title={names} onPointerEnter={() => !current && hint(i)} onFocus={() => !current && hint(i)}
+                onClick={() => visit(i)} aria-label={label+' '+(i+1)+'，'+names}
+                className="h-auto min-h-14 min-w-0 basis-[calc(50%-0.125rem)] flex-col items-start gap-0.5 rounded-xl border border-sky-200/15 bg-sky-950/60 px-2 py-1.5 text-left text-sky-50 hover:border-sky-100/60 hover:bg-sky-800/60 hover:text-white aria-[current=location]:border-cyan-200/70 aria-[current=location]:bg-cyan-800/60 focus-visible:ring-inset sm:px-3">
+                <span className="flex w-full items-center gap-1.5 text-xs font-semibold tracking-wide sm:text-sm">
+                  {current ? <MapPin className="size-3.5 text-cyan-200" /> : <Navigation className="size-3.5 text-amber-200" />}
+                  {label} {i+1}
+                  <span className={current ? 'ml-auto text-[11px] text-cyan-100' : 'ml-auto text-[11px] text-amber-100'}>
+                    {current ? '当前' : recommended===i ? '推荐前往' : '前往'}
+                  </span>
+                </span>
+                <span className="line-clamp-2 w-full text-[11px] leading-4 whitespace-normal text-sky-50/90 sm:text-xs">
+                  {children.length ? children.map((m, j) => <Fragment key={m.id}>
+                    {j > 0 && ' · '}<span className="inline-block max-w-full truncate align-bottom">{m.title}</span>
+                  </Fragment>) : names}
+                </span>
+              </Button>
+            )
+          })}
+        </div>
+        <Button size="icon-sm" variant="ghost" aria-label="下一分区" disabled={active===zones.length-1}
+          onPointerEnter={() => hint(active+1)} onFocus={() => hint(active+1)} onClick={() => visit(active+1)}
+          className="rounded-full text-sky-100 enabled:hover:bg-sky-200/15"><ArrowRight /></Button>
+        <span className="sr-only" aria-live="polite">当前第 {active+1} 组，共 {zones.length} 组</span>
+      </Card>
+    </nav>
   )
 }
 

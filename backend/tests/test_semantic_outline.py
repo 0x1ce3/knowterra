@@ -150,3 +150,47 @@ class SemanticOutlineTests(unittest.TestCase):
         with patch.object(model, "complete") as request, self.assertRaisesRegex(model.ModelError, "容量"):
             model.generate_project(model.Settings(), [deck("甲" * 110000)])
         request.assert_not_called()
+
+    def test_semantic_family_keeps_sources_order_and_dependencies(self):
+        files = [deck(f"第{i}章 {title}", title+"的解释", key=f"d{i}")
+                 for i, title in enumerate(["背景", "折射", "反射", "电场"], 1)]
+        drafts = [draft(node("c", title, [2*i-1], "chapter"),
+                        node("t", title+"定律", [2*i], parent="c"))
+                  for i, title in enumerate(["背景", "折射", "反射", "电场"], 1)]
+        group = dict(title="光的传播", relation="shared_concept", summary="光在介质分界面上会怎样传播？",
+                     chapter_ids=["ppt-3-1-c", "ppt-2-1-c"], evidence_ids=["ppt-2-2-t", "ppt-3-2-t"])
+        result, calls = generate(files, *drafts, dict(domains=[group], edges=[
+            dict(source="ppt-1-2-t", target="ppt-2-2-t", label="先修")]))
+        roots = result.exploration_map.children
+        self.assertEqual([m.title for m in roots], ["背景", "光的传播", "电场"])
+        self.assertEqual([m.title for m in roots[1].children], ["折射", "反射"])
+        self.assertEqual([n.title for n in result.ancestors("ppt-3-2-t")], ["光的传播", "反射"])
+        sources = result._nodes_by_id()[roots[1].id].source_refs
+        self.assertEqual({r.material_id for r in sources}, {"d2", "d3"})
+        self.assertEqual([(r.material_id, r.page) for r in sources[:2]], [("d2", 2), ("d3", 2)])
+        self.assertEqual(len(result.edges), 1)
+        self.assertEqual(calls.call_count, 5)
+        messages = calls.call_args.args[1]
+        self.assertIn("shared_problem", messages[0]["content"])
+        self.assertEqual(json.loads(messages[1]["content"])[3]["chapter_id"], "ppt-2-1-c")
+
+    def test_no_group_by_dependency_unknown_duplicate_or_missing_evidence(self):
+        from knowterra.semantic_outline import knowledge_domains
+        chapters = {k: model.Node(id=k, title=k, level="chapter", summary=k, source_pages=[1]) for k in "abc"}
+        owners = {"p":"a", "q":"b", "r":"c"}
+        group = dict(title="传播", summary="共同分析波的传播", relation="shared_problem",
+                     chapter_ids=["a","b"], evidence_ids=["p","q"])
+        def accepted(*groups):
+            return knowledge_domains(list(groups), chapters, owners, ["物理"])
+        self.assertEqual(accepted(group)[0]["chapter_ids"], ["a","b"])
+        for change in [dict(relation="prerequisite"), dict(relation="application"),
+                       dict(title="物理"), dict(title="a"), dict(title="第 1–5 页"),
+                       dict(chapter_ids=["a","missing"]), dict(chapter_ids=["a","a"]),
+                       dict(evidence_ids=["p"]), dict(evidence_ids=["p","r"]), dict(evidence_ids=["p",{}])]:
+            with self.subTest(change=change):
+                self.assertFalse(accepted({**group, **change}))
+        other = dict(group, title="光学", chapter_ids=["b","c"], evidence_ids=["q","r"])
+        self.assertEqual(accepted(group, other), accepted(other, group))
+        self.assertFalse(accepted(group, other))
+        self.assertFalse(accepted(group, dict(chapter_ids=["a"])))
+        self.assertTrue(accepted(group, dict(chapter_ids=["c"])))

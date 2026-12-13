@@ -16,7 +16,7 @@ import httpx
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, ValidationError
 
-from .semantic_outline import Unit, audit, guide, norm, pack_regions, teaching_units
+from .semantic_outline import Unit, audit, guide, knowledge_domains, pack_regions, teaching_units
 from .atlas_recipes import CATALOGUE_PROMPT, outline_art
 from .icons import PRESET_ICON_KEYS, resolve_node_icon
 from .ponder import resolve_node_ponder
@@ -319,7 +319,7 @@ REDUCE_OUTLINE_INSTRUCTIONS = """你在合并同一门课的多章目录。目�
 只返回 JSON 对象，包含 title、description、domains、edges。
 domains 中每项包含 title、summary、chapter_ids。chapter_ids 只能使用目录中的 chapter 节点 ID，且每章只出现一次。
 尊重已核对的分类与顺序，不用文件名或页码命名。不要为了把课程套在一个入口下而设置同名 domain。
-edges 中每项包含 source、target、label。只补充跨章且确有必要的先修边，source 为前置知识，target 为后续知识。
+edges 中每项包含 source、target、label。只补充跨章且确有依据的先修或应用边。先修边从前置知识指向后续知识，label 必须含“先修”；应用边从方法指向应用，label 必须含“应用”。
 不要重复章内边，不要新造边端点。模型只合并目录，不重写既有节点及课件引用。"""
 
 _SOURCE_CONTEXT_BUDGET = 30_000
@@ -428,8 +428,15 @@ _NESTING = """
 WORLD_INSTRUCTIONS += _NESTING + CATALOGUE_PROMPT
 MAP_OUTLINE_INSTRUCTIONS += _NESTING
 REDUCE_OUTLINE_INSTRUCTIONS += """
-只有多章确实共同解决一个问题时才归入同一个 domain，在 summary 说明共同目标。
-独立章节可单独列组，禁止仅为填充层级重复单章或课程名。
+在全课范围先比较各章的下位概念、原目录、目标和方法，再定大洲。禁止按文件数、章节数或屏幕容量分组。
+逐章检查是否属于同一上位概念，或分别解决同一个明确问题。即使章名、编号不同也要查找同一族的并列分支。
+如折射和反射同属光的传播现象，可共用一个入口。仅有先修、应用、举例或方法复用的两章不合并，
+改为 edges，label 写明先修或应用原因。保留原章与全部子目标，不复制节点。
+合组格式 {"title":"上位概念","summary":"共同问题、各分支差异以及先学什么","relation":"shared_concept",
+"chapter_ids":["章甲ID","章乙ID"],"evidence_ids":["章甲下属知识点ID","章乙下属知识点ID"]}。
+relation 只允许 shared_concept（同一上位概念）或 shared_problem（同一核心问题）。每章至少提供一个真实下属节点 ID 作为证据。
+无共同目标的章节只给单独的 chapter_ids 和独立理由。不要为了凑层级或复述课程名创建大洲。
+按原章顺序列组，最后核对每章恰好归属一次，尤其检查是否遗漏了可合并的同类章节。
 """
 REDUCE_OUTLINE_INSTRUCTIONS += CATALOGUE_PROMPT
 
@@ -527,13 +534,21 @@ def _outline_text(value: object, fallback: str, maximum: int) -> str:
     return (value.strip()[:maximum] if isinstance(value, str) else "") or fallback
 
 
-def _domain_groups(raw: object, chapters: dict[str, Node], title: str) -> list[Node]:
+def _domain_groups(raw: object, chapters: dict[str, Node], title: str,
+                   *, evidence: dict[str, Node] | None = None) -> list[Node]:
     grouped = set()
     domains = []
 
-    def add_domain(name: str, summary: str, members: list[Node]) -> None:
-        refs = _representative_refs(members)
-        domain_id = f"course-domain-{len(domains) + 1}"
+    def add_domain(name: str, summary: str, members: list[Node], targets: list[Node]) -> None:
+        if targets:
+            # Lead with one cited teaching target per chapter before overview
+            # slides. All citations remain on the original nodes as well.
+            citations = [ref for i in range(12) for n in targets + members for ref in n.source_refs[i:i+1]]
+            refs = list({(r.material_id, r.page): r for r in citations}.values())[:12]
+            domain_id = "domain-" + members[0].id[:41]
+        else:
+            refs = _representative_refs(members)
+            domain_id = f"course-domain-{len(domains) + 1}"
         domains.append(Node(id=domain_id, level="domain", title=name, summary=summary,
                             source_refs=refs, source_pages=_source_pages(refs)))
         for member in members:
@@ -550,11 +565,12 @@ def _domain_groups(raw: object, chapters: dict[str, Node], title: str) -> list[N
             grouped.add(members[0].id)
         elif len(members) >= 2:
             add_domain(_outline_text(group.get("title"), title, 80),
-                       _outline_text(group.get("summary"), "按课件章节逐步学习相关知识。", 1800), members)
+                       _outline_text(group.get("summary"), "按课件章节逐步学习相关知识。", 1800), members,
+                       [evidence[key] for key in group["evidence_ids"]] if evidence is not None else [])
 
     ungrouped = [chapter for key, chapter in chapters.items() if key not in grouped]
-    if len(ungrouped) >= 2 or (len(ungrouped) == 1 and not domains):
-        add_domain(title, "沿课件顺序进入各章。", ungrouped)
+    if evidence is None and (len(ungrouped) >= 2 or (len(ungrouped) == 1 and not domains)):
+        add_domain(title, "沿课件顺序进入各章。", ungrouped, [])
     return domains
 
 
@@ -638,6 +654,14 @@ def _map_from_hierarchy(definition: ProjectDefinition) -> ProjectDefinition:
 
     top_leaves = [node.id for node in children[None] if not children[node.id]]
     top_maps = [branch(node) for node in children[None] if children[node.id]]
+    # Place every grouped domain where its earliest chapter occurs, keeping
+    # interleaved standalone chapters in their original course order.
+    if recursive:
+        order = {n.id: i for i, n in enumerate(nodes)}
+        for n in children[None]:
+            if n.level == "domain" and children[n.id]:
+                order[n.id] = min(order[c.id] for c in children[n.id])
+        top_maps.sort(key=lambda part: order[part.id])
     # A same-title domain doubles as the world guide, never a second identical stop.
     if (recursive and len(top_maps) == 1 and not top_leaves and top_maps[0].title == definition.title
             and top_maps[0].children and children[None][0].level == "domain"
@@ -679,16 +703,24 @@ def _generate_course_outline(
     else:
         mapped = list(map(build_chapter, enumerate(units, 1)))
 
-    for number, unit, (groups, internal, chapter_ids) in mapped:
+    semantic = settings.configured or any(unit.header for unit in units) or any(
+        n.outline_headings for _, _, (local, _, _) in mapped for region in local for n in region.nodes)
+    for _, unit, (groups, internal, chapter_ids) in mapped:
         regions.extend(groups)
         edges.extend(internal)
-        for region in groups:
-            for node in region.nodes:
-                owners[node.id] = number
-                if node.id in chapter_ids:
-                    chapters[node.id] = node
-                catalog.append({"id": node.id, "title": node.title, "level": node.level,
-                                "summary": node.summary[:160], "material_filename": unit.title})
+        local = {n.id: n for region in groups for n in region.nodes}
+        for node in local.values():
+            owner = node
+            while owner.parent_id:
+                owner = local[owner.parent_id]
+            owners[node.id] = owner.id
+            if node.id in chapter_ids:
+                chapters[node.id] = node
+            item = {"id": node.id, "title": node.title, "level": node.level,
+                    "summary": node.summary[:160], "material_filename": unit.title}
+            if semantic:
+                item.update(parent_id=node.parent_id, chapter_id=owner.id, headings=node.outline_headings)
+            catalog.append(item)
 
     try:
         combined = decode_object(complete(settings, [
@@ -701,16 +733,11 @@ def _generate_course_outline(
 
     title = _outline_text(project_title, _outline_text(combined.get("title"), "课程知识地图", 80), 80)
     groups = combined.get("domains")
-    if settings.configured or any(unit.header for unit in units) or any(
-            n.outline_headings for region in regions for n in region.nodes):
-        # Preserve the source chapter order. An absent Reduce result or a
-        # repeated course title is not evidence for another map level.
-        groups = [g for g in (groups if isinstance(groups, list) else [])
-                  if isinstance(g, dict) and isinstance(g.get("title"), str)
-                  and norm(g["title"]) and norm(g["title"]) != norm(title)
-                  and not any(norm(g["title"]) == norm(ch.title) for ch in chapters.values())]
-        groups.extend({"chapter_ids": [key]} for key in chapters)
-    domains = _domain_groups(groups, chapters, title)
+    if semantic:
+        targets = {key: owner for key, owner in owners.items() if key != owner}
+        groups = knowledge_domains(groups, chapters, targets, [title, _outline_text(combined.get("title"), title, 80)])
+    evidence = {node.id: node for region in regions for node in region.nodes} if semantic else None
+    domains = _domain_groups(groups, chapters, title, evidence=evidence)
     if domains:
         regions.insert(0, Region(id="course-domains", title="课程总览", summary="从知识域进入各章。", nodes=domains))
     pairs = {(edge.source, edge.target) for edge in edges}

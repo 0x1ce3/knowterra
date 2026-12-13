@@ -88,6 +88,12 @@ async function run(page, name, result) {
       assert.deepEqual(mode.models, result.idle.models)
     }
     const count = Number(await world.getAttribute('data-sectors'))
+    const nav = page.getByRole('navigation', { name: '群岛航线' })
+    const continents = project.exploration_map.children
+    assert.equal(count, 2)
+    assert.equal(continents.length, 6)
+    assert.equal(await nav.isVisible(), true)
+    for (const child of continents) assert.ok((await nav.innerText()).includes(child.title))
     result.sectors = []
     for (let i = 1; i <= count; ++i) {
       if (i > 1) {
@@ -102,6 +108,35 @@ async function run(page, name, result) {
     }
     const expected = project.exploration_map.children.map(child => 'map:' + child.id)
     assert.deepEqual(result.sectors.flat().sort(), expected.sort())
+    assert.deepEqual(result.sectors.map(group => group.length), [3,3])
+    await nav.getByRole('button', { name: /^群岛 1，/ }).press('Enter')
+    await page.locator('[data-sector="1"]').waitFor()
+    await check()
+    await page.waitForTimeout(950)
+    const tree = continents.find(c => c.title === '树')
+    const treeLabel = page.locator('[data-site="map:' + tree.id + '"]')
+    // Start from the original pose in case the orbit test moved a label off screen.
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await check()
+    await treeLabel.click()
+    await button('返回上层地图').waitFor()
+    await check()
+    await page.waitForTimeout(1300)
+    result.treeBranches = await page.locator('[data-site]').evaluateAll(nodes => nodes.map(n => n.dataset.site))
+    assert.deepEqual(result.treeBranches, tree.children.map(child => 'map:' + child.id))
+    assert.equal(await nav.count(), 0)
+    await shot('tree')
+    await button('返回上层地图').click()
+    await nav.waitFor()
+    await check()
+    await page.waitForTimeout(1000)
+    await nav.getByRole('button', { name: /^群岛 2，/ }).click()
+    await page.locator('[data-sector="2"]').waitFor()
+    await check()
+    await page.waitForTimeout(900)
+  } else if (name === 'first8') {
+    assert.equal(await world.getAttribute('data-sectors'), '1')
+    assert.equal(await page.getByRole('navigation', { name: '群岛航线' }).count(), 0)
   }
 
   async function jump(title, id, capture) {
@@ -160,6 +195,22 @@ async function run(page, name, result) {
   const stable = [0, 1].map(parity => result.jumps.filter((_, i) => i % 2 === parity)
     .map(j => j.resources.split('/').slice(0, 2).join('/')))
   result.stable_after_warmup = stable.every(list => new Set(list.slice(1)).size === 1)
+  assert.ok(result.stable_after_warmup)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await check()
+  const mobileNav = page.getByRole('navigation', { name: '群岛航线' })
+  await mobileNav.waitFor()
+  for (let i = 1; i <= 2; i++) {
+    if (i > 1) await mobileNav.getByRole('button', { name: /^群岛 2，/ }).click()
+    await page.locator('[data-sector="' + i + '"]').waitFor()
+    await check()
+    await page.waitForTimeout(1100)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0)
+    assert.equal(await mobileNav.locator('[aria-current="location"]').count(), 1)
+    await shot('mobile' + i)
+  }
+  await page.setViewportSize({width:1440,height:900})
   await button('打开行囊').click()
   await button('新建工程').click()
   const input = page.getByLabel('选择资料文件')

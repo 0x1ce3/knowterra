@@ -280,3 +280,23 @@ def cross_links(catalog):
              ("并查集的查找与合并", "Kruskal 算法", "判断是否成环")]
     return [dict(source=ids[a], target=ids[b], label=why)
             for a, b, why in links if a in ids and b in ids]
+
+
+def course_domains(catalog):
+    # Mock only the Reduce response. The production validator knows no subject names.
+    ids = {n["title"]: n["id"] for n in catalog}
+    result = []
+    for title, relation, summary, pairs in [
+        ("基础与算法分析", "shared_problem", "从描述数据到用数学工具比较算法代价，如何选取合适的实现？",
+         [("数据结构与算法", "算法与基本性质"), ("数学基础", "递归"), ("算法分析", "渐近分析")]),
+        ("树", "shared_concept", "二叉树和一般树都表达层次关系。对比两种树的分支限制、表示和遍历。",
+         [("二叉树", "二叉树的实现"), ("一般树", "一般树的实现")]),
+        ("查找与索引", "shared_problem", "如何定位目标记录？先看查找策略，再看索引如何减少访问次数。",
+         [("查找", "散列查找"), ("索引", "树形索引")]),
+    ]:
+        if all(chapter in ids for chapter, _ in pairs):
+            result.append(dict(title=title, relation=relation, summary=summary,
+                               chapter_ids=[ids[c] for c, _ in pairs], evidence_ids=[ids[t] for _, t in pairs]))
+    assigned = {key for g in result for key in g["chapter_ids"]}
+    result.extend({"chapter_ids": [n["id"]]} for n in catalog if n["level"] == "chapter" and n["id"] not in assigned)
+    return result

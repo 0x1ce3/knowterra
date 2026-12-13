@@ -36,9 +36,16 @@ export function spatialZones(root: ExplorationMap, scopes: ReadonlyMap<string, M
       zones.push({children: maps, leaves: ids, start, end})
     }
     // Root crystal shelves and orbiting continents use different camera systems.
-    if (enabled && !depth && children.length && leaves.length) {
-      partition(0, children.length, 8)
-      partition(children.length, leaves.length, 8)
+    if (enabled && !depth && children.length) {
+      // Start a second archipelago at six, retaining the eight-coast GPU cap.
+      // A regular eight-wide partition handles worlds needing three or more.
+      const count = children.length
+      if (count >= 6 && count <= 16) {
+        const split = Math.ceil(count / 2)
+        partition(0, split, 8)
+        partition(split, count - split, 8)
+      } else partition(0, count, 8)
+      if (leaves.length) partition(count, leaves.length, 8)
     } else partition(0,total,!depth ? 8 : depth===1 && !children.length ? 12 : 4)
     sheets.set(map.id, {zones, positions, total})
     for (const child of children) visit(child,depth+1)

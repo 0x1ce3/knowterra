@@ -82,3 +82,24 @@ test('legacy duplicate references have one owner, classic mode keeps its full di
   assert.equal(index.paths.get('a-0').at(-1),a)
   assert.equal(spatialZones(root,index.scopes,false).get('a').zones[0].leaves.length,24)
 })
+
+test('six starts a second archipelago and no group differs by more than one',()=>{
+  for (let count=1; count<=40; count++) {
+    const root=map('root',0,Array.from({length:count},(_,i)=>map('coast'+i,2)))
+    const {sheets,index}=fixture(root)
+    const groups=sheets.get(root.id).zones.map(z=>z.children)
+    assert.equal(groups.length,count<6 ? 1 : Math.max(2,Math.ceil(count/8)))
+    assert.deepEqual(groups.flat(),root.children)
+    const sizes=groups.map(g=>g.length)
+    assert.ok(Math.max(...sizes)<=8 && Math.max(...sizes)-Math.min(...sizes)<=1)
+    if(count===6) assert.deepEqual(sizes,[3,3])
+    if(count===7) assert.deepEqual(sizes,[4,3])
+    assert.equal(spatialZones(root,index.scopes,false).get(root.id).zones.length,1)
+  }
+})
+
+test('mixed root separates standalone lessons without moving chapters across groups',()=>{
+  const root=map('root',2,Array.from({length:7},(_,i)=>map('chapter'+i,1)))
+  const {sheets}=fixture(root)
+  assert.deepEqual(sheets.get(root.id).zones.map(z=>[z.children.length,z.leaves.length]),[[4,0],[3,0],[0,2]])
+})

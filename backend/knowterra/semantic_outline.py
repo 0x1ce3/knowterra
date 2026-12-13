@@ -208,6 +208,53 @@ def audit(definition, unit, *, require_all):
             raise ValueError("来源未归属，按内容补充对应知识点或出处：" + ",".join(absent))
 
 
+def knowledge_domains(raw, chapters, ownership, course_titles):
+    """Accept only supported families. Unassigned chapters stay independent.
+
+    Each family cites a real target from every member. A dependency, a repeated
+    name or a shared filename alone does not establish containment.
+    """
+    blocked = {norm(t) for t in course_titles} | {norm(c.title) for c in chapters.values()}
+    rank = {key: i for i, key in enumerate(chapters)}
+    candidates = []
+    counts = defaultdict(int)
+    labels = defaultdict(int)
+    for proposal in raw if isinstance(raw, list) else []:
+        if not isinstance(proposal, dict):
+            continue
+        ids = proposal.get("chapter_ids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k in rank for k in ids):
+            continue
+        if len(ids) == 1:
+            # An explicit independent assignment conflicts with any family claim.
+            counts[ids[0]] += 1
+            continue
+        name, summary = proposal.get("title"), proposal.get("summary")
+        evidence = proposal.get("evidence_ids")
+        if (proposal.get("relation") not in ("shared_concept", "shared_problem")
+                or not isinstance(name, str) or not 0 < len(name.strip()) <= 80
+                or norm(name) in blocked | _GENERIC or _PAGE.search(name) or _FILE.fullmatch(name)
+                or not isinstance(summary, str) or not 0 < len(summary.strip()) <= 1800
+                or norm(summary) == norm(name) or len(set(ids)) != len(ids)
+                or not isinstance(evidence, list) or not all(isinstance(k, str) and k in ownership for k in evidence)
+                or {ownership[k] for k in evidence} != set(ids)):
+            continue
+        members = sorted(ids, key=rank.get)
+        evidence_by_chapter = {ownership[k]: k for k in evidence}
+        candidates.append((name.strip(), summary.strip(), members, evidence_by_chapter))
+        labels[norm(name)] += 1
+        for key in members:
+            counts[key] += 1
+
+    # Reject conflicting assignments as a whole, independent of model order.
+    result = []
+    for name, summary, members, evidence in sorted(candidates, key=lambda item: rank[item[2][0]]):
+        if labels[norm(name)] == 1 and all(counts[key] == 1 for key in members):
+            result.append(dict(title=name, summary=summary, chapter_ids=members,
+                               evidence_ids=[evidence[key] for key in members]))
+    return result
+
+
 def pack_regions(raw):
     """Storage partitions are invisible to the knowledge graph. No synthetic parents."""
     packed = []
