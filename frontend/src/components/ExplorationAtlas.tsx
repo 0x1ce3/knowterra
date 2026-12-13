@@ -18,7 +18,7 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-import { spatialZones, locateZones, sceneKey } from '@/lib/spatial-zones'
+import { spatialZones, locateZones, sceneKey, localCoasts } from '@/lib/spatial-zones'
 import { clearingLayout, walls, vistas, assembleIsland, type Layers, clearingProgress, ecologyFor, habitats, type Habitat, type Island, wonders, type Wonder, landforms, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
@@ -316,7 +316,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       if (!children.length) continue
       const bases=planIslands({...root,children},scopes,params,project.id,atlas,sizes)
       const group=composeWorld(bases,code,missing,fromCourse?atlas:undefined)
-      for(const [id,base] of group.islands)combined.islands.set(id,base)
+      const rendered = children.length < root.children.length ? localCoasts(group.islands) : group.islands
+      for(const [id,base] of rendered)combined.islands.set(id,base)
       combined.audit.push(...group.audit)
     }
     return combined

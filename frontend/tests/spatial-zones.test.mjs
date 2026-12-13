@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { courseIndex, routeSteps } from '../src/lib/study-route.ts'
-import { spatialZones, locateZones, sceneKey } from '../src/lib/spatial-zones.ts'
+import { spatialZones, locateZones, sceneKey, localCoasts } from '../src/lib/spatial-zones.ts'
 import { planIslands, clearingFor, clearingLayout } from '../src/lib/island-plan.ts'
 
 const map = (id, count, children=[])=>({
@@ -102,4 +102,16 @@ test('mixed root separates standalone lessons without moving chapters across gro
   const root=map('root',2,Array.from({length:7},(_,i)=>map('chapter'+i,1)))
   const {sheets}=fixture(root)
   assert.deepEqual(sheets.get(root.id).zones.map(z=>[z.children.length,z.leaves.length]),[[4,0],[3,0],[0,2]])
+})
+
+test('a second archipelago uses nearby berths without changing saved art or course order',()=>{
+  const saved = new Map([5,3,4].map(coastSlot=>[String(coastSlot),{coastSlot, seed:42, relief:'fjord'}]))
+  const copy = structuredClone(saved)
+  const group = localCoasts(saved)
+  assert.deepEqual([...group.keys()],[...saved.keys()])
+  assert.deepEqual([...group.values()].map(x=>x.coastSlot).sort(),[0,1,3])
+  assert.deepEqual(saved,copy)
+  for(const [id,item] of group) assert.deepEqual(item,{...saved.get(id),coastSlot:item.coastSlot})
+  const legacy = new Map([['a',{seed:1}]])
+  assert.equal(localCoasts(legacy),legacy)
 })

@@ -66,3 +66,16 @@ export function locateZones(sheets: Map<string,Sheet>, path: ExplorationMap[], i
 export function sceneKey(id:string, zone:number) {
   return zone ? id+'::zone:'+zone : id
 }
+
+// Saved coast slots address the full world. A split view can inherit sparse
+// berths (e.g. 3,4,5), leaving an ocean-wide hole and clipping both shores.
+// Compact only the rendered copy, never the atlas or the recipe's seed/order.
+export function localCoasts<T extends {coastSlot?: number}>(islands: Map<string,T>) {
+  const items = [...islands].sort((a,b)=>(a[1].coastSlot??0)-(b[1].coastSlot??0))
+  if (items.some(([,item])=>item.coastSlot===undefined) ||
+      items.every(([,item],i)=>item.coastSlot===i)) return islands
+  const local = new Map(islands)
+  const start = items.length <= 4 ? (items[0][1].coastSlot! % 4) : 0
+  items.forEach(([id,item],i)=>local.set(id,{...item,coastSlot:(i+start)%Math.max(4,items.length)}))
+  return local
+}
