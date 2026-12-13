@@ -26,9 +26,9 @@ const motions: Record<string, string> = {
     transformed.x += .066*canopy*sin(wonderTime*1.37+position.x);
     transformed.y += canopy*.17*growth;`,
   Inkfall: `
-    float spill = 1.-smoothstep(.65,2.45,position.y);
-    transformed.x += .094*spill*sin(3.7*position.y+wonderTime*2.9);
-    transformed.z += .085*spill*sin(5.*position.y+position.x+wonderTime*3.4);`,
+    float spill = 1.-smoothstep(.78,2.43,position.y);
+    transformed.x += .045*spill*sin(3.7*position.y+wonderTime*2.9);
+    transformed.z += .034*spill*sin(5.*position.y+position.x+wonderTime*3.4);`,
   Nova: `
     float phase = sin(wonderTime*1.35);
     transformed.y += .29*phase+.18*growth;

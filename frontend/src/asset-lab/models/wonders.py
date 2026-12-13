@@ -280,10 +280,22 @@ def scroll():
     for i in range(5):
         bead(V((.58*(i-2),-.68,.65+.19*sin(2*i))),.52,'c2faff',(1.43,1,.67))
     save_mesh('Painting')
-    for i in range(9):
-        x=.097*(i-4)
-        path=[point(x,2.55)+V((0,-.16,0)),point(x,1.73)+V((0,-.37,0)),V((x,-.94,1.32)),V((x,-1,.65))]
-        cord(path,.092,('79fbef','19afd1','efffff')[i%3],5)
+    # Joined cubic ribbons. Keep the lip pinned against the painted river.
+    count=10 if far else 23
+    for i in range(7 if far else 11):
+        u=i/(6 if far else 10)-.5
+        x=.88*u
+        start=point(x,2.56+.1*cos(5*u))+V((0,-.072,0))
+        end=V((1.45*x,-1.08+.13*cos(7*u),.58))
+        a=start+V((.17,-.32,-.32))
+        b=end+V((-.08,0,1.24))
+        path=[]
+        for k in range(count+1):
+            t=k/count
+            path.append(start*(1-t)**3+3*a*t*(1-t)**2+3*b*t*t*(1-t)+end*t**3)
+        cord(path,.121 if far else .084,('55ebf1','26c1d6','64faff','bffaff')[i%4],4)
+        if not far:
+            bead(end+V((0,-.09,.21+.12*cos(i))),.14,'f7ffff',(1.12,1,.8))
 
 def starflower():
     def stem(t):return V((.49*sin(t*tau),0,.33+t*1.94))
@@ -332,12 +344,16 @@ def droplet():
     for j in range(6):
         a=tau*j/6+.21
         bead(curve(a,1.14),.119,ivory)
-    lathe(V((0,0,3.14)),[(-.19,.71,'43c768'),(-.04,.88,'90ed9a'),(.17,.71,'755379'),(.86,.06,'194666')],9)
-    for j in range(5):
-        x=(j-2)*.28
-        h=.82-.77*abs(x)
-        lathe(V((x,.1*sin(j),2.99)),[(-.23-h,.045,'7cffff'),(-.29,.25,'12aeac'),(-.22,.045,honey),(0,.073,honey)],6)
-    bead(V((0,0,1.61)),.21,'ffca49')
+    # Open gaps between staggered crowns so the forest reads at world scale.
+    lathe(V((0,0,3.34)),[(-.15,.86,'ffc367'),(-.06,1,'c7ff85'),(.10,.85,'38958c'),(.43,.29,'425a93')],10)
+    for j,(x,y,h) in enumerate([(-.66,-.04,.72),(-.33,.3,1.0),(.03,-.18,1.36),(.38,.27,.74),(.68,-.07,.95)]):
+        origin=V((x,y,3.23))
+        lathe(origin,[(-.4,.05,'88472a'),(.01,.068,'ffdc8c')],5)
+        for k in range(2):
+            base=-.21-.31*k*h
+            r=.235*(1-.19*k)
+            lathe(origin,[(base-.51*h,.014,'cafffd'),(base-.08,r,('10c69b','47f3be','19bda5')[j%3]),(base,r*.66,'006e80')],6)
+    bead(V((0,0,1.55)),.145,'ffca49')
     if not far:
         for j in range(10):bead(curve(.64+.073*j,.76)+V((0,-.14,0)),.054,'ffffff')
 
@@ -366,7 +382,16 @@ for name in (sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else catalog)
         pigment=nodes.new('ShaderNodeVertexColor')
         pigment.layer_name='Color'
         mat.node_tree.links.new(pigment.outputs[0],nodes.get('Principled BSDF').inputs['Base Color'])
-        lathe(V((0,0,0)),[(-.48,.66,navy),(.03,1.08,navy),(.12,1.16,honey),(.18,1.17,gold),(.29,.95,navy),(.39,.94,gold),(.42,.8,navy)],16)
+        # Low asymmetric contact skirt, batched into the static mesh.
+        foliage=name in ('antlers','starflower','mobius','chrono')
+        shade,light=('21645a','92d569') if foliage else ('346897','82ede8')
+        lathe(V((0,0,0)),[(-.51,1.06,navy),(.02,1.21,shade),(.23,1.06,light),(.31,.88,gold),(.42,.71,shade)],13)
+        for j in range(7 if far else 12):
+            a=j*2.4
+            r=.26+.13*sin(j*4.2)
+            bead(radial(a,1.02+.09*cos(j),.09),r,shade if j%3 else light,(1.22,1,.83))
+            if foliage and j%2==0:
+                frond(radial(a,.73,.17),radial(a,1.12,.44),radial(a,1.49,.31+.22*sin(j)),(.15,.16,.2),light,shade)
         build,label={'planet':(incubator,'Orb'),'mobius':(garden,'Ribbon'),
                      'jelly':(jelly,'Tendrils'),'chrono':(chrono,'Hands'),
                      'antlers':(antlers,'GroveHorns'),'scroll':(scroll,'Inkfall'),
