@@ -53,15 +53,23 @@ def garden():
         last=row
     cord([band(tau*i/count,.55) for i in range(2*count+1)],.058,gold)
     for i in range(7):
-        t=i*tau/7+.19
+        t=i*tau/7+.19+.16*sin(i*2.38)
         p=band(t,-.44 if i%2 else .46)
+        size=.82+.24*sin(i*1.73)
         for j in range(5):
             a=tau*j/5
-            bead(p+V((cos(a)*.186,-.105,sin(a)*.186)),.143,'ff5186' if i%2 else 'ff9362',(1,.68,1))
+            bead(p+V((cos(a)*.186*size,-.105,sin(a)*.186*size)),.143*size,'ff5186' if i%2 else 'ff9362',(1,.68,1))
         bead(p+V((0,-.22,0)),.128,ivory)
         if not far:
             for j in range(4):
                 bead(band(t+.135+j*.084,.36*sin(i+j)) + V((0,-.035,0)),.085,ivory)
+    if not far:
+        for t,length in [(.56,.84),(2.86,1.14),(3.34,.74),(5.94,.51)]:
+            tip=band(t,.5)
+            vine=[tip+V((.13*sin(j*.5),-.06*j,-length*j/12)) for j in range(13)]
+            cord(vine,.024,'11765a')
+            for j in [3,6,9,12]:
+                bead(vine[j]+V((.066*(-1)**j,0,0)),.096,'7abc36' if j%2 else 'ccf276',(1.26,.59,1))
     for side in [-1,1]:
         root=V((side*.39,0,.29))
         tip=band(-pi/2+side*.57,0)
@@ -92,9 +100,23 @@ def incubator():
             if rows:
                 for l in range(4):faces.append((rows[-1][l],ring[l],ring[l+1],rows[-1][l+1]))
             rows.append(ring)
+        back=[]
+        for row in rows:
+            inner=[vertex(pts[k]-V((.105*cos(t),.105*sin(t),.05)),'362569') for k in row]
+            if back:
+                for l in range(4):faces.append((back[-1][l+1],inner[l+1],inner[l],back[-1][l]))
+            back.append(inner)
+        for i in range(6):
+            for l in [0,4]:faces.append((rows[i][l],rows[i+1][l],back[i+1][l],back[i][l]))
+        for i in [0,6]:
+            for l in range(4):faces.append((rows[i][l],back[i][l],back[i][l+1],rows[i][l+1]))
         cord([pts[row[2]] for row in rows],.045,ivory)
+        if not far:
+            for k in [0,4]:cord([pts[row[k]] for row in rows],.027,gold)
         bead(pts[rows[-1][2]],.115,'ffbf55')
     lathe(V((0,0,0)),[(.45,.66,navy),(.84,1.12,'04bfc8'),(.97,1.04,'96fff1'),(1,.87,ivory)])
+    for i in range(3):
+        lathe(V((0,0,1.03+i*.115)),[(0,.77-.14*i,gold),(.073,.7-.14*i,'2eeddd')])
     save_mesh('Cradle')
     c=V((0,0,2.89))
     n=16 if far else 32
@@ -122,6 +144,86 @@ def incubator():
     if not far:
         for i in range(14):bead(orbit(1.1+i*.125,1.76),.046,gold)
 
+def radial(a,r,z):
+    return V((r*cos(a),r*sin(a),z))
+
+def jelly():
+    # Inverted scalloped bell, pearl fringe, and upward curling feeding arms.
+    n=32 if far else 64
+    last=[]
+    for z,r,c in [(.37,.23,'182158'),(.74,.88,'44219e'),(1.29,1.41,'9b4bf7'),
+                  (1.82,1.64,'fd8ede'),(1.93,1.63,'fff1c2'),(1.83,1.42,'3de1d4'),
+                  (1.45,.83,'1563aa'),(1.33,.04,'443499')]:
+        row=[]
+        for i in range(n):
+            a=i*tau/n
+            row.append(vertex(radial(a,r+.045*cos(8*a),z+.16*cos(8*a)*(r/1.65)**3),c))
+        if last:join(last,row)
+        last=row
+    for i in range(8):
+        a=i*tau/8
+        bead(radial(a,1.63,2.04),.105,ivory)
+        path=[radial(a,.28,.38),radial(a,.94,.78),radial(a,1.47,1.36),radial(a,1.65,2.04)]
+        cord(path,.036,'87fffd')
+        if not far:
+            t=a+pi/8
+            cord([radial(t,1.57,1.69),radial(t,1.61,1.1)],.019,gold)
+            bead(radial(t,1.61,1.04),.103,'49fff7',(1,1,1.8))
+    lathe(V((0,0,1.5)),[(0,.6,'174d98'),(.43,.65,'41f6f9'),(.88,.39,'fffcbb'),(1.21,.03,'fffad5')],9)
+    save_mesh('Bell')
+    for i in range(9):
+        a=tau*i/9
+        h=2.18+.55*sin(2*a+.6)+.51*sin(a)
+        steps=11 if far else 22
+        path=[]
+        for j in range(steps+1):
+            u=j/steps
+            path.append(radial(a+.54*sin(u*4+i*.34),.68+.97*u+.47*sin(5*u+a),1.53+h*u))
+        cord(path,.079 if i%2 else .055,'53faff' if i%2 else 'f6baff')
+        bead(path[-1],.149,ivory if i%2 else 'fd89ee',(1,1,1.43))
+        if not far:
+            for j in [8,12,16]:bead(path[j],.096,'ffb8f1')
+
+def chrono():
+    # A cut fruit with an inset dial, a winding stem and a split amber rind.
+    lathe(V((0,0,0)),[(.33,.72,navy),(.51,.86,'05766f'),(.69,.92,gold),(.75,.81,'0a9980')])
+    center=V((0,0,2.28))
+    def dial(a,r,y):
+        return center+V((r*cos(a),y,r*sin(a)))
+    bead(center,1.55,'9c273e',(1,.67,1.12))
+    for j in range(8):
+        a=tau*j/8
+        rows=[]
+        for i in range(13):
+            u=i*pi/12
+            row=[]
+            for k in range(7):
+                t=a+(k-3)*.124+.22*sin(u)
+                r=(1.72+.1*sin(k*pi/6))*sin(u)
+                row.append(vertex(center+radial(t,r,1.78*cos(u)),gold if k in [0,6] else ('e64628' if j%2 else 'ff8828')))
+                pts[-1].y*=.7
+            if rows:
+                for k in range(6):faces.append((rows[-1][k],row[k],row[k+1],rows[-1][k+1]))
+            rows.append(row)
+    bead(center+V((0,-1.08,0)),1.38,navy,(1,.22,1))
+    for r,y,w,c in [(1.34,-1.24,.102,gold),(1.07,-1.32,.03,'53eece')]:
+        cord([dial(tau*i/48,r,y) for i in range(49)],w,c)
+    for j in range(12):
+        a=j*pi/6
+        cord([dial(a,1.02,-1.38),dial(a,.78 if j%3==0 else .91,-1.38)],.047,ivory)
+    cord([V((0,0,3.84)),V((.14,0,4.36)),V((.61,0,4.72))],.104,'633334')
+    for side in [-1,1]:
+        root=V((.16,0,4.34))
+        tip=V((side*1.39,.1,4.56 if side==1 else 4.97))
+        for sign in [-1,1]:
+            mid=root.lerp(tip,.54)+V((0,-.35,sign*.41))
+            faces.append(tuple(vertex(p,c) for p,c in [(root,'145c57'),(mid,'2dc995'),(tip,'d8fa62'),(root.lerp(tip,.48)+V((0,-.51,.09)),'77e55a')]))
+    save_mesh('Rind')
+    for a,r in [(1.27,.93),(2.77,.62)]:
+        cord([dial(a,-.18,-1.53),dial(a,r,-1.53)],.064,gold if r>.8 else 'ff7392')
+        bead(dial(a,r,-1.53),.113,'acffdf' if r>.8 else 'ff7392')
+    bead(dial(0,0,-1.55),.21,'48efd3')
+
 def save_mesh(label):
     mesh=bpy.data.meshes.new(label)
     mesh.from_pydata(pts,[],faces)
@@ -135,7 +237,7 @@ def save_mesh(label):
 
 from mathutils import Euler
 tilt=Euler((.06,-.43,0))
-for name in ['mobius','planet']:
+for name in ['mobius','planet','jelly','chrono']:
     for far in [False,True]:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         pts,colors,faces=[],[],[]
@@ -146,9 +248,10 @@ for name in ['mobius','planet']:
         pigment.layer_name='Color'
         mat.node_tree.links.new(pigment.outputs[0],nodes.get('Principled BSDF').inputs['Base Color'])
         lathe(V((0,0,0)),[(-.48,.66,navy),(.03,1.08,navy),(.12,1.16,honey),(.18,1.17,gold),(.29,.95,navy),(.39,.94,gold),(.42,.8,navy)],16)
-        if name=='planet':incubator()
-        else:garden()
-        save_mesh('Orb' if name=='planet' else 'Ribbon')
+        build,label={'planet':(incubator,'Orb'),'mobius':(garden,'Ribbon'),
+                     'jelly':(jelly,'Tendrils'),'chrono':(chrono,'Hands')}[name]
+        build()
+        save_mesh(label)
         if not far:
             bpy.context.preferences.filepaths.save_version=0
             bpy.ops.wm.save_as_mainfile(filepath=str(out/(name+'.blend')),compress=True)

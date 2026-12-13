@@ -653,8 +653,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     </Button>)}
                 </div>
                 {previewIsland.climate === 'grove' && !previewIsland.relief &&
-                  <div className="grid grid-cols-3 gap-1" role="group" aria-label="山谷地标">
-                    <Button variant="outline" size="sm" className="h-7 px-0 text-xs"
+                  <div className="grid grid-cols-2 gap-1" role="group" aria-label="山谷地标">
+                    <Button variant="outline" size="sm" className="col-span-2 h-7 px-0 text-xs"
                       aria-pressed={!previewIsland.wonder}
                       onClick={() => setLocalWonder(prev => ({...prev,[previewIsland.id]:null}))}>
                       原有地标

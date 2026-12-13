@@ -10,7 +10,7 @@ export const habitats = {
   ember:'赤焰熔原', reef:'碧海群屿', astral:'星辉遗境', autumn:'秋日金境', cloud:'云上天境',
 } as const
 export type Habitat = keyof typeof habitats
-export const wonders = {mobius:'莫比乌斯花园', planet:'星球孵化器'} as const
+export const wonders = {mobius:'莫比乌斯花园', planet:'星球孵化器', jelly:'倒生水母', chrono:'时间果核'} as const
 export type Wonder = keyof typeof wonders
 export type Island = {
   wonder?: Wonder
