@@ -16,6 +16,11 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+if __package__:
+    from .fixtures.data_structures import chapter_draft, cross_links
+else:
+    from fixtures.data_structures import chapter_draft, cross_links
+
 from knowterra import model
 from knowterra.atlas_design import TERRAIN
 from knowterra.atlas_recipes import project_world
@@ -63,8 +68,9 @@ def make_outline(case, messages):
     if instruction == model.REDUCE_OUTLINE_INSTRUCTIONS:
         ids = [n["id"] for n in json.loads(prompt) if n["level"] == "chapter"]
         return {"title": TITLES[case], "domains": [{"chapter_ids": [i]} for i in ids],
-                "atlas_choices": art(ids), "edges": [
-                    {"source": a, "target": b, "label": "下一章"} for a, b in zip(ids, ids[1:])]}
+                "atlas_choices": art(ids), "edges": cross_links(json.loads(prompt))}
+    if case == "slides":
+        return chapter_draft(prompt)
     labels = list(re.finditer(r"^\[来源 (\d+)\].*$", prompt, re.M))
     refs = [int(m[1]) for m in labels]
     nodes, leaves = [], []
@@ -72,40 +78,23 @@ def make_outline(case, messages):
     def add(title, level, pages, parent=None):
         key = f"n{len(nodes)}"
         nodes.append(dict(id=key, title=title, summary="离线验证 · " + title, level=level,
-                          parent_id=parent, source_pages=pages))
+                          parent_id=parent, source_pages=pages, headings=[]))
         if level == "leaf":
             leaves.append(key)
         return key
 
-    if case == "slides":
-        name = Path(prompt.splitlines()[0].removeprefix("课件 ")).stem
-        chapter = add(name, "chapter", refs[:9] if refs[0] == 1 else refs[:1])
-        start = 0
-        if refs[0] == 1:
-            add("衣柜分类与数据组织", "leaf", refs[9:13], chapter)
-            start = 13
-        for offset in range(start, len(refs), 30):
-            part = add(f"{name} · 第 {offset + 1}–{min(offset + 30, len(refs))} 页",
-                       "section", refs[offset:offset + 1], chapter)
-            for i in range(offset, min(offset + 30, len(refs)), 10):
-                text = prompt[labels[i].end():labels[i + 1].start() if i + 1 < len(labels) else None]
-                heading = next((s.strip() for s in text.splitlines() if len(s.strip()) > 2), name)
-                add(f"{i + 1} · {heading[:46]}", "leaf", refs[i:i + 10], part)
-    else:
-        start = 0
-        for name, parts in PARTS[case]:
-            chapter = add(name, "chapter", refs[start:start + 1])
-            for title, end in parts:
-                add(title, "leaf", refs[start:end], chapter)
-                start = end
-        if refs != list(range(1, start + 1)):
-            raise ValueError("PDF page numbers do not match the fixture")
+    start = 0
+    for name, parts in PARTS[case]:
+        chapter = add(name, "chapter", refs[start:start + 1])
+        for title, end in parts:
+            add(title, "leaf", refs[start:end], chapter)
+            start = end
+    if refs != list(range(1, start + 1)):
+        raise ValueError("PDF page numbers do not match the fixture")
     # Deliberately test an edgeless PDF and a dense acyclic PDF.
-    pairs = [] if case == "physics" else (
-        [(a, b) for i, a in enumerate(leaves) for b in leaves[i + 1:]]
-        if case == "traversal" else zip(leaves, leaves[1:]))
+    pairs = [] if case == "physics" else [(a, b) for i, a in enumerate(leaves) for b in leaves[i + 1:]]
     return {"title": TITLES[case], "description": "本地离线验收",
-            "regions": [dict(id="r", title=name if case == "slides" else TITLES[case], summary="模拟分区", nodes=nodes)],
+            "regions": [dict(id="r", title=TITLES[case], summary="模拟分区", nodes=nodes)],
             "edges": [dict(source=a, target=b, label="学习顺序") for a, b in pairs],
             "atlas_choices": art(n["id"] for n in nodes if n["level"] == "chapter")}
 
@@ -180,6 +169,12 @@ def run_case(client, db, case, paths):
                            visual_only=sum(page.visual_only for page in r.pages))
                       for p, upload, r in zip(paths, uploads, records, strict=True)])
     if case == "slides":
+        nodes = list(definition._nodes_by_id().values())
+        result.update(chapters=[n.title for n in nodes if n.level == "chapter"],
+                      headings=sum(len(n.outline_headings) for n in nodes),
+                      levels=definition.node_counts_by_level())
+        if result["headings"] != (78 if len(paths) == 8 else 88) or len(result["chapters"]) != len(paths):
+            raise ValueError("Reference chapter or heading inventory changed")
         last = next(n for n in reversed(definition.regions[-1].nodes) if n.level == "leaf")
         result.update(last=last.title, last_id=last.id)
     return result, definition
@@ -194,8 +189,8 @@ def main():
     parser.add_argument("--commit", help="Frozen revision of the exported source tree")
     parser.add_argument("--serve", type=int, help="Serve the offline preview on this loopback port")
     args = parser.parse_args()
-    if not 9 <= len(args.slides) <= 15:
-        parser.error("Need 9–15 slidesets to exercise the 8-file and append cases")
+    if len(args.slides) != 10:
+        parser.error("Need the ten reference slidesets to exercise the 8-file and append cases")
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
         parser.error("Choose an empty output directory")

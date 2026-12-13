@@ -391,6 +391,7 @@ class Node(BaseModel):
     id: Identifier
     title: ShortText
     summary: BodyText
+    outline_headings: list[ShortText] = Field(default_factory=list, max_length=12)
     level: NodeLevel = "leaf"
     parent_id: Identifier | None = None
     icon: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)] | None = None
