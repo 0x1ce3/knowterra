@@ -282,6 +282,7 @@ export interface ChapterOrchestrateStatus {
 }
 
 export interface AtlasWorld {
+  edition?: string
   layout?: string
   seed: string
   version: string
@@ -289,6 +290,12 @@ export interface AtlasWorld {
   islands: Record<string, {
     parent: string
     slot: number
+    design?: {
+      requested: Record<string,string>
+      applied: {terrain:string; wonder:string; habitat:string; wall:string|null; flora:string; air:string; vista:string}
+      capacity: number
+      reasons: string[]
+    }
     coast?: { profile: string; requested: Record<string, string>; reasons: string[] }
     position: [number, number]
     choices: import('../asset-lab/recipe').Recipe

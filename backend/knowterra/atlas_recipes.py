@@ -1,6 +1,6 @@
 """Versioned, bounded island assembly. No model-supplied transforms or asset URLs."""
 from hashlib import sha256
-import json
+from .atlas_design import EDITION, PROMPT, install, read_designs
 
 VERSION = "atlas-1"
 SLOTS = {
@@ -128,14 +128,11 @@ def resolve_world(seed, scopes, selections=None, previous=None):
             used.add(_pair(recipe))
     return result
 
-CATALOGUE_PROMPT = (
-    "\n可选美术字段 atlas_choices 为顶层列表，课程内容优先。每项只用已有区域或上级节点的 ID，"
-    '例如 {"continent_id":"trees","choices":{"shape":"A01","landmark":"D06"}}。'
-    "合图时使用目录里的章节 ID。只挑适合的少量编号，可省略。不要提供代码、坐标或外部资源。"
-    "连续大陆优先选择 ground C01 晨风山谷、C02 冰雪峡湾或 C04 风蚀沙台，知识树 D06 适合 C01。"
-    "F02 和 F06 只适合 A02。同层尽量不同。树与遍历优先知识树。"
-    + VERSION + json.dumps(CATALOGUE, ensure_ascii=False, separators=(",", ":"))
-)
+CATALOGUE_PROMPT = PROMPT
+
+
+def outline_art(raw):
+    return {"suggestions": suggestions(raw), "designs": read_designs(raw)}
 
 
 def suggestions(raw):
@@ -248,5 +245,26 @@ def project_world(definition, seed, previous=None):
             requested = valid_choices(proposals.get(key))
             island["coast"] = _coast(resolved["seed"], key, island, requested, used)
             used.add(island["coast"]["profile"])
+    if (fresh and "designs" in definition.atlas_world) or old.get("edition") == EDITION:
+        designs = (definition.atlas_world or {}).get("designs", {})
+        members, capacity = {}, {}
+        if definition.exploration_map:
+            for child in definition.exploration_map.children:
+                key = aliases[child.id]
+                ids = members[key] = []
+                pending_maps = [child]
+                while pending_maps:
+                    part = pending_maps.pop()
+                    ids.extend([*part.node_ids, part.id])
+                    pending_maps.extend(reversed(part.children))
+                owned = set(ids)
+                ids.extend(r.id for r in definition.regions if any(n.id in owned for n in r.nodes))
+                capacity[key] = len(owned.intersection(nodes))
+        else:
+            for region in definition.regions:
+                key = "region:" + region.id
+                members[key] = [region.id, *[n.id for n in region.nodes]]
+                capacity[key] = len(region.nodes)
+        install(resolved, old, designs, members, capacity)
     resolved["by_map"] = aliases
     return resolved

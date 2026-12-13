@@ -83,3 +83,29 @@ test('asset bounds include terrain and landmark vertices at both LODs',async()=>
     })
   }
 })
+
+test('course decisions survive reload, preview, invalid keys and a missing asset',()=>{
+  const base=course(2)
+  const entry=(terrain,wonder,habitat)=>({design:{reasons:[],applied:{
+    terrain,wonder,habitat,wall:'roots',flora:habitat,air:habitat,vista:'none',
+  }}})
+  const atlas={edition:'atlas91-1',seed:'stable',by_map:{'map-0':'a','map-1':'b'},
+    islands:{a:entry('lagoon','jelly','cloud'),b:entry('crescent','droplet','sakura')}}
+  const load=(src,missing)=>composeWorld(base,'',missing,src).islands
+  const result=load(atlas)
+  assert.equal(land(result.get('map-0')),'lagoon')
+  assert.equal(result.get('map-0').wonder,'jelly')
+  assert.equal(result.get('map-1').wonder,'droplet')
+  assert.deepEqual(load(JSON.parse(JSON.stringify(atlas))),result)
+  assert.deepEqual(composeWorld(base,'preview',undefined,atlas),composeWorld(base,'preview'))
+  assert.deepEqual(load({...atlas,edition:'older'}),base)
+  const recovered=load(atlas,new Set(['jelly']))
+  assert.notEqual(recovered.get('map-0').wonder,'jelly')
+  assert.deepEqual(recovered.get('map-1'),result.get('map-1'))
+  for(const invalid of ['constructor','https://example.invalid/a',['jelly']]){
+    atlas.islands.a.design.applied.wonder=invalid
+    const repaired=load(atlas)
+    assert.ok(Object.hasOwn(wonders,repaired.get('map-0').wonder))
+    assert.deepEqual(repaired.get('map-1'),result.get('map-1'))
+  }
+})

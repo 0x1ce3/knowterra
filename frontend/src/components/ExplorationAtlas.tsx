@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight, Check, ChevronDown, Compass, Route } from 'lucid
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
-import { clearance, composeWorld, edition } from '@/lib/world-recipe'
+import { clearance, composeWorld, edition, savedEdition } from '@/lib/world-recipe'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -302,6 +302,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const [localHabitat, setLocalHabitat] = useState<Record<string, Habitat>>({})
   const [localTerrain, setLocalTerrain] = useState<Record<string, string>>({})
   const [code,setCode]=useState(()=>preview.get('worldSeed')?.trim().slice(0,48) ?? '')
+  const fromCourse=atlas?.edition===savedEdition && !['terrain','landforms','wonder','wonders','habitats','habitat','walls','vistas'].some(k=>preview.has(k))
+  const automatic=!!code || fromCourse
   const [draft,setDraft]=useState(code)
   const [missing,setMissing]=useState<Set<string>>(()=>new Set())
   const unavailable=useCallback((key:string)=>setMissing(prev=>prev.has(key)?prev:new Set([...prev,key])),[])
@@ -320,14 +322,14 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     const params = new URLSearchParams(window.location.search)
     const enabled = params.get('archipelago') ?? '1'
     if (!world || enabled !== '1' || ['clay', 'meadow'].includes(params.get('terrain') ?? '')) return undefined
-    return composeWorld(planIslands(root, scopes, params, project.id, atlas),code,missing)
-  }, [root, scopes, project.id, world, atlas, code, missing])
+    return composeWorld(planIslands(root, scopes, params, project.id, atlas),code,missing,fromCourse?atlas:undefined)
+  }, [root, scopes, project.id, world, atlas, code, missing, fromCourse])
   const islands = useMemo(() => {
     if(!recipe) return
     const result = new Map(recipe.islands)
     for (const [id, key] of Object.entries(localTerrain)) {
       const base = result.get(id)
-      if (!base || (code && missing.has(key))) continue
+      if (!base || (automatic && missing.has(key))) continue
       const relief = Object.hasOwn(landforms,key) ? key as keyof typeof landforms : undefined
       const climate = relief ? landforms[relief] : key as 'grove' | 'fjord' | 'mesa'
       result.set(id,{...base,relief,climate,landmark:undefined})
@@ -353,7 +355,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       result.set(id, next)
     }
     return result
-  }, [recipe, code, missing, localTerrain, localHabitat, localWonder, layers])
+  }, [recipe, automatic, missing, localTerrain, localHabitat, localWonder, layers])
 
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
@@ -578,7 +580,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       >
         <Atlas3DCanvas
           ref={atlasRef}
-          {...(code ? {onUnavailable:unavailable} : {})}
+          {...(automatic ? {onUnavailable:unavailable} : {})}
           {...(atlas ? { ground: climate === 'fjord' ? 'C02' : climate === 'mesa' ? 'C04' : climate === 'grove' ? 'C01' : currentKit?.ground, gains: activeFeedback?.gains } : {})}
           mapId={current.id}
           depth={path.length}
@@ -652,8 +654,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     <Button size="sm" className="h-8 px-2 text-xs"
                       onClick={()=>remix(crypto.getRandomValues(new Uint32Array(1))[0].toString(36))}>随机世界</Button>
                   </div>
-                  {code && <div className="max-w-64 break-all text-[11px] text-sky-200/80" data-edition={edition}>
-                    当前种子 · {code} · 已写入链接
+                  {automatic && <div className="max-w-64 break-all text-[11px] text-sky-200/80" data-edition={code?edition:savedEdition}>
+                     {code ? '当前种子 · '+code+' · 已写入链接' : '课程配方 · 随课程保存'}
                     {missing.size>0 && <div>部分模型不可用，已重新搭配</div>}
                     {recipe?.audit.filter(a=>a.id===previewIsland.id && a.reasons.length>0)
                       .map(a=><div key={a.id}>{a.reasons.join(' · ')}</div>)}
@@ -681,7 +683,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                 <div className="grid grid-cols-4 gap-1">
                   {Object.entries(terrainLabels).map(([key,name]) =>
                     <Button size="sm" key={key} variant="outline" className="h-7 gap-0.5 px-0 text-xs aria-pressed:border-sky-300 aria-pressed:bg-sky-800"
-                      disabled={!!code && missing.has(key)}
+                      disabled={automatic && missing.has(key)}
                       aria-pressed={key === (previewIsland.relief ?? previewIsland.climate)}
                       onClick={() => setLocalTerrain(previous => ({...previous,[previewIsland.id]:key}))}>
                       {key === (previewIsland.relief ?? previewIsland.climate) && <Check aria-hidden="true" className="size-3 text-sky-200" />}
@@ -732,7 +734,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     </Button>
                     {(Object.keys(wonders) as Wonder[]).map(id =>
                       <Button key={id} variant="outline" size="sm" className="h-7 gap-0.5 px-0 text-xs aria-pressed:bg-sky-800"
-                        disabled={!!code && (missing.has(id) || clearance(previewIsland.relief??previewIsland.climate,id,previewIsland)<.58)}
+                        disabled={automatic && (missing.has(id) || clearance(previewIsland.relief??previewIsland.climate,id,previewIsland)<.58)}
                         aria-pressed={previewIsland.wonder === id}
                         onClick={() => setLocalWonder(prev => ({...prev,[previewIsland.id]:id}))}>
                         {previewIsland.wonder === id && <Check className="size-3" />}

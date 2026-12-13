@@ -115,6 +115,7 @@ function KnowTerraShell() {
     localStorage.setItem('knowterra-project', next.id)
     const url = new URL(window.location.href)
     if (url.searchParams.has('project') && url.searchParams.get('project') !== next.id) {
+      url.searchParams.delete('worldSeed')
       url.searchParams.set('project', next.id)
       window.history.replaceState(window.history.state, '', url)
     }

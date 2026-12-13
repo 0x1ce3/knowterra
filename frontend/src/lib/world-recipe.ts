@@ -1,4 +1,5 @@
-import { type Habitat, type Island, type Wonder, type Vista, type Wall, mounts, landforms, wonders, vistaSite } from './island-plan.ts'
+import type { AtlasWorld } from './api'
+import { habitats, walls, vistas, type Habitat, type Island, type Wonder, type Vista, type Wall, mounts, landforms, wonders, vistaSite } from './island-plan.ts'
 import forms from '../asset-lab/models/landforms.json' with { type: 'json' }
 import legacy from '../asset-lab/models/climates.json' with { type: 'json' }
 import valley from '../asset-lab/models/valley.json' with { type: 'json' }
@@ -45,16 +46,26 @@ export function clearance(key:Coast,w:Wonder,base:Island) {
 }
 
 export type Decision = { id:string; status:'first'|'repair'|'fallback'|'failed'; reasons:string[] }
-export function composeWorld(original:Map<string,Island>, code:string, missing:ReadonlySet<string>=new Set()): {islands:Map<string,Island>;audit:Decision[]} {
+export const savedEdition='atlas91-1'
+const reasonText: Record<string,string> = {
+  'invalid-id':'已忽略目录外选项', 'chapter-conflict':'合并章节建议',
+  'terrain-duplicate':'错开重复地貌', 'wonder-duplicate':'错开重复地标',
+  'habitat-duplicate':'错开重复生态', 'wonder-compatibility':'调整地标净空',
+  'terrain-compatibility':'匹配地标尺寸', 'habitat-compatibility':'提高地标辨识度',
+  'native-fallback':'使用原生地貌',
+}
+
+export function composeWorld(original:Map<string,Island>, code:string, missing:ReadonlySet<string>=new Set(), atlas?:AtlasWorld): {islands:Map<string,Island>;audit:Decision[]} {
   const islands=new Map(original), audit:Decision[]=[]
-  if(!code) return {islands,audit}
+  const saved=!code && atlas?.edition===savedEdition ? atlas : undefined
+  if(!code && !saved) return {islands,audit}
   const bases=[...original.values()].sort((a,b)=>(a.coastSlot??0)-(b.coastSlot??0)||(a.id<b.id?-1:1))
-  const seed=hash(edition+'|'+code)
+  const seed=saved ? hash(savedEdition+'|'+saved.seed) : hash(edition+'|'+code)
   const used=new Set<Coast>(), seen=new Set<Wonder>(), colors=new Set<Habitat>()
   const crowded=bases.length>4
   let falls=0
   // Reserve unaffected neighbours before reassigning missing assets.
-  const initial=missing.size ? composeWorld(original,code) : undefined
+  const initial=missing.size ? composeWorld(original,code,new Set(),atlas) : undefined
   const pinned=new Map<string,Island>()
   for(const [id,item] of initial?.islands ?? []){
     if(missing.has(item.relief??item.climate) || (item.wonder && missing.has(item.wonder))) continue
@@ -64,15 +75,40 @@ export function composeWorld(original:Map<string,Island>, code:string, missing:R
     if(item.wonder) seen.add(item.wonder)
     if(item.vista==='falls') falls++
   }
+  // Restore persisted local IDs only. Manual seed previews never overwrite the course.
+  if(saved && !initial) for(const base of bases){
+    const design=saved.islands[saved.by_map[base.id]]?.design
+    const a=design?.applied
+    if(!design || !a || ![a.terrain,a.wonder,a.habitat,a.flora,a.air,a.vista,a.wall??''].every(v=>typeof v==='string')
+      || !Object.hasOwn(mounts,a.terrain) || !Object.hasOwn(wonders,a.wonder)
+      || !Object.hasOwn(habitats,a.habitat) || !Object.hasOwn(habitats,a.flora)
+      || !Object.hasOwn(habitats,a.air) || !Object.hasOwn(vistas,a.vista)
+      || (a.wall!==null && !Object.hasOwn(walls,a.wall))) continue
+    const key=a.terrain as Coast, wonder=a.wonder as Wonder, habitat=a.habitat as Habitat
+    const size=clearance(key,wonder,base)
+    if(size<.58 || used.has(key) || seen.has(wonder)) continue
+    const item:Island={id:base.id,slots:base.slots,coastSlot:base.coastSlot,clusterSizes:base.clusterSizes,
+      seed,composed:true,...terrain(key),wonder,habitat,wonderScale:size,wall:(a.wall??undefined) as Wall|undefined,
+      air:a.air as Habitat,flora:a.flora as Habitat,vista:a.vista as Vista}
+    pinned.set(base.id,item)
+    used.add(key); seen.add(wonder); colors.add(habitat)
+    if(item.vista==='falls') falls++
+  }
   for(const [i,base] of bases.entries()){
     const {id}=base
     const kept=pinned.get(id)
-    if(kept && initial){
+    if(kept){
       islands.set(id,kept)
-      audit.push(initial.audit[i])
+      if(initial) audit.push(initial.audit[i])
+      else {
+        const design=saved?.islands[saved.by_map[id]]?.design
+        const reasons=Array.isArray(design?.reasons) ? design.reasons.map(k=>Object.hasOwn(reasonText,k)?reasonText[k]:'已调整搭配') : []
+        if(kept.wonderScale!<mounts[kept.relief??kept.climate][3]) reasons.push('缩小地标保留通道')
+        audit.push({id,status:reasons.length?'repair':'first',reasons})
+      }
       continue
     }
-    const reasons:string[]=initial?['缺失资源已替换']:[]
+    const reasons:string[]=initial?['缺失资源已替换']:saved?['配方不可用，已重新搭配']:[]
     const roll=(tag:string)=>hash(seed+'|'+id+'|'+tag)
     function order<T extends string>(values:T[],tag:string){
       return [...values].sort((a,b)=>roll(tag+a)-roll(tag+b))
