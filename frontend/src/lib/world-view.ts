@@ -1,3 +1,7 @@
+import dialURL from '../asset-lab/models/realm-dial.glb?url'
+import moon from '../asset-lab/models/realm-moon.glb?url'
+import mirror from '../asset-lab/models/realm-mirror.glb?url'
+import amber from '../asset-lab/models/realm-amber.glb?url'
 import type { RealmTheme } from './realm-themes'
 import folio from '../asset-lab/models/realm-folio.glb?url'
 import whale from '../asset-lab/models/realm-whale.glb?url'
@@ -347,7 +351,7 @@ export function createWorld(
   }
   // Retain at most one previous inner space, never a second render loop.
   // Dynamic routes and reward effects are always rebuilt from current progress.
-  const themeURLs: Partial<Record<RealmTheme,string>> = { folio, whale, loop, seed:seedPod }
+  const themeURLs: Partial<Record<RealmTheme,string>> = { folio, whale, loop, seed:seedPod, dial:dialURL, moon, mirror, amber }
   type Shell = { animate?: (t:number)=>void; key:string; floor:T.Group; entries:T.Object3D[]; clock:{value:number}; dust:ReturnType<typeof motes> }
   let lastShell:Shell|undefined
   let incoming:Shell|undefined
@@ -402,7 +406,35 @@ export function createWorld(
           const swimmer=model?.getObjectByName('Whale')
           const heart=model?.getObjectByName('Heart')
           const orbit=model?.getObjectByName('Orbit')
+          const keeper=model?.getObjectByName('Keeper')
+          const bunny=model?.getObjectByName('Bunny')
+          const petals=model?.getObjectByName('Petals')
+          const bee=model?.getObjectByName('Bee')
+          const pollen=model?.getObjectByName('Pollen')
+          const swans=model?.getObjectByName('Swans')
+          const pearl=model?.getObjectByName('Pearl')
+          const sand=model?.getObjectByName('Sand')
           function animate(t:number){
+            if(keeper)keeper.rotation.z=.044*Math.sin(t*1.36)
+            if(sand){
+              // Counter-clockwise sweep about the hourglass waist.
+              const angle=t*.42
+              sand.rotation.z=angle
+              sand.position.x=2*Math.sin(angle)
+              sand.position.y=2*(1-Math.cos(angle))
+            }
+            if(bunny)bunny.position.y=.063*Math.sin(t*1.96)
+            if(petals){
+              petals.rotation.y=t*.12
+              petals.position.y=.29*Math.sin(t*1.17)
+            }
+            if(swans)swans.position.y=.094*Math.sin(t*1.56)
+            if(pearl)pearl.position.y=.119*Math.sin(t*1.56)
+            if(bee){
+              bee.position.y=.143*Math.sin(t*2.2)
+              bee.position.x=.22*Math.sin(t*.97)
+            }
+            if(pollen)pollen.rotation.y=t*.09
             if(driftMesh){
               driftMesh.position.y=.19*Math.sin(t*1.26)
               driftMesh.position.x=.36*Math.sin(t*.78)
@@ -424,7 +456,7 @@ export function createWorld(
         }
         host.dataset.theme=activeShell.floor.name
         if(sky){
-          const tint:Record<string,number>={folio:-32,whale:-8,loop:53,seed:-60,falls:-30,altar:54}
+          const tint:Record<string,number>={folio:-32,whale:-8,loop:53,seed:-60,falls:-30,altar:54,dial:-64,moon:65,mirror:25,amber:-88}
           sky.style.filter='hue-rotate('+tint[activeShell.floor.name]+'deg)'
         }
         clock=activeShell.clock

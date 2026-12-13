@@ -13,7 +13,7 @@ test('realm choice is repeatable and preview is limited to the current catalogue
   }
 })
 
-for(const name of ['folio','whale','loop','seed']){
+for(const name of ['folio','whale','loop','seed','dial','moon','mirror','amber']){
   test(name+' fits the Blender scene budget',()=>{
     const file=ext=>readFileSync(new URL('../src/asset-lab/models/realm-'+name+'.'+ext,import.meta.url))
     assert.ok(file('blend').length>0)
