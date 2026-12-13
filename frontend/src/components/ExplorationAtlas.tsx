@@ -13,7 +13,7 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-import { clearingProgress, ecologyFor, landforms, planIslands } from '@/lib/island-plan'
+import { clearingProgress, ecologyFor, habitats, type Habitat, landforms, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
@@ -295,6 +295,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   )), [project.regions])
   const scopes = useMemo(() => mapScopes(root, entries), [root, entries])
   const scope = scopes.get(current.id)!
+  const [localHabitat, setLocalHabitat] = useState<Record<string, Habitat>>({})
   const [localTerrain, setLocalTerrain] = useState<Record<string, string>>({})
   const islands = useMemo(() => {
     const params = new URLSearchParams(window.location.search)
@@ -308,8 +309,12 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       const climate = relief ? landforms[relief] : key as 'grove' | 'fjord' | 'mesa'
       result.set(id,{...base,relief,climate,landmark:undefined})
     }
+    for (const [id, habitat] of Object.entries(localHabitat)) {
+      const base = result.get(id)
+      if (base) result.set(id,{...base,habitat})
+    }
     return result
-  }, [world, atlas, root, scopes, project.id, localTerrain])
+  }, [world, atlas, root, scopes, project.id, localTerrain, localHabitat])
 
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
@@ -601,6 +606,21 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     <Button size="sm" key={key} variant="outline" className="h-7 px-1 text-xs aria-pressed:bg-sky-800"
                       aria-pressed={key === (island.relief ?? island.climate)}
                       onClick={() => setLocalTerrain(previous => ({...previous,[island.id]:key}))}>{name}</Button>)}
+                </div>
+                <div className="flex items-center justify-between text-xs text-sky-100">
+                  <span>生态预览 · 仅本次</span>
+                  {localHabitat[island.id] && <Button variant="link" size="sm" className="h-6 text-xs text-sky-200"
+                    onClick={() => setLocalHabitat(previous => {
+                      const copy = {...previous}
+                      delete copy[island.id]
+                      return copy
+                    })}>还原生态</Button>}
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(Object.keys(habitats) as Habitat[]).map(key =>
+                    <Button size="sm" key={key} variant="outline" className="h-7 px-1 text-xs aria-pressed:bg-sky-800"
+                      aria-pressed={key === island.habitat}
+                      onClick={() => setLocalHabitat(previous => ({...previous,[island.id]:key}))}>{habitats[key]}</Button>)}
                 </div>
               </div>}
               {metrics.weakCount > 0 && <WeakBadge count={metrics.weakCount} />}

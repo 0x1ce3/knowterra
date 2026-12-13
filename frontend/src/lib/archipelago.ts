@@ -5,6 +5,7 @@ import { atmosphere } from './atmosphere'
 import { folioTree, loadCrystals, riverCrystal } from './grove'
 import { stageLandmark } from './landmarks'
 import { freeInstance } from '../asset-lab/studio'
+import { applyHabitat, palettes } from './habitat'
 import { animateMeadow } from './meadow'
 import fullGrove from '../asset-lab/models/grove.glb?url'
 import fullCape from '../asset-lab/models/paper-cape.glb?url'
@@ -255,6 +256,7 @@ export async function overviewIsland(
       if (weather && detail === 'far') animateRelief(o, clock)
     }
   })
+  applyHabitat(scene, island, weather ? clock : {value:0}, detail !== 'near')
   if (detail === 'near') {
     animateMeadow(scene)
     if (island.landmark) {
@@ -318,7 +320,7 @@ export async function overviewIsland(
   gems.userData.unique = true
   scene.add(gems)
   if (weather)
-    scene.add(atmosphere(island.climate, clock, true, island.landmark === 'L02', island.ecology, celebration))
+    scene.add(atmosphere(island.climate, clock, true, island.landmark === 'L02', island.ecology, celebration, island.habitat))
   scene.scale.setScalar(overviewScale)
   return scene
 }
@@ -409,8 +411,9 @@ export function terrainLife(mesh: T.Mesh, island: Island) {
 export function coastalReefs(p: Parts, island: Island) {
   const ice = island.climate === 'fjord',
     sand = island.climate === 'mesa'
-  const rock = ice ? '#3985b6' : sand ? '#c35327' : '#66558d'
-  const cap = ice ? '#ccf7ff' : sand ? '#ffbd63' : '#82c54b'
+  const palette = island.habitat && palettes[island.habitat]
+  const rock = palette ? palette.rock : ice ? '#3985b6' : sand ? '#c35327' : '#66558d'
+  const cap = palette ? palette.grass : ice ? '#ccf7ff' : sand ? '#ffbd63' : '#82c54b'
   const angle = (island.seed % 41) * 0.11 + (island.landmark === 'L02' ? 2.5 : ice ? 0.7 : sand ? 3.8 : 1.2)
   for (let i = 0; i < 5; i++) {
     const a = angle + i * 0.14 + (i >= 3 ? 2.2 : 0)

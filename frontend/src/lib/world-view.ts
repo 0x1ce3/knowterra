@@ -24,6 +24,7 @@ import {
 } from './archipelago'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { applyHabitat } from './habitat'
 import { animateMeadow } from './meadow'
 import { clearingFor } from './island-plan'
 import { folioTree, loadCrystals, riverCrystal } from './grove'
@@ -251,7 +252,7 @@ export function createWorld(
     warmed.set(surface,query.get('weather') !== 'off' ? animateMeadow(surface) : {value:0})
     const sample = new T.Group()
     previews.add(sample)
-    const air = atmosphere(island.climate, {value:0}, false, island.landmark==='L02', island.ecology)
+    const air = atmosphere(island.climate, {value:0}, false, island.landmark==='L02', island.ecology, undefined, island.habitat)
     sample.add(air)
     sample.add(riverCrystal({status:'active',next:true,terrain:false},0,island.climate,crystals))
     const parts = new Parts()
@@ -370,6 +371,7 @@ export function createWorld(
         })
       }
       if (meadow && query.get('weather') !== 'off') clock = warmed.get(model) ?? animateMeadow(model)
+      if (district) applyHabitat(model, district.island, clock ?? {value:0}, false)
       landscape.add(model)
       if (district) {
         const shoals = new Parts()
@@ -399,6 +401,7 @@ export function createWorld(
             study === 'L02',
             district?.island.ecology,
             district ? bursts.get(district.island.id) : undefined,
+            district?.island.habitat,
           ),
         )
     } catch {
@@ -1379,6 +1382,8 @@ export function createWorld(
     district = sites[0]?.district
     outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
     const profile = district?.island
+    host.dataset.habitats = (profile ? [profile] : sites.map(s => s.island))
+      .map(i => i?.habitat ?? 'original').join('/')
     host.dataset.coasts = (profile ? [profile] : sites.map(s => s.island))
       .map(i => i?.relief ?? i?.landmark ?? i?.climate ?? '').join('/')
     host.dataset.ecology = (profile ? [profile] : sites.map((s) => s.island))

@@ -1,4 +1,5 @@
-import type { Ecology } from './island-plan'
+import { palettes } from './habitat'
+import type { Ecology, Habitat } from './island-plan'
 import * as T from 'three'
 import { seeded, tau } from '../asset-lab/parts'
 
@@ -12,7 +13,13 @@ export function atmosphere(
   paper = false,
   life?: Ecology,
   burst?: { value: number },
+  habitat?: Habitat,
 ) {
+  const tint = habitat && palettes[habitat]
+  if (habitat) {
+    kind = habitat === 'aurora' ? 'fjord' : habitat === 'dune' ? 'mesa' : 'grove'
+    paper = false
+  }
   const ice = kind === 'fjord',
     hot = kind === 'mesa'
   const group = new T.Group()
@@ -22,10 +29,11 @@ export function atmosphere(
     mastery: { value: life?.mastery ?? 0 },
     stage: { value: life?.stage ?? 2 },
     burst: burst ?? { value: 1 },
+    drift: { value: habitat==='sakura'||habitat==='autumn' ? 1 : habitat==='dream'||habitat==='ember' ? 2 : habitat==='cloud' ? 3 : 0 },
     climate: { value: ice ? 1 : hot ? 2 : paper ? 3 : 0 },
     particleScale: { value: distant ? 0.34 : 1 },
-    high: { value: new T.Color(paper ? '#fff1bb' : ice ? '#85ffe7' : hot ? '#fff0a5' : '#e1ffb2') },
-    low: { value: new T.Color(paper ? '#e57aa0' : ice ? '#786cff' : hot ? '#ff752f' : '#43cdb2') },
+    high: { value: new T.Color(tint ? tint.light : paper ? '#fff1bb' : ice ? '#85ffe7' : hot ? '#fff0a5' : '#e1ffb2') },
+    low: { value: new T.Color(tint ? tint.air : paper ? '#e57aa0' : ice ? '#786cff' : hot ? '#ff752f' : '#43cdb2') },
     rise: { value: ice ? 4.25 : hot ? 1.6 : 1.92 },
     speed: { value: ice ? 0.144 : hot ? 0.284 : 0.173 },
     density: { value: ice ? 0.8 : hot ? 0.75 : 0.55 },
@@ -132,7 +140,8 @@ export function atmosphere(
       blendDst: T.OneMinusSrcAlphaFactor,
       vertexShader: `
     varying vec2 v;
-    varying float glow,style;
+    uniform float drift;
+      varying float glow,style;
     uniform float time,climate,particleScale,stage,burst,coverage,mastery;
     void main(){
       float a=position.x,b=position.y,c=position.z;
@@ -145,7 +154,16 @@ export function atmosphere(
       vec3 p=vec3(12.6*r*cos(a),2.25+2.7*b,10.5*r*sin(a));
       style=climate;
       glow=fade;
-      if(climate==1.){
+      if(drift==2.){
+        p.y=.55+5.*phase;
+        p.x+=sin(a+t);
+        shape=vec2(.17+.15*c);
+        glow*=.7+.3*sin(4.*t+a);
+      }else if(drift==3.){
+        p.y=2.-7.*phase;
+        shape=vec2(.17,.8+.7*c);
+        glow*=.42;
+      }else if(climate==1.){
         // Falling ice, each flake tracing its own crosswind.
         p.y=8.4-8.*phase;
         p.x+=1.5*sin(phase*3.2+a)+phase*2.;
@@ -161,7 +179,7 @@ export function atmosphere(
         vec2 wind=(modelViewMatrix*vec4(1.,.07*cos(a+phase*8.),.14,0.)).xy;
         angle=atan(wind.y,wind.x);
         glow*=.59;
-      }else if(b<.38){
+      }else if(b<.38||drift==1.){
         // A small number of tumbling leaves, or gold flecks above the folio.
         p.x+=2.8*sin(a+phase*2.4);
         p.y=6.9-phase*6.;
@@ -202,6 +220,7 @@ export function atmosphere(
       gl_Position=projectionMatrix*eye;
     }`,
       fragmentShader: `
+      uniform float drift;
       varying float glow,style;
       uniform vec3 high;
       uniform float time;
@@ -217,7 +236,7 @@ export function atmosphere(
          color=vec3(1.,.56,.12);
          opacity=exp(-6.*v.y*v.y)*(1.-smoothstep(.08,1.,abs(v.x)));
        }else if(style==4.){
-         color=vec3(1.,.71,.15);
+         color=drift==1.?high:vec3(1.,.71,.15);
          opacity=1.-smoothstep(.74,1.,abs(v.x)+v.y*v.y);
        }
        if(style==5.){

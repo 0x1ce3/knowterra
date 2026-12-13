@@ -5,7 +5,13 @@ export const landforms = {
   crescent: 'grove', caldera: 'mesa', lagoon: 'grove', spine: 'fjord', bloom: 'grove',
 } as const
 export type Landform = keyof typeof landforms
+export const habitats = {
+  meadow:'晨风原野', sakura:'樱霞春境', dream:'幻梦森林', aurora:'极光雪境', dune:'琉金沙海',
+  ember:'赤焰熔原', reef:'碧海群屿', astral:'星辉遗境', autumn:'秋日金境', cloud:'云上天境',
+} as const
+export type Habitat = keyof typeof habitats
 export type Island = {
+  habitat?: Habitat
   relief?: Landform
   id: string
   climate: Climate
@@ -87,7 +93,9 @@ export function planIslands(
                 : undefined,
           }
         : profile ?? (stable ? coasts[saved[i]!.coast!.profile as keyof typeof coasts] : presets[key])
+    const pick = query.get('habitats')?.split(',')[i] || query.get('habitat')
     result.set(m.id, {
+      ...(pick && Object.hasOwn(habitats,pick) ? {habitat:pick as Habitat} : {}),
       seed,
       id: m.id,
       ...recipe,
