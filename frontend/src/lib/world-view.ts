@@ -1,4 +1,4 @@
-import { valleyWonder } from '../asset-lab/wonders'
+import { mountedWonder } from '../asset-lab/wonders'
 import { flightStep, bearing, magnification } from './atlas-flight'
 import { clearingLight } from './clearing-light'
 import { lit, reward } from './study-route'
@@ -253,7 +253,7 @@ export function createWorld(
     warmed.set(surface,query.get('weather') !== 'off' ? animateMeadow(surface) : {value:0})
     const sample = new T.Group()
     previews.add(sample)
-    const air = atmosphere(island.climate, {value:0}, false, island.landmark==='L02', island.ecology, undefined, island.habitat)
+    const air = atmosphere(island.climate, {value:0}, false, island.landmark==='L02', island.ecology, undefined, island.air ?? island.habitat)
     sample.add(air)
     sample.add(riverCrystal({status:'active',next:true,terrain:false},0,island.climate,crystals))
     const parts = new Parts()
@@ -394,7 +394,7 @@ export function createWorld(
         clock ??= { value: 0 }
       } else if (district?.island.wonder) {
         const island = district.island
-        const main = await valleyWonder(district.island.wonder, clock ?? {value:0}, false, island.ecology?.mastery)
+        const main = await mountedWonder(island, clock ?? {value:0}, false, island.ecology?.mastery)
           .catch(() => new T.Group().add(folioTree()))
         if (disposed || token !== epoch) {
           freeInstance(main)
@@ -411,7 +411,7 @@ export function createWorld(
             study === 'L02',
             district?.island.ecology,
             district ? bursts.get(district.island.id) : undefined,
-            district?.island.habitat,
+            district?.island.air ?? district?.island.habitat,
           ),
         )
     } catch {

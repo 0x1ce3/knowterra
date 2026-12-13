@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { planIslands } from '../src/lib/island-plan.ts'
+import { planIslands, mounts, wonders, habitats, assembleIsland } from '../src/lib/island-plan.ts'
 
 const maps = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, children: [] }))
 const scopes = new Map(maps.map(m => [m.id, { visibleIds: ['one'] }]))
@@ -46,4 +46,27 @@ test('unknown profiles, missing layout and duplicate slots preserve safe presets
   assert.equal(plan(atlas).get('a').coastSlot, undefined)
   delete atlas.layout
   assert.equal(plan(atlas).get('a').landmark, 'L01')
+})
+
+test('all terrain and wonder pairs resolve a single mounted landmark without changing study slots', () => {
+  for (const terrain of Object.keys(mounts)) for (const wonder of Object.keys(wonders)) {
+    for (const habitat of Object.keys(habitats)) {
+      const query = new URLSearchParams({map:'a',terrain,wonder,habitat})
+      const item = planIslands({id:'root', children:maps}, scopes, query, 'id').get('a')
+      assert.equal(item.relief ?? item.climate, terrain)
+      assert.equal(item.wonder, wonder)
+      assert.equal(item.landmark, undefined)
+      assert.equal(item.habitat, habitat)
+      assert.deepEqual(item.slots,[3])
+    }
+  }
+})
+
+test('slot overrides are independent, reversible, and reject unknown assets', () => {
+  const base = Object.freeze(plan(fixture()).get('c'))
+  const preview = assembleIsland(base,'scroll',{flora:'dream',falls:false,air:'cloud'})
+  assert.deepEqual([preview.flora,preview.falls,preview.air],['dream',false,'cloud'])
+  assert.equal(preview.landmark,undefined)
+  assert.equal(base.landmark,'L01')
+  assert.deepEqual(assembleIsland(base,'__proto__',{flora:'bad',air:'constructor',falls:'off'}),base)
 })

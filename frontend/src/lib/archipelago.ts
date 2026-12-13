@@ -1,4 +1,4 @@
-import { valleyWonder } from '../asset-lab/wonders'
+import { mountedWonder } from '../asset-lab/wonders'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { clearingFor, type Island, type District } from './island-plan'
@@ -274,7 +274,7 @@ export async function overviewIsland(
   }
   if (island.wonder) {
     try {
-      scene.add(await valleyWonder(island.wonder, weather ? clock : {value:0}, detail !== 'near', island.ecology?.mastery))
+      scene.add(await mountedWonder(island, weather ? clock : {value:0}, detail !== 'near', island.ecology?.mastery))
     } catch {
       scene.add(folioTree())
     }
@@ -328,7 +328,7 @@ export async function overviewIsland(
   gems.userData.unique = true
   scene.add(gems)
   if (weather)
-    scene.add(atmosphere(island.climate, clock, true, island.landmark === 'L02', island.ecology, celebration, island.habitat))
+    scene.add(atmosphere(island.climate, clock, true, island.landmark === 'L02', island.ecology, celebration, island.air ?? island.habitat))
   scene.scale.setScalar(overviewScale)
   return scene
 }

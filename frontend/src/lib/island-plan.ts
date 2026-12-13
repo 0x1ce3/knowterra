@@ -13,7 +13,14 @@ export type Habitat = keyof typeof habitats
 export const wonders = {mobius:'莫比乌斯花园', planet:'星球孵化器', jelly:'倒生水母', chrono:'时间果核',
   antlers:'梦境鹿角', scroll:'云端画卷', starflower:'捕星花', droplet:'失重水滴'} as const
 export type Wonder = keyof typeof wonders
-export type Island = {
+// A and B share a mesh. Fit both LODs and shrink the footprint near study routes.
+export const mounts = {
+  grove:[.42,1.09,-1.36,1], fjord:[2,1.31,-.2,.86], mesa:[0,.75,-1.8,.94],
+  crescent:[-5,1.34,-5.2,.72], caldera:[-6,1.06,-3.4,.95],
+  lagoon:[0,2.11,-5.8,.88], spine:[.8,2.07,-1.4,.9], bloom:[4,.63,-.1,.73],
+} as const satisfies Record<Landform | Climate, readonly [number,number,number,number]>
+export type Layers = { flora?: Habitat; falls?: boolean; air?: Habitat }
+export type Island = Layers & {
   wonder?: Wonder
   habitat?: Habitat
   relief?: Landform
@@ -48,6 +55,20 @@ const coasts = {
   fjord: { climate: 'fjord' },
   mesa: { climate: 'mesa' },
 } as const
+
+export function assembleIsland(base: Island, choice: Wonder | null | undefined, layers: Layers = {}): Island {
+  const island = {...base}
+  if (choice && Object.hasOwn(wonders, choice)) {
+    island.wonder = choice
+    delete island.landmark
+  } else delete island.wonder
+  for (const slot of ['flora','air'] as const) {
+    const key = layers[slot]
+    if (key && Object.hasOwn(habitats,key)) island[slot] = key
+  }
+  if (typeof layers.falls === 'boolean') island.falls = layers.falls
+  return island
+}
 
 // One assignment for the whole branch. No per-level reseeding or migration.
 export function planIslands(
@@ -99,17 +120,15 @@ export function planIslands(
         : profile ?? (stable ? coasts[saved[i]!.coast!.profile as keyof typeof coasts] : presets[key])
     const pick = query.get('habitats')?.split(',')[i] || query.get('habitat')
     const wonder = query.get('wonders')?.split(',')[i] || query.get('wonder')
-    result.set(m.id, {
+    result.set(m.id, assembleIsland({
       ...(pick && Object.hasOwn(habitats,pick) ? {habitat:pick as Habitat} : {}),
       seed,
       id: m.id,
       ...recipe,
-      ...(wonder && Object.hasOwn(wonders,wonder) && recipe.climate==='grove' && !('relief' in recipe)
-        ? {wonder:wonder as Wonder,landmark:undefined} : {}),
       ...(stable ? { coastSlot: slot } : {}),
       slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][Math.min(4, size(m))],
       ...(dense ? { clusterSizes: [0,1,2,3].map(j => Math.floor(size(m)/4) + Number(j < size(m)%4)) } : {}),
-    })
+    }, wonder as Wonder | null))
   })
   return result
 }

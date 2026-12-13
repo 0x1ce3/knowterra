@@ -1,3 +1,4 @@
+import { mounts } from './island-plan'
 import * as T from 'three'
 import { animateSurface, cloudFalls } from './coast-effects'
 import { Parts, seeded, tau, type Point } from '../asset-lab/parts'
@@ -162,24 +163,30 @@ function plant(p:Parts, key:Habitat, [x,y,z]:number[], scale:number, angle:numbe
 export function applyHabitat(scene:T.Group,island:Island,time:{value:number},far:boolean) {
   const key=island.habitat
   animateSurface(scene,island,time)
-  if(!key) return
-  surface(scene,island,key)
-  if(key==='cloud') scene.add(cloudFalls(island,time,far))
+  if(key) surface(scene,island,key)
+  if(island.falls ?? (key==='cloud')) scene.add(cloudFalls(island,time,far))
+  const flora=island.flora ?? key
+  if(!flora) return
   const p=new Parts(),random=seeded(island.seed)
   const sites=planting[island.relief??island.climate]
   for(const [i,[x,y,z]] of sites.entries()){
     if(far&&i>=14) break
     const wetland=island.relief==='lagoon'
     const size=wetland ? (.66+.5*random())*(i<7?1:.55)*(z>4 ? .69:1) : (.81+.55*random())*(i<9||z< -4?1:.61)*(z>3 ? .66:1)
-    plant(p,key,[island.landmark==='L02'?-x:x,y,z],size,random()*tau,far)
+    const angle=random()*tau
+    if (island.wonder) {
+      const [mx,,mz,scale]=mounts[island.relief ?? island.climate]
+      if (Math.hypot(mx-x,mz-z)<2.25*scale+size) continue
+    }
+    plant(p,flora,[island.landmark==='L02'?-x:x,y,z],size,angle,far)
   }
   const mesh=p.finish()
   mesh.userData.unique=true
-  mesh.name='Canopy-'+key
-  const rigid=['astral','ember','dune'].includes(key)
+  mesh.name='Canopy-'+flora
+  const rigid=['astral','ember','dune'].includes(flora)
   mesh.material.onBeforeCompile=shader=>{
     shader.uniforms.windTime=time
-    shader.uniforms.sway={value:rigid?0:key==='reef' ? .043:.022}
+    shader.uniforms.sway={value:rigid?0:flora==='reef' ? .043:.022}
     shader.vertexShader='uniform float windTime,sway;\n'+shader.vertexShader.replace(
       '#include <begin_vertex>',
       '#include <begin_vertex>\n transformed.x+=sway*sin(windTime*1.34+position.z*.64)*max(0.,position.y);')

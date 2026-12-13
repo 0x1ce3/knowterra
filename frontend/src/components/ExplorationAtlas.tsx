@@ -13,7 +13,7 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-import { clearingProgress, ecologyFor, habitats, type Habitat, wonders, type Wonder, landforms, planIslands } from '@/lib/island-plan'
+import { assembleIsland, type Layers, clearingProgress, ecologyFor, habitats, type Habitat, wonders, type Wonder, landforms, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
@@ -295,6 +295,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   )), [project.regions])
   const scopes = useMemo(() => mapScopes(root, entries), [root, entries])
   const scope = scopes.get(current.id)!
+  const [layers, setLayers] = useState<Record<string, Layers>>({})
   const [localWonder, setLocalWonder] = useState<Record<string, Wonder | null>>({})
   const [localHabitat, setLocalHabitat] = useState<Record<string, Habitat>>({})
   const [localTerrain, setLocalTerrain] = useState<Record<string, string>>({})
@@ -316,14 +317,10 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
     for (const [id, base] of result) {
       const choice = Object.hasOwn(localWonder,id) ? localWonder[id] : base.wonder
-      if (choice && !base.relief && base.climate === 'grove') {
-        result.set(id, {...base, wonder:choice, landmark:undefined})
-      } else if (base.wonder) {
-        result.set(id, {...base, wonder:undefined})
-      }
+      result.set(id, assembleIsland(base, choice, layers[id]))
     }
     return result
-  }, [world, atlas, root, scopes, project.id, localTerrain, localHabitat, localWonder])
+  }, [world, atlas, root, scopes, project.id, localTerrain, localHabitat, localWonder, layers])
 
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
@@ -652,8 +649,26 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                       {habitats[key]}
                     </Button>)}
                 </div>
-                {previewIsland.climate === 'grove' && !previewIsland.relief &&
-                  <div className="grid grid-cols-2 gap-1" role="group" aria-label="山谷地标">
+                <details className="text-xs text-sky-100">
+                  <summary className="cursor-pointer py-1">局部搭配 · 植被 / 云瀑 / 天空</summary>
+                  {(['flora','falls','air'] as const).map(slot =>
+                    <label key={slot} className="flex items-center justify-between gap-2 py-1">
+                      {{flora:'植被',falls:'云瀑',air:'天空'}[slot]}
+                      <select className="rounded border border-sky-200/20 bg-slate-900 p-1"
+                        value={String(layers[previewIsland.id]?.[slot] ?? '')}
+                        onChange={event => {
+                          const raw = event.target.value
+                          const id = previewIsland.id
+                          setLayers(prev => ({...prev,[id]:{...prev[id],
+                            [slot]: !raw ? undefined : slot === 'falls' ? raw === 'true' : raw}}))
+                        }}>
+                        <option value="">跟随生态</option>
+                        {slot === 'falls' ? <><option value="true">开启</option><option value="false">关闭</option></> :
+                          Object.entries(habitats).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+                      </select>
+                    </label>)}
+                </details>
+                <div className="grid grid-cols-2 gap-1" role="group" aria-label="大陆地标">
                     <Button variant="outline" size="sm" className="col-span-2 h-7 px-0 text-xs"
                       aria-pressed={!previewIsland.wonder}
                       onClick={() => setLocalWonder(prev => ({...prev,[previewIsland.id]:null}))}>
@@ -666,7 +681,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                         {previewIsland.wonder === id && <Check className="size-3" />}
                         {wonders[id]}
                       </Button>)}
-                  </div>}
+                </div>
                 <p className="text-[11px] text-slate-400">仅预览当前大陆，刷新后还原</p>
               </div>}
               {metrics.weakCount > 0 && <WeakBadge count={metrics.weakCount} />}

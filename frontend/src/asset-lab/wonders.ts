@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import type { Wonder } from '../lib/island-plan'
+import { mounts, type Island, type Wonder } from '../lib/island-plan'
 import garden from './models/mobius.glb?url'
 import gardenFar from './models/mobius-far.glb?url'
 import planet from './models/planet.glb?url'
@@ -87,9 +87,11 @@ export async function loadWonder(id: Wonder, time: {value:number}, far=false, gr
   return scene
 }
 
-export async function valleyWonder(id: Wonder, time: {value:number}, far: boolean, mastery?: number) {
-  const model = await loadWonder(id, time, far, mastery ?? 0)
-  model.position.set(.42, 1.09, -1.36)
+export async function mountedWonder(island: Island, time: {value:number}, far: boolean, mastery?: number) {
+  const model = await loadWonder(island.wonder!, time, far, mastery ?? 0)
+  const [x,y,z,scale] = mounts[island.relief ?? island.climate]
+  model.position.set(x,y,z)
+  model.scale.setScalar(scale)
   model.rotation.y = .17
   return model
 }
