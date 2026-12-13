@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { studyOrder } from '@/lib/study-route'
 import { Progress } from '@/components/ui/progress'
 import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, type KnowledgeNode,
   type Project, type Region } from '@/lib/api'
@@ -371,7 +372,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
   const overviewOnHud = current.children.length ? new Set(scope.overviewIds) : new Set<string>()
-  const nextId = ids.find(id => !overviewOnHud.has(id) && !project.progress[id]?.explored)
+  const nextId = studyOrder(ids.filter(id => !overviewOnHud.has(id)), project.edges,
+    id => Boolean(project.progress[id]?.explored || project.progress[id]?.mastered))[0]
   const crossLinks = project.cross_links ?? []
   const crossEdges = useMemo(() => new Set(crossLinks.map(link => `${link.source}->${link.target}`)), [crossLinks])
   const scopeIds = useMemo(() => new Set(ids), [ids])

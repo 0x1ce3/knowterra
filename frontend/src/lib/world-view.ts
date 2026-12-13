@@ -1,3 +1,5 @@
+import { clearingLight } from './clearing-light'
+import { lit, reward } from './study-route'
 import { starRay } from './star-ray'
 import { cloudSea, sunrise } from './cloud-sea'
 import { placeCoast } from './island-drift'
@@ -149,7 +151,8 @@ export function createWorld(
   let gained = false
   // Only transitions observed in this session earn a burst. Keep it pending
   // while a lesson dialog covers the scene. Reloaded completions stay quiet.
-  const bursts = new Map<string, { value: number }>()
+  let lights: ReturnType<typeof clearingLight> | undefined
+  const bursts = new Map<string, { value: number; fog?: boolean }>()
   let lastBurstFrame = 0
   function celebrate(now: number) {
     const dt = lastBurstFrame ? Math.min(0.08, (now - lastBurstFrame) / 1000) : 0
@@ -255,6 +258,10 @@ export function createWorld(
           const index = d ? d.region !== undefined ? d.index : clearingFor(d.island,d.index).slot
             : [...clearings.keys()].indexOf(site.id)
           root.add(riverCrystal(site,index,variant ?? 'grove',models))
+        }
+        if (district && items.length) {
+          lights = clearingLight(items,paths,floor,bursts)
+          landscape.add(lights.mesh)
         }
         host.dataset.crystals = items.map(i=>i.root.children[0]?.children[1]?.name).join('/')
       }
@@ -430,6 +437,7 @@ export function createWorld(
       } else if (bursts.size && !dialogOpen && !document.hidden && !flight && host.dataset.phase === 'ready')
         celebrate(now)
       else lastBurstFrame = 0
+      lights?.tick(clock?.value ?? 0)
       wildlife.update(now / 1000, liveWorld && !flight && query.get('wildlife') !== 'off')
       if (outer) {
         if (liveWorld) overviewClock.value = now / 1000
@@ -631,6 +639,7 @@ export function createWorld(
     showcase = undefined
     delete host.dataset.crystals
     delete host.dataset.landmark
+    lights = undefined
     freeInstance(landscape)
     landscape.clear()
     landscape.position.set(0, 0, 0)
@@ -826,7 +835,7 @@ export function createWorld(
               site.title.length * 12 +
                 (site.terrain ? 62 : 28) +
                 (site.status === 'complete' ? 18 : 0) +
-                (site.next ? 22 : 0) +
+                (site.next ? site.district ? 52 : 22 : 0) +
                 (site.weakCount ? 32 : 0),
             ),
           )
@@ -1110,11 +1119,16 @@ export function createWorld(
         (s) =>
           s.status === 'complete' && items.some((i) => i.site.id === s.id && i.site.status !== 'complete'),
       )
+    if (!same) bursts.clear()
     if (same && !reduce.matches) {
       for (const site of sites) {
         const island = site.island ?? site.district?.island
         if (!island?.ecology) continue
         const old = items.find((i) => i.site.id === site.id)?.site
+        if (old?.district && site.district && reward(old.status, site.status)) {
+          const key = 'site:' + site.id
+          bursts.set(key, { value: 0, fog: !lit(old.status) || bursts.get(key)?.fog })
+        }
         const prior = old?.island ?? old?.district?.island
         if (!prior?.ecology || prior.id !== island.id) continue
         if (

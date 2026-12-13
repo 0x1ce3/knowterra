@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { createWorld, type Site } from '@/lib/world-view'
+import { directions } from '@/lib/study-route'
 import { families, states } from '@/lib/crystal-kind'
 import type { Atlas3DEdgeInput } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
@@ -44,6 +45,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   const [focus, setFocus] = useState<string | null>(null)
   const directoryButton = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const {from,next,to} = directions(sites,edges)
   const current = sites.find((s) => s.id === focus)
   const output = current?.output
   const orderHint = current?.order && {
@@ -197,6 +199,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
             <Button
               key={s.id}
               hidden
+              data-next={s.next && s.district ? true : undefined}
               data-site={s.id}
               data-status={s.status}
               aria-label={[
@@ -221,7 +224,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               onPointerLeave={() => highlight(null)}
               onFocus={() => highlight(s.id)}
               onBlur={() => highlight(null)}
-              className="absolute top-0 left-0 h-auto min-h-8 max-w-[calc(100%-12px)] flex-col gap-0.5 rounded-xl border border-sky-100/15 bg-[#081627]/85 px-2 py-1.5 text-xs text-sky-50 shadow-md transition-opacity hover:bg-[#102a43] hover:text-white focus-visible:ring-2 focus-visible:ring-sky-200 data-[status=complete]:border-emerald-300/65 data-[status=active]:border-sky-300/70"
+              className="absolute top-0 left-0 h-auto min-h-8 max-w-[calc(100%-12px)] flex-col gap-0.5 rounded-xl border border-sky-100/15 bg-[#081627]/85 px-2 py-1.5 text-xs text-sky-50 shadow-md transition-opacity hover:bg-[#102a43] hover:text-white focus-visible:ring-2 focus-visible:ring-sky-200 data-[status=complete]:border-emerald-300/65 data-[status=active]:border-sky-300/70 data-[next=true]:border-amber-200 data-[next=true]:bg-[#382508]/95"
             >
               {gains?.has(s.id) && (
                 <span
@@ -240,7 +243,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                   ) : null)}
                 {s.next && (
                   <span className="text-amber-200" aria-label="推荐下一站">
-                    ◆
+                    {s.district ? '下一站' : '◆'}
                   </span>
                 )}
                 <span className="truncate">{s.title}</span>
@@ -263,6 +266,26 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               )}
             </Button>
           ))}
+          {next?.district && !directory && (
+            <nav aria-label="推荐学习路径" className="terra-glass absolute bottom-3 right-3 z-[5] flex h-11 max-w-[calc(100%-12rem)] items-center gap-1 rounded-xl px-2 text-xs text-sky-100 md:left-1/2 md:right-auto md:max-w-[55%] md:-translate-x-1/2">
+              <span className="hidden shrink-0 px-2 text-amber-100 md:block">推荐路径</span>
+              {from && <>
+                <Button variant="ghost" size="sm" className="hidden min-w-0 max-w-36 text-xs text-emerald-200 md:flex" title={from.title} onClick={()=>select(from.id)}>
+                  ✓ <span className="truncate">{from.title}</span>
+                </Button>
+                <ChevronRight className="hidden size-3 shrink-0 md:block" />
+              </>}
+              <Button size="sm" className="min-w-0 max-w-48 bg-amber-200 text-xs text-amber-950 hover:bg-amber-100" title={next.title} onClick={()=>select(next.id)}>
+                <span className="shrink-0 md:hidden">下一站</span><span className="truncate">{next.title}</span>
+              </Button>
+              {to && <>
+                <ChevronRight className="hidden size-3 shrink-0 md:block" />
+                <Button variant="ghost" size="sm" className="hidden min-w-0 max-w-48 text-xs md:flex" title={to.title} onClick={()=>select(to.id)}>
+                  <span className="truncate">{to.title}</span>
+                </Button>
+              </>}
+            </nav>
+          )}
           <div className="terra-glass absolute bottom-3 left-3 z-[5] flex rounded-xl p-1">
             {(
               [
@@ -294,6 +317,11 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
             <Card className="terra-glass pointer-events-none absolute bottom-16 left-3 z-[5] max-w-[min(80%,25rem)] gap-1 px-3 py-2 text-xs text-sky-50">
               <span className="text-sky-200">{families[current.family]} · {orderHint ??
                 (current.comparison ? '同一棵树，比较根的位置' : current.title)}</span>
+              {current.next && current.district && (
+                <span className="truncate text-amber-200">
+                  {from ? '已探索「' + from.title + '」，沿金色光点继续学习' : '按本图学习顺序，建议从这里开始'}
+                </span>
+              )}
               {output?.length ? (current.comparison ?? [output]).map((row, i) => (
                 <span key={i} data-trace className="truncate font-mono text-amber-100">
                   {current.comparison && ['先序　', '中序　', '后序　'][i]}
