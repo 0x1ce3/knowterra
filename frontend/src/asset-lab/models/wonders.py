@@ -224,6 +224,123 @@ def chrono():
         bead(dial(a,r,-1.53),.113,'acffdf' if r>.8 else 'ff7392')
     bead(dial(0,0,-1.55),.21,'48efd3')
 
+def frond(start,mid,end,width,light,dark):
+    a,b,c=map(V,(start,mid,end))
+    w=V(width)
+    for sign in (-1,1):
+        rim=b+w*sign
+        ridge=b+V((0,-.09,.07))
+        faces.append(tuple(vertex(p,col) for p,col in [(a,dark),(rim,light),(c,light),(ridge,dark)]))
+
+def antlers():
+    # A porcelain fawn carrying two flowering groves.
+    lathe(V((0,0,0)),[(.32,.66,'146471'),(.75,.81,'138e8d'),(1.26,.41,gold),(1.57,.51,ivory)],10)
+    bead(V((0,0,1.96)),.94,'ffdcab',(1,.94,1.06))
+    bead(V((0,-.73,1.68)),.56,ivory,(1,.88,.78))
+    bead(V((0,-1.17,1.82)),.18,navy,(1.25,.78,.72))
+    for side in (-1,1):
+        def at(x,y,z):return V((side*x,y,z))
+        bead(at(.47,-.79,2.1),.153,'162239',(.82,.75,1.38))
+        bead(at(.43,-.9,2.19),.047,'ffffff')
+        frond(at(.54,0,2.23),at(1.01,-.17,2.52),at(1.56,.14,2.87),(0,.15,.32),'ffbd88','dd5563')
+        path=[at(.46,.14,2.48),at(.68,.08,3.06),at(1.71,.06,3.38),at(2.01,.12,3.9),at(1.96,.19,4.42)]
+        cord(path,.128,'905030')
+        for j,(base,tip) in enumerate([(path[1],at(.52,.04,4.26)),(path[2],at(1.27,.31,4.72)),(path[3],at(2.33,-.14,4.1))]):
+            cord([base,base.lerp(tip,.59)+at(-.11,0,.1),tip],.081,gold)
+            bead(tip,.49 if j!=2 else .31,'128980',(1,1,.81))
+            bead(tip+at(.11,-.05,.16),.39 if j!=2 else .27,'b4ea63' if j!=1 else '54d49b',(1,1,.83))
+            if not far:
+                for i in range(3):
+                    bead(tip+at(.2*cos(i*2),-.3,.17*sin(i*2)+.11),.084,'ff7d89')
+        cord([path[2],at(1.71,.06,2.67)],.023,gold)
+        bead(at(1.71,.06,2.52),.143,'67ffff',(1,1,1.65))
+    bead(V((0,-.79,2.48)),.14,'11a797',(1,.93,1.57))
+
+def scroll():
+    # A mountain painting unfolds into a physical cascade over the lower roller.
+    def point(x,z):return V((x,.46*sin(1.69*x)+.24*(z-2.78),z+.12*sin(1.7*x)))
+    for side in (-1,1):
+        x=side*2
+        cord([point(x,1.32),point(x,4.76)],.16,'973342',10)
+        for z in (1.32,4.76):
+            bead(point(x,z),.235,gold,(1,1,.82))
+        cord([V((side*.59,0,.37)),point(x,1.56)],.107,'185466')
+    for j in range(3):
+        last=[]
+        for i in range(33):
+            x=i/8-2
+            h=2.28+.38*j+.47*sin(x*3+j*2)+.17*sin(x*7+j)
+            levels=[(1.54,gold),(1.66,'19536a'),(h-.23,['147e84','396b99','548eb4'][j]),(h,['8cc884','8de5ac','e1ffda'][j])]
+            if j==2:levels.extend([(4.37,'ffdfa8'),(4.55,honey)])
+            row=[vertex(point(x,z)+V((0,.11*j,0)),col) for z,col in levels]
+            if last:
+                for k in range(len(row)-1):faces.append((last[k],row[k],row[k+1],last[k+1]))
+            last=row
+    bead(point(-1.04,3.81)+V((0,.06,0)),.36,'ff572d',(1,.39,1))
+    for i in range(5):
+        bead(V((.58*(i-2),-.68,.65+.19*sin(2*i))),.52,'c2faff',(1.43,1,.67))
+    save_mesh('Painting')
+    for i in range(9):
+        x=.097*(i-4)
+        path=[point(x,2.55)+V((0,-.16,0)),point(x,1.73)+V((0,-.37,0)),V((x,-.94,1.32)),V((x,-1,.65))]
+        cord(path,.092,('79fbef','19afd1','efffff')[i%3],5)
+
+def starflower():
+    def stem(t):return V((.49*sin(t*tau),0,.33+t*1.94))
+    cord([stem(i/18) for i in range(19)],.17,'166863')
+    for side in (-1,1):
+        frond(stem(.28),(.94*side,-.34,1.15),(1.84*side,.03,1.74),(.14,.49,.28),'7dec8f','087872')
+    for j in range(2):
+        for i in range(7):
+            a=tau*(i+j*.5)/7
+            last=[]
+            for k in range(9):
+                u=k/8
+                r=.13+u*(1.96-.65*j)
+                h=2.08+.39*sin(u*pi)+(.88+.78*j)*u**3
+                w=.48*sin(u*pi)**.6
+                row=[]
+                for side in [-1,0,1]:
+                    p=radial(a+.13*u,r,h+.23*abs(side)*sin(pi*u))+radial(a+pi/2,w*side,0)
+                    col=gold if k==8 else (('fa589d','932ea3') if not j else ('ffe295','ff6a42'))[abs(side)]
+                    row.append(vertex(p,col))
+                if last:
+                    for l in range(2):faces.append((last[l],row[l],row[l+1],last[l+1]))
+                last=row
+            bead(pts[row[1]],.104,ivory)
+    save_mesh('Chalice')
+    center=V((0,-.15,4.03))
+    for i in range(10):
+        def tip(j):
+            a=j*pi/5+pi/2
+            r=.86 if j%2==0 else .375
+            return center+V((r*cos(a),0,r*sin(a)))
+        for side in [-1,1]:
+            faces.append((vertex(center+V((0,.37*side,0)),ivory),vertex(tip(i),'ffc532'),vertex(tip(i+1),'ff8419')))
+    if not far:
+        for i in range(8):bead(center+radial(i*tau/8,1,.44*sin(2*i)),.049,ivory)
+
+def droplet():
+    # Hollow azurite drop with an inverted forest trapped in its centre.
+    for i in range(3):
+        cord([radial(tau*j/32,1.27-i*.29,.42+i*.16) for j in range(33)],.069,'48bfe3')
+    save_mesh('Ripples')
+    def curve(a,r=1):
+        return V((1.49*sin(a)*(1-.38*cos(a))*r,0,2.93+1.92*cos(a)))
+    for r,c,w in [(1,'2076bd',.18),(.9,'6fffe9',.089),(1.13,gold,.042)]:
+        cord([curve(tau*j/56,r) for j in range(57)],w,c,7)
+    for j in range(6):
+        a=tau*j/6+.21
+        bead(curve(a,1.14),.119,ivory)
+    lathe(V((0,0,3.14)),[(-.19,.71,'43c768'),(-.04,.88,'90ed9a'),(.17,.71,'755379'),(.86,.06,'194666')],9)
+    for j in range(5):
+        x=(j-2)*.28
+        h=.82-.77*abs(x)
+        lathe(V((x,.1*sin(j),2.99)),[(-.23-h,.045,'7cffff'),(-.29,.25,'12aeac'),(-.22,.045,honey),(0,.073,honey)],6)
+    bead(V((0,0,1.61)),.21,'ffca49')
+    if not far:
+        for j in range(10):bead(curve(.64+.073*j,.76)+V((0,-.14,0)),.054,'ffffff')
+
 def save_mesh(label):
     mesh=bpy.data.meshes.new(label)
     mesh.from_pydata(pts,[],faces)
@@ -237,7 +354,9 @@ def save_mesh(label):
 
 from mathutils import Euler
 tilt=Euler((.06,-.43,0))
-for name in ['mobius','planet','jelly','chrono']:
+import sys
+catalog=['mobius','planet','jelly','chrono','antlers','scroll','starflower','droplet']
+for name in (sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else catalog):
     for far in [False,True]:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         pts,colors,faces=[],[],[]
@@ -249,7 +368,9 @@ for name in ['mobius','planet','jelly','chrono']:
         mat.node_tree.links.new(pigment.outputs[0],nodes.get('Principled BSDF').inputs['Base Color'])
         lathe(V((0,0,0)),[(-.48,.66,navy),(.03,1.08,navy),(.12,1.16,honey),(.18,1.17,gold),(.29,.95,navy),(.39,.94,gold),(.42,.8,navy)],16)
         build,label={'planet':(incubator,'Orb'),'mobius':(garden,'Ribbon'),
-                     'jelly':(jelly,'Tendrils'),'chrono':(chrono,'Hands')}[name]
+                     'jelly':(jelly,'Tendrils'),'chrono':(chrono,'Hands'),
+                     'antlers':(antlers,'GroveHorns'),'scroll':(scroll,'Inkfall'),
+                     'starflower':(starflower,'Nova'),'droplet':(droplet,'Inversion')}[name]
         build()
         save_mesh(label)
         if not far:

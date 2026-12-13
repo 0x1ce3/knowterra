@@ -11,7 +11,30 @@ import jellyFar from './models/jelly-far.glb?url'
 import chrono from './models/chrono.glb?url'
 import chronoFar from './models/chrono-far.glb?url'
 
+import antlers from './models/antlers.glb?url'
+import antlersFar from './models/antlers-far.glb?url'
+import scroll from './models/scroll.glb?url'
+import scrollFar from './models/scroll-far.glb?url'
+import starflower from './models/starflower.glb?url'
+import starflowerFar from './models/starflower-far.glb?url'
+import droplet from './models/droplet.glb?url'
+import dropletFar from './models/droplet-far.glb?url'
+
 const motions: Record<string, string> = {
+  GroveHorns: `
+    float canopy = smoothstep(3.15,4.8,position.y);
+    transformed.x += .066*canopy*sin(wonderTime*1.37+position.x);
+    transformed.y += canopy*.17*growth;`,
+  Inkfall: `
+    float spill = 1.-smoothstep(.65,2.45,position.y);
+    transformed.x += .094*spill*sin(3.7*position.y+wonderTime*2.9);
+    transformed.z += .085*spill*sin(5.*position.y+position.x+wonderTime*3.4);`,
+  Nova: `
+    float phase = sin(wonderTime*1.35);
+    transformed.y += .29*phase+.18*growth;
+    transformed.x += .13*cos(wonderTime*1.35);`,
+  Inversion: `
+    transformed.y += .14*sin(wonderTime*1.21)+.12*growth;`,
   Orb: 'transformed.y += .38 + .36 * sin(1.24 * wonderTime) + .24*growth;',
   Tendrils: `
     float flex = smoothstep(1.6,4.6,position.y);
@@ -28,7 +51,9 @@ const motions: Record<string, string> = {
     transformed.xy += bloom*(.035+.08*growth)*vec2(cos(arc),sin(arc))*sin(arc*3.-wonderTime*1.35);`,
 }
 
-const assets = { mobius: [garden, gardenFar], planet: [planet, planetFar], jelly:[jelly,jellyFar], chrono:[chrono,chronoFar] }
+const assets = { mobius: [garden, gardenFar], planet: [planet, planetFar], jelly:[jelly,jellyFar], chrono:[chrono,chronoFar],
+  antlers:[antlers,antlersFar], scroll:[scroll,scrollFar],
+  starflower:[starflower,starflowerFar], droplet:[droplet,dropletFar] }
 
 export async function loadWonder(id: Wonder, time: {value:number}, far=false, growth=0) {
   const {scene} = await new GLTFLoader().loadAsync(assets[id][far ? 1 : 0])
@@ -38,7 +63,7 @@ export async function loadWonder(id: Wonder, time: {value:number}, far=false, gr
     obj.castShadow = obj.receiveShadow = true
     // The band has one continuous side. Both faces must be visible along the twist.
     const motion = motions[obj.name]
-    if (motion && id!=='mobius') obj.material = obj.material.clone()
+    if (motion && id!=='mobius' && id!=='antlers') obj.material = obj.material.clone()
     const mat: T.MeshStandardMaterial = obj.material
     mat.side = T.DoubleSide
     mat.roughness = .53
