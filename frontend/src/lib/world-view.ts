@@ -335,10 +335,10 @@ export function createWorld(
         const accent = coast.habitat === 'ember' || coast.habitat === 'autumn' ? '#ff9861'
           : coast.habitat === 'dream' || coast.habitat === 'sakura' ? '#ff9ad8' : '#72e9f9'
         drift = motes(realm,seed)
-        landscape.add(innerLandscape(realm, seed, accent),drift)
         clock = {value:0}
+        landscape.add(innerLandscape(realm, seed, accent,clock),drift)
         for (const {site,root} of items) {
-          root.add(site.gateway ? threshold(site.gateway,lit(site.status))
+          root.add(site.gateway ? threshold(site.gateway,lit(site.status),clock)
             : riverCrystal(site,site.district!.index,coast.climate,models))
         }
         lights = clearingLight(items,paths,undefined,bursts)
@@ -390,7 +390,7 @@ export function createWorld(
           const d = site.district
           const index = d ? d.region !== undefined ? d.index : clearingFor(d.island,d.index).slot
             : [...clearings.keys()].indexOf(site.id)
-          root.add(site.gateway ? threshold(site.gateway,lit(site.status)) : riverCrystal(site,index,variant ?? 'grove',models))
+          root.add(site.gateway ? threshold(site.gateway,lit(site.status),clock) : riverCrystal(site,index,variant ?? 'grove',models))
         }
         if (district && items.length) {
           lights = clearingLight(items,paths,floor,bursts)
