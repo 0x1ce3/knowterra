@@ -13,13 +13,22 @@ test('realm choice is repeatable and preview is limited to the current catalogue
   }
 })
 
-for(const name of ['folio','whale','loop','seed','dial','moon','mirror','amber']){
+test('all sixteen themes are reachable without preview overrides',()=>{
+  for(const kind of Object.keys(themes)){
+    const ids=Object.keys(themes[kind])
+    assert.equal(ids.length,8)
+    const choices=Array.from({length:240},(_,i)=>chooseRealm(kind,'course','parent','unit-'+i,'forest'))
+    assert.deepEqual(new Set(choices),new Set(ids))
+  }
+})
+
+for(const name of Object.values(themes).flatMap(group=>Object.keys(group)).filter(id=>id!=='falls'&&id!=='altar')){
   test(name+' fits the Blender scene budget',()=>{
     const file=ext=>readFileSync(new URL('../src/asset-lab/models/realm-'+name+'.'+ext,import.meta.url))
     assert.ok(file('blend').length>0)
     const glb=file('glb')
     const data=JSON.parse(glb.toString('utf8',20,20+glb.readUInt32LE(12)))
-    const poses={dial:['Blink','Tail'],moon:['EarL','EarR'],amber:['Blink','Flutter'],mirror:['Nuzzle']}[name]
+    const poses={dial:['Blink','Tail'],moon:['EarL','EarR'],amber:['Blink','Flutter'],mirror:['Nuzzle'],aurora:['Breeze'],engine:['Pulse'],tea:['Curl']}[name]
     if(poses){
       const animated=data.meshes.find(m=>m.extras?.targetNames)
       assert.deepEqual([...animated.extras.targetNames].sort(),poses)

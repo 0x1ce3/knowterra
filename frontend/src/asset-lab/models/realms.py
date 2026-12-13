@@ -599,14 +599,17 @@ def amber():
         gem((4.83*cos(a),3.87*sin(a),rng.uniform(.34,1.61)),.079,light,(1,1,1.2))
     batch('Pollen')
 
+# Gallery shares the active Blender mesh builder and per-export buffers.
+gallery=out/'realm_gallery.py'
+exec(compile(gallery.read_text(encoding='utf8'),str(gallery),'exec'))
 import sys
-for name,make in [('dial',dial),('moon',moon),('mirror',mirror),('amber',amber),('folio',folio),('whale',whale),('loop',loop),('seed',seed)]:
+for name,make in [('aurora',aurora),('engine',engine),('tea',tea),('archive',archive),('abyss',abyss),('paper',paper),('dial',dial),('moon',moon),('mirror',mirror),('amber',amber),('folio',folio),('whale',whale),('loop',loop),('seed',seed)]:
     if '--' in sys.argv and name not in sys.argv[sys.argv.index('--')+1:]:continue
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.preferences.filepaths.save_version=0
     pts,colors,faces=[],[],[]
     poses={}
-    soft=name in ('dial','moon','mirror','amber')
+    soft=name not in ('folio','whale','loop','seed')
     rng=Random(72)
     mat=bpy.data.materials.new(name)
     mat.use_nodes=True

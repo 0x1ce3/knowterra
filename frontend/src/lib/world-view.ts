@@ -1,3 +1,9 @@
+import auroraURL from '../asset-lab/models/realm-aurora.glb?url'
+import engineURL from '../asset-lab/models/realm-engine.glb?url'
+import teaURL from '../asset-lab/models/realm-tea.glb?url'
+import archiveURL from '../asset-lab/models/realm-archive.glb?url'
+import abyssURL from '../asset-lab/models/realm-abyss.glb?url'
+import origamiURL from '../asset-lab/models/realm-paper.glb?url'
 import dialURL from '../asset-lab/models/realm-dial.glb?url'
 import moon from '../asset-lab/models/realm-moon.glb?url'
 import mirror from '../asset-lab/models/realm-mirror.glb?url'
@@ -352,7 +358,8 @@ export function createWorld(
   }
   // Retain at most one previous inner space, never a second render loop.
   // Dynamic routes and reward effects are always rebuilt from current progress.
-  const themeURLs: Partial<Record<RealmTheme,string>> = { folio, whale, loop, seed:seedPod, dial:dialURL, moon, mirror, amber }
+  const themeURLs: Partial<Record<RealmTheme,string>> = { folio, whale, loop, seed:seedPod, dial:dialURL, moon, mirror, amber,
+    aurora:auroraURL, engine:engineURL, tea:teaURL, archive:archiveURL, abyss:abyssURL, paper:origamiURL }
   type Shell = { animate?: (t:number)=>void; key:string; floor:T.Group; entries:T.Object3D[]; clock:{value:number}; dust:ReturnType<typeof motes> }
   let lastShell:Shell|undefined
   let incoming:Shell|undefined
@@ -426,7 +433,37 @@ export function createWorld(
           const tail=poseFor(keeper,'Tail'), flutter=poseFor(bee,'Flutter')
           const leftEar=poseFor(bunny,'EarL'), rightEar=poseFor(bunny,'EarR')
           const nuzzle=poseFor(swans,'Nuzzle')
+          const breeze=poseFor(model?.getObjectByName('Silk'),'Breeze')
+          const pulse=poseFor(model?.getObjectByName('Enamel'),'Pulse')
+          const curl=poseFor(model?.getObjectByName('Steam'),'Curl')
+          const leftWheel=model?.getObjectByName('WestWheel'), rightWheel=model?.getObjectByName('EastWheel')
+          const snow=model?.getObjectByName('Snow'), blossoms=model?.getObjectByName('Blossoms')
+          const book=model?.getObjectByName('Codex'), letters=model?.getObjectByName('Letters')
+          const nacre=model?.getObjectByName('PearlDream'), bubbles=model?.getObjectByName('Bubbles')
+          const saturn=model?.getObjectByName('Saturn'), planes=model?.getObjectByName('Planes')
           function animate(t:number){
+            breeze?.(.5+.48*Math.sin(t*.92))
+            if(snow)snow.position.y=.21*Math.cos(t*.77)
+            pulse?.(Math.max(0,Math.sin(t*2.8))**4)
+            if(leftWheel)leftWheel.rotation.z=t*.28
+            if(rightWheel)rightWheel.rotation.z=-t*.28
+            curl?.(.5+.46*Math.sin(t*1.34))
+            if(blossoms)blossoms.rotation.y=t*.088
+            if(book){
+              book.position.y=.16*Math.sin(t*1.48)
+              book.rotation.z=.052*Math.sin(t*.91)
+            }
+            if(letters)letters.position.y=.27*Math.sin(t*1.08)
+            if(nacre)nacre.position.y=.21*Math.sin(t*1.23)
+            if(bubbles){
+              bubbles.position.y=.41*Math.sin(t*.86)
+              bubbles.rotation.y=.049*Math.cos(t*.68)
+            }
+            if(saturn)saturn.rotation.z=.071*Math.sin(t*.87)
+            if(planes){
+              planes.rotation.y=.34*Math.sin(t*.67)
+              planes.position.y=.39*Math.cos(t*1.23)
+            }
             if(blink){
               const phase=t%7.8
               blink(Math.max(0,1-Math.min(Math.abs(phase-2),Math.abs(phase-5.8),Math.abs(phase-6.1))/.135))
@@ -477,8 +514,14 @@ export function createWorld(
         }
         host.dataset.theme=activeShell.floor.name
         if(sky){
-          const tint:Record<string,number>={folio:-32,whale:-8,loop:53,seed:-60,falls:-30,altar:54,dial:108,moon:65,mirror:25,amber:156}
+          const tint:Record<string,number>={folio:-32,whale:-8,loop:53,seed:-60,falls:-30,altar:54,dial:108,moon:65,mirror:25,amber:156,aurora:-17,engine:115,tea:72,archive:96,abyss:14,paper:47}
           const atmospheres:Record<string,string[]> = {
+            aurora:['#8af1e4','#507cad','#242759'],
+            engine:['#ffccac','#b96481','#472953'],
+            tea:['#fff6e1','#e8b4d3','#676ca5'],
+            archive:['#ffc782','#93567e','#2c1939'],
+            abyss:['#57e8fc','#1c7798','#111847'],
+            paper:['#f3d6ff','#9674de','#41316e'],
             dial:['#ffd0a2','#d78498','#573966'],
             moon:['#ffddc6','#9d8fce','#393865'],
             amber:['#ffcd81','#c8787c','#593053'],

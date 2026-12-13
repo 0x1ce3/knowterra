@@ -1,6 +1,6 @@
 export const themes = {
-  region: { folio: '浮书群山', whale: '鲸落星湾', falls: '双瀑林泽', dial: '逆时沙庭', moon: '月桂花海' },
-  sanctuary: { loop: '无尽回廊', seed: '万物之种', altar: '星轨圣坛', mirror: '镜中世界', amber: '时间琥珀' },
+  region: { folio: '浮书群山', whale: '鲸落星湾', falls: '双瀑林泽', dial: '逆时沙庭', moon: '月桂花海', aurora: '极光冰窟', engine: '机械心谷', tea: '云上茶庭' },
+  sanctuary: { loop: '无尽回廊', seed: '万物之种', altar: '星轨圣坛', mirror: '镜中世界', amber: '时间琥珀', archive: '记忆藏书阁', abyss: '深海梦境', paper: '折纸宇宙' },
 } as const
 
 export type RealmTheme = keyof typeof themes.region | keyof typeof themes.sanctuary
@@ -16,7 +16,9 @@ export function chooseRealm(kind: keyof typeof themes, project: string, parent: 
     ? (kind === 'region' ? 'folio' : 'seed') : (kind === 'region' ? 'whale' : 'loop')
   const seasonal = /ember|autumn|mesa/.test(habitat)
     ? (kind === 'region' ? 'dial' : 'amber') : (kind === 'region' ? 'moon' : 'mirror')
-  ids.push(affinity, seasonal)
+  const pairs = /ice|snow|fjord|ocean|water/.test(habitat) ? ['aurora','abyss'] as const
+    : /ember|autumn|mesa/.test(habitat) ? ['engine','archive'] as const : ['tea','paper'] as const
+  ids.push(affinity, seasonal, pairs[kind==='region'?0:1])
   let hash = 2166136261
   for (const c of JSON.stringify([kind,project,parent,map,habitat]))
     hash = Math.imul(hash ^ c.codePointAt(0)!, 16777619)
