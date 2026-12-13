@@ -17,11 +17,14 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 if __package__:
+    from .fixtures.source_checks import CHECKS
     from .fixtures.data_structures import chapter_draft, course_domains, cross_links
 else:
+    from fixtures.source_checks import CHECKS
     from fixtures.data_structures import chapter_draft, course_domains, cross_links
 
 from knowterra import model
+from knowterra.course_audit import course_audit
 from knowterra.atlas_design import TERRAIN
 from knowterra.atlas_recipes import project_world
 from knowterra.schema import Lesson, ProjectDefinition
@@ -227,6 +230,21 @@ def main():
             ("first8", "slides", args.slides[:8]), ("slides", "slides", args.slides),
         ]:
             result, definition = run_case(client, db, case, files)
+            records = Store(db).list_material_records(result["project_id"])
+            checklist = [dict(material_id=records[i-1].id, page=page, text=quote, title=term)
+                         for i, page, quote, term in CHECKS[case] if i <= len(records)]
+            details = course_audit(records, definition, checklist)
+            endpoint = "/api/projects/" + result["project_id"] + "/knowledge-audit"
+            live = client.get(endpoint)
+            live.raise_for_status()
+            if live.json()["items"] != [x for x in details["items"] if x["kind"] != "manual"]:
+                raise ValueError("Stored audit does not match the original map")
+            if len({(i["material_id"], i["page"]) for i in details["items"] if i["kind"] != "manual"}) != result["pages"]:
+                raise ValueError("Source inventory missing pages")
+            result["spot_checks"] = dict(Counter(x["status"] for x in details["items"] if x["kind"] == "manual"))
+            result["audit_counts"] = live.json()["counts"]
+            (args.out / (name+"-audit.json")).write_text(json.dumps(details, ensure_ascii=False, indent=2),
+                                                        encoding="utf-8")
             report["cases"][name] = result
             print(name, {k: v for k, v in result.items() if k not in ("files", "stages")}, flush=True)
             if name == "first8":

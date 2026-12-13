@@ -206,6 +206,15 @@ export interface TopMisconception {
   count: number
 }
 
+export interface KnowledgeAudit {
+  pages: number
+  referenced_pages: number
+  items: Array<SourceRef & { status: string; kind: string; reason: string; text: string; node_ids: string[] }>
+  conflicts: Array<SourceRef & { reason: string; text: string; expected: string[] }>
+  duplicate_candidates: Array<{ title: string; node_ids: string[]; reason: string }>
+  decisions: Array<{ action: string; target_id?: string; reason: string; sources: Array<{ title: string; refs: SourceRef[] }> }>
+}
+
 export interface ProjectAnalytics {
   project_id: string
   learner_count: number
@@ -471,6 +480,8 @@ function jobFromApi(job: ApiLessonJob): LessonJob {
 }
 
 export const api = {
+  knowledgeAudit: (projectId: string, signal?: AbortSignal) =>
+    request<KnowledgeAudit>(`/projects/${projectId}/knowledge-audit`, { signal }),
   projectAnalytics: (projectId: string, signal?: AbortSignal) =>
     request<ProjectAnalytics>(`/projects/${projectId}/analytics`, { signal }),
   lessonQuality: (projectId: string, nodeId: string, signal?: AbortSignal) =>
@@ -568,8 +579,8 @@ export const api = {
   material: (projectId: string, materialId: string) => (
     request<MaterialDetail>(`/projects/${projectId}/materials/${materialId}`)
   ),
-  materialPage: (projectId: string, materialId: string, page: number) => (
-    request<Citation>(`/projects/${projectId}/materials/${materialId}/pages/${page}`)
+  materialPage: (projectId: string, materialId: string, page: number, signal?: AbortSignal) => (
+    request<Citation>(`/projects/${projectId}/materials/${materialId}/pages/${page}`, { signal })
   ),
   progress: (projectId: string, nodeId: string, action: 'open' | 'mark' | 'answer', option?: number) => (
     post<ProgressResult>(`/projects/${projectId}/nodes/${nodeId}/progress`, { action, option })

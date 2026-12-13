@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .bst import generate_practice, operation_for, walkthrough
 from .chapter_orchestrator import chapter_glossary, chapter_nodes, detect_duplicate_definitions, is_ready
+from .course_audit import course_audit
 from .course_images import course_image_key, lesson_image_workspace, prepare_course_images, remove_course_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
@@ -197,7 +198,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         definition = definition_of(row)
         materials = store.list_materials(row["id"])
         primary_material_id = materials[0]["id"] if materials else ""
-        data = definition.model_dump(mode="json")
+        data = definition.model_dump(mode="json", exclude={"outline_decisions"})
         data["atlas_world"] = project_world(definition, row["id"], definition.atlas_world)
         progress = store.progress(row["id"], learner_id)
         weak_counts = store.wrong_answer_counts(row["id"], learner_id)
@@ -336,6 +337,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}")
     def project(project_id: str, learner_id: str = Depends(_request_learner)):
         return project_payload(get_project_row(project_id), learner_id)
+
+    @app.get("/api/projects/{project_id}/knowledge-audit")
+    def knowledge_audit(project_id: str):
+        definition = definition_of(get_project_row(project_id))
+        return course_audit(store.list_material_records(project_id), definition)
 
     def prepare_project_images(project_id, definition, material_records, raw_files):
         try:

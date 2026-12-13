@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { KnowledgeAuditPanel } from './KnowledgeAuditPanel'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -28,7 +29,7 @@ const qualityChart = { score: { label: '得分', color: '#4f46e5' } }
 const percent = (rate: number) => Math.round(rate * 100)
 const scoreText = (score: number | null) => score === null ? '—' : score + ' / 25'
 
-type View = 'heatmap' | 'signals' | 'quality'
+type View = 'heatmap' | 'signals' | 'quality' | 'audit'
 type Action = { nodeId: string; pageId?: string }
 type OpenLesson = (nodeId: string, pageId?: string | null) => void
 
@@ -397,11 +398,17 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
         {mutationError && <Alert variant="destructive"><AlertDescription>{mutationError}</AlertDescription></Alert>}
         {notice && <p role="status" className="text-sm">{notice}</p>}
         <Tabs value={tab} onValueChange={value => setTab(value as View)} className="min-w-0">
-          <TabsList className="grid h-auto w-full grid-cols-3 sm:w-fit" aria-label="教师工作台视图">
+          <TabsList className={project.format==='custom'
+            ? 'grid h-auto w-full grid-cols-2 sm:w-fit sm:grid-cols-4'
+            : 'grid h-auto w-full grid-cols-3 sm:w-fit'} aria-label="教师工作台视图">
             <TabsTrigger value="heatmap" className="min-w-0 text-xs sm:text-sm">班级热力图</TabsTrigger>
             <TabsTrigger value="signals" className="min-w-0 text-xs sm:text-sm">预警与错因</TabsTrigger>
             <TabsTrigger value="quality" className="min-w-0 text-xs sm:text-sm">单节质检</TabsTrigger>
+            {project.format==='custom' && <TabsTrigger value="audit" className="min-w-0 text-xs sm:text-sm">知识核对</TabsTrigger>}
           </TabsList>
+          {tab==='audit' && project.format==='custom' && <TabsContent value="audit" className="min-w-0">
+            <KnowledgeAuditPanel project={project}/>
+          </TabsContent>}
           <TabsContent value="heatmap" className="min-w-0">
             {analytics ? <Heatmap rows={rows} generated={generated} busy={Boolean(busy)} onInspect={inspect}
               onPublish={nodeId => void mutate(nodeId)} onOpen={onOpenLesson} />

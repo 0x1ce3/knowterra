@@ -490,6 +490,8 @@ class ProjectDefinition(BaseModel):
 
     exploration_map: ExplorationMap | None = None
     atlas_world: dict | None = None
+    # Server-side provenance. The detailed audit is read on demand, never per frame.
+    outline_decisions: list[dict] = Field(default_factory=list)
 
     def _nodes_by_id(self) -> dict[str, Node]:
         return {node.id: node for region in self.regions for node in region.nodes}
@@ -611,6 +613,7 @@ class SourcePage(BaseModel):
     number: PageNumber
     text: str
     visual_only: bool = False
+    media: list[Literal["figure", "table", "formula", "unknown"]] = Field(default_factory=list)
 
 
 class CitationRef(BaseModel):
