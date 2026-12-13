@@ -43,6 +43,9 @@ for (const id of gates) test(id+' stays within the two-mesh rendering budget', (
   assert.deepEqual(gltf.nodes.map(n=>n.name).sort(), ['Focus','Frame'])
   const primitives = gltf.meshes.flatMap(m=>m.primitives)
   assert.equal(primitives.length,2)
+  const poses=primitives.flatMap(p=>p.targets??[])
+  assert.equal(poses.length,1)
+  assert.ok(gltf.accessors[poses[0].POSITION].max.some(v=>v>0.001))
   assert.ok(!gltf.textures?.length)
   let triangles = 0
   for(const part of primitives) {

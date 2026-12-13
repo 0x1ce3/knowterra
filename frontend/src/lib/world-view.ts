@@ -1308,6 +1308,14 @@ export function createWorld(
           if(site.portal && core.name===site.portal){
             const t=clock?.value ?? 0
             const fast=site.portal==='G03'||site.portal==='G05'
+            // One authored shape per entrance. No extra draw or per-frame geometry rebuild.
+            const frame=root.children[0].children[0] as T.Mesh
+            const pose=frame.morphTargetInfluences ?? core.morphTargetInfluences
+            if(pose){
+              const speed=site.portal==='G01' ? 6.3 : fast ? 3.2 : site.portal==='G10' ? .89 : 1.64
+              const wave=.5+.5*Math.sin(speed*t+root.position.x)
+              pose[0]=reduce.matches ? 0 : site.portal==='G01' ? wave**3 : wave
+            }
             const swing=site.portal==='G06'
             core.position.y=swing ? 0 : (focus ? .1 : 0)+(reduce.matches ? 0 : .068*Math.sin(phase*(fast ? 1.63 : 1)))
             core.rotation.z=reduce.matches ? 0 : (site.portal==='G07' ? .11 : fast ? .07 : swing ? .08 : .031)*Math.sin(t*1.52)
