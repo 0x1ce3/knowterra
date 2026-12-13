@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { animateSurface, cloudFalls } from './coast-effects'
 import { Parts, seeded, tau, type Point } from '../asset-lab/parts'
 import planting from '../asset-lab/models/planting.json'
 import type { Island, Habitat } from './island-plan'
@@ -41,6 +42,15 @@ function surface(model:T.Group,island:Island,key:Habitat) {
       const {x,y,z}=v
       if(island.landmark && y>1.28 && x*x+(z+1.3)**2<17) continue
       const r=color.getX(i),g=color.getY(i),b=color.getZ(i)
+      // Wetland GLBs use flat shading without a NORMAL attribute. Preserve
+      // the authored depth bands, shoals and flowers through habitat changes.
+      if(island.relief==='lagoon' && y>-.05 && y<.35){
+        if(b>r*1.3 && g>r*1.5){
+          scratch.setRGB(r,g,b).lerp(water,key==='ember' ? .85:.15)
+          color.setXYZ(i,scratch.r,scratch.g,scratch.b)
+        }
+        continue
+      }
       const light=Math.sqrt(.26*r+.59*g+.15*b)
       const pool=wet || (mesh.geometry.attributes.normal?.getY(i)>.84 && b>r*2 && g>r*2 && g>.19 && y>-.6 && y<1.1)
       if(pool) scratch.copy(water).multiplyScalar(.52+.76*light)
@@ -151,13 +161,16 @@ function plant(p:Parts, key:Habitat, [x,y,z]:number[], scale:number, angle:numbe
 
 export function applyHabitat(scene:T.Group,island:Island,time:{value:number},far:boolean) {
   const key=island.habitat
+  animateSurface(scene,island,time)
   if(!key) return
   surface(scene,island,key)
+  if(key==='cloud') scene.add(cloudFalls(island,time,far))
   const p=new Parts(),random=seeded(island.seed)
   const sites=planting[island.relief??island.climate]
   for(const [i,[x,y,z]] of sites.entries()){
     if(far&&i>=14) break
-    const size=(.81+.55*random())*(i<9||z< -4?1:.61)*(z>3 ? .66:1)
+    const wetland=island.relief==='lagoon'
+    const size=wetland ? (.66+.5*random())*(i<7?1:.55)*(z>4 ? .69:1) : (.81+.55*random())*(i<9||z< -4?1:.61)*(z>3 ? .66:1)
     plant(p,key,[island.landmark==='L02'?-x:x,y,z],size,random()*tau,far)
   }
   const mesh=p.finish()

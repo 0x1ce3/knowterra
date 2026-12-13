@@ -46,3 +46,31 @@ test('baked growth centres clear all learning pads, reserved paths and landmarks
     }
   }
 })
+
+test('each coast has three separated, grounded waterfall lips on its actual mesh',async()=>{
+  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js')
+  const {Raycaster,Vector3}=await import('three')
+  const lips=read('spillways')
+  const ray=new Raycaster(new Vector3(),new Vector3(0,-1,0))
+  for(const name of profiles){
+    const data=readFileSync(new URL('../src/asset-lab/models/'+name+'.glb',import.meta.url))
+    const {scene}=await new GLTFLoader().parseAsync(data.buffer.slice(data.byteOffset,data.byteOffset+data.length),'')
+    scene.updateMatrixWorld(true)
+    assert.equal(lips[name].length,3)
+    for(const [i,[x,y,z]] of lips[name].entries()){
+      if(i) assert.ok(x-lips[name][i-1][0]>3)
+      ray.ray.origin.set(x,15,z)
+      const hit=ray.intersectObject(scene.getObjectByName('Valley')??scene,true)[0]
+      assert.ok(hit && Math.abs(hit.point.y-y)<.02,name+' lip '+i)
+    }
+  }
+})
+
+test('wetland thickets leave dry routes and open bays',()=>{
+  const sites=read('planting').lagoon
+  const {paths,exclusion}=read('landforms').lagoon
+  assert.ok(exclusion.length<24)
+  assert.ok(sites.every(([,y])=>y>=.37))
+  assert.ok(sites.some(([x,,z],i)=>sites.slice(i+1).some(([u,,v])=>Math.hypot(u-x,v-z)<1.55)))
+  assert.ok(Object.values(paths).flat().every(([,y])=>y>.08))
+})

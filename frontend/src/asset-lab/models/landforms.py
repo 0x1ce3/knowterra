@@ -61,8 +61,18 @@ def build(name,far):
         if name=='caldera':
             return oval(x,y,0,-1.7,2.7,2.1)+.14*sin(3*y+x)
         if name=='lagoon':
-            return max(oval(x,y,*p) for p in [(-3,-1.7,1.92,2.51),(3.7,1.55,1.91,2.47),
-                (-6.5,3.1,1.55,.91),(3.5,-4.9,1.3,1.45),(.53,5.1,1.13,1.25),(8,-.58,1.68,.99)])+.11*sin(4*y+x)
+            # Paired oxbows, split by silt tongues. Keep the teaching saddles dry.
+            X=x+.23*sin(1.7*y+.43*x)
+            Y=y+.24*sin(1.43*x+.7*y)
+            basin=max(oval(X,Y,*p) for p in [
+                (-3.26,-1.95,2.31,2.78),(-3.98,.63,1.32,1.97),(-1.48,-1.62,2.1,1.14),
+                (3.5,1.62,2.32,2.87),(2.04,3.55,1.41,1.03),(5.57,.19,1.84,1.14),
+                (-6.5,3.1,2.28,1.24),(-7.64,4.31,1.04,1.45),(3.5,-4.9,1.45,1.92),
+                (.53,5.1,1.43,1.44),(8,-.58,1.97,1.23),(9.18,-1.63,1.22,1.12)])
+            ridge=abs(y+4.04-.48*sin(.72*x))-.94
+            return min(ridge,basin+.09*sin(4*y+x),hypot(x+3.8,y+1.3)-.48,
+                       hypot(x-3.82,y-2.25)-.53,
+                       min(hypot(x-a,y-b) for a,b in pads+[land])-1.98)
         return -9
     def elevation(x,y):
         a=atan2(y,x)
@@ -75,7 +85,10 @@ def build(name,far):
             h=h*(1-fade(-.38,.04,water(x,y)))+.69*fade(-.38,.04,water(x,y))
         elif name=='lagoon':
             h=.64+grain+.24*cos(x*.75-y*.31)+1.34*exp(-((y+7)/2)**2)
-            h*=fade(-.03,-.65,water(x,y))
+            d=-water(x,y)
+            h=.14+.17*fade(.08,.45,d)+(.18+.76*h)*fade(.48,1.36,d)
+            h+=.38*fade(1.39,2.22,d)*fade(1,-4,y)
+            h=h+(1.08-h)*fade(1.82,.46,abs(y+4.04-.48*sin(.72*x)))
         elif name=='spine':
             h=1.35+grain+.44*sin(.8*x)+3.65*exp(-((y+.19*x+1.16*sin(.49*x)+2.65)/1.42)**2)*(.67+.33*sin(2*x))
         else:
@@ -131,7 +144,13 @@ def build(name,far):
             if name=='bloom':color=color.lerp(rgb('ffd4d8'),fade(5,10,hypot(x,y)))
             color=color.lerp(C[4],.87*fade(1.13,.13,margin))
             w=water(x,y)
-            if w>-.27:
+            if name=='lagoon':
+                if w>0:
+                    color=rgb('139984').lerp(rgb('064280'),fade(.06,1.16,w))
+                    color=color.lerp(rgb('79fce5'),fade(.4,0,w))
+                else:
+                    color=color.lerp(rgb('5aa444'),fade(-1.2,-.55,w)).lerp(rgb('ffe198'),fade(-.51,-.12,w))
+            elif w>-.27:
                 deep,edge=('e02a12','ffda62') if name=='caldera' else ('10649f','89ffed')
                 color=color.lerp(rgb(deep).lerp(rgb(edge),fade(.98,0,w)),fade(-.27,.12,w))
             points[key]=v(x,y,z,color*(.94+.074*cos(3*x+1.4*y)))
@@ -264,7 +283,8 @@ def build(name,far):
             spire(x,y+.18+.1*sin(j),-4.2+.22*cos(j),.041,.047,.29,
                 [(0,.34,'60bffc'),(1,.94,'c7ffff')],4)
     if name=='lagoon':
-        for a,b in [(-3,-1.7),(3.7,1.55),(-6.5,3.1),(.53,5.1),(8,-.58)]:
+        for a,b in [(-2.18,-2.33),(2.8,.98),(-6.78,3.45),(8,-.58)]:
+            if water(a,b)<.46:continue
             for j in range(7):
                 ang=j*tau/7
                 shard(a+.42*cos(ang),b+.42*sin(ang),.042,.165,.13,.07,.08,'348357 63bf52 95e859')
@@ -275,9 +295,15 @@ def build(name,far):
         x,y=u(-13,13),u(-10,10)
         if not 0.48<shore(x,y)<2.38 or water(x,y)>-.43:continue
         if min(hypot(x-a,y-b) for a,b in pads+[land])<2.24:continue
-        if any(hypot(x-a,y-b)<(1.85 if idx==2 else 1.21) for a,b,h in planting):continue
+        if name=='lagoon':
+            # Dense groves separated by open banks. Never ring the entire shore.
+            if min(hypot(x-a,y-b)/r for a,b,r in [(-10,-3,2.14),(2.1,-7.5,2.7),
+                (9.7,2.55,1.89),(-7,7,1.62)])>1:continue
+            if any(hypot(x-a,y-b)<1.02+.21*h for a,b,h in planting):continue
+        elif any(hypot(x-a,y-b)<1.21 for a,b,h in planting):continue
         if name=='spine' and y>2 or name=='caldera' and y>5:continue
         h=u(.7,2.12)*(1.26 if name=='lagoon' else 1)
+        if name=='lagoon':h*=.62 if y>4 else .78+.35*cos(x-y)
         z=height(x,y)-.24
         planting.append((x,y,h))
         if name=='caldera' or name=='spine':
@@ -301,7 +327,12 @@ def build(name,far):
             x,y=u(-13,13),u(-10,10)
             if shore(x,y)<.2:continue
             z=height(x,y)
-            if name=='lagoon' and water(x,y)>.21:
+            if name=='lagoon' and -.43<water(x,y)<-.08:
+                # A few rush fans with honey-coloured cattails in the tidal band.
+                for j in range(4):
+                    a=j*2.4+k
+                    spire(x,y,z-.1,.046,.042,.28+.12*j,[(0,1,'1d8860'),(.77,.78,'b8db39'),(1,.18,'ffcc43')],3,.22*cos(a),.21*sin(a))
+            elif name=='lagoon' and water(x,y)>.21:
                 spire(x,y,z+.02,.24,.18,.026,[(0,1,'1b8163'),(1,.97,'97d454')],7)
                 if k%3==0:shard(x,y,z,.11,.28,0,0,'e85491 ffc5c5 fffac9')
             elif water(x,y)<-.24 and min(hypot(x-a,y-b) for a,b in pads)>1.68:
@@ -389,8 +420,10 @@ def build(name,far):
         exclusion=[[round(x,2),round(y,2),round(h*.39,2)] for x,y,h in planting],camera=[15,77,85])
 
 if __name__=='__main__':
-    catalog={}
-    for name in profiles:
+    import sys
+    targets=sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []
+    catalog=json.loads((out/'landforms.json').read_text()) if targets else {}
+    for name in targets or profiles:
         catalog[name]=build(name,False)
         build(name,True)
         print('BAKED',name,flush=True)
