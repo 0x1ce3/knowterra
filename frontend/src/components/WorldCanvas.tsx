@@ -207,9 +207,11 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               hidden
               data-next={s.next && s.district ? true : undefined}
               data-site={s.id}
+              data-gateway={s.gateway}
               data-status={s.status}
               aria-label={[
                 s.title,
+                s.gateway && (s.gateway === 'region' ? '进入地区' : '进入秘境'),
                 s.guide,
                 s.family && families[s.family],
                 states[s.status],
@@ -252,6 +254,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                     {s.district ? '下一站' : '◆'}
                   </span>
                 )}
+                {s.gateway && <span className={s.gateway==='region'?'text-teal-200':'text-violet-200'}>{s.gateway==='region'?'地区':'秘境'}</span>}
                 <span className="truncate">{s.title}</span>
                 {s.terrain ? (
                   <span className="text-[10px] text-sky-200">{s.percent}%</span>

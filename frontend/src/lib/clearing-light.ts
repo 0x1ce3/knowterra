@@ -27,7 +27,7 @@ export function clearingLight(items: {site: Site; root: T.Object3D}[],
     const r = small ? .64 : 1
     // Mist, then a horizontal compass rose, then rising facets on a new gain.
     if (!lit(site.status) || events[i]?.fog)
-      quad(p,0,3.85*r,site.status === 'active' ? .58 : 1,i)
+      quad(p,0,3.85*r, (site.status === 'active' ? .58 : 1) * (site.gateway ? .25 : site.realm ? .4 : 1),i)
     if (lit(site.status) || site.next)
       quad(p,1,1.85*r,site.next ? 0 : site.status === 'complete' ? 2 : 1,i)
     if (events[i]) {

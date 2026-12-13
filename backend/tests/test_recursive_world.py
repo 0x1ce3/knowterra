@@ -50,6 +50,29 @@ class RecursiveWorldTests(unittest.TestCase):
         course.regions[0].nodes.reverse()
         self.assertEqual(_map_from_hierarchy(course).exploration_map.children[0].id, tree.id)
 
+    def test_duplicate_stop_keeps_guides_sources_and_prerequisites(self):
+        course, _ = sample()
+        course.exploration_map = None
+        nodes = course._nodes_by_id()
+        nodes["binary"].title = nodes["bst"].title
+        result = _map_from_hierarchy(course)
+        tree = result.exploration_map.children[0]
+        self.assertEqual(tree.node_ids, ["tree", "basic"])
+        self.assertEqual(tree.children[0].node_ids, ["binary", "bst", "insert", "find"])
+        self.assertFalse(tree.children[0].children)
+        self.assertEqual(result.regions, course.regions)
+        self.assertEqual(result.edges, course.edges)
+
+    def test_nesting_guidance_and_mixed_branch(self):
+        from knowterra.model import WORLD_INSTRUCTIONS, MAP_OUTLINE_INSTRUCTIONS
+        for prompt in (WORLD_INSTRUCTIONS, MAP_OUTLINE_INSTRUCTIONS):
+            self.assertIn("独立目标", prompt)
+        course, _ = sample()
+        course.exploration_map = None
+        nodes = course._nodes_by_id()
+        nodes["tree"].title = nodes["binary"].title
+        self.assertEqual(_map_from_hierarchy(course).exploration_map.children[0].children[0].id, "binary")
+
     def test_version_guard_cycles_orphans_and_duplicate_placement(self):
         course, _ = sample()
         raw = course.model_dump()

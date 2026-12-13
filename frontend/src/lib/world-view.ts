@@ -1,3 +1,4 @@
+import { innerLandscape, motes, perch, threshold, type Realm } from './inner-landscape'
 import { radius } from './world-recipe'
 import { mountedWonder } from '../asset-lab/wonders'
 import { flightStep, bearing, magnification } from './atlas-flight'
@@ -50,6 +51,8 @@ import type { Atlas3DSiteInput, Atlas3DEdgeInput } from './atlas-3d-scene'
 import { Parts, seeded, tau } from '../asset-lab/parts'
 
 export type Site = Atlas3DSiteInput & {
+  realm?: Realm
+  gateway?: Realm
   island?: Island
   district?: District
   kit?: Recipe
@@ -181,6 +184,8 @@ export function createWorld(
     meadow = false,
     marked = true,
     study: string | null = null
+  let drift: ReturnType<typeof motes> | undefined
+  let realm: Realm | undefined
   let district: District | undefined,
     outer = false
   const overviewClock = { value: 0 }
@@ -323,6 +328,24 @@ export function createWorld(
     try {
       const crystals = grove && !bare ? loadCrystals() : undefined
       const coast=district?.island
+      if (realm && coast && crystals) {
+        const models = await crystals
+        if (disposed || token !== epoch) return
+        const seed = Array.from(map).reduce((n, c) => Math.imul(n, 31) + c.charCodeAt(0), coast.seed)
+        const accent = coast.habitat === 'ember' || coast.habitat === 'autumn' ? '#ff9861'
+          : coast.habitat === 'dream' || coast.habitat === 'sakura' ? '#ff9ad8' : '#72e9f9'
+        drift = motes(realm,seed)
+        landscape.add(innerLandscape(realm, seed, accent),drift)
+        clock = {value:0}
+        for (const {site,root} of items) {
+          root.add(site.gateway ? threshold(site.gateway,lit(site.status))
+            : riverCrystal(site,site.district!.index,coast.climate,models))
+        }
+        lights = clearingLight(items,paths,undefined,bursts)
+        landscape.add(lights.mesh)
+        host.dataset.crystals = items.map(i=>i.root.children[0]?.children[1]?.name).join('/')
+        return
+      }
       const { scene: model } = await loader.loadAsync(
         district?.island.relief ? surfaceModels[district.island.relief] : variant === 'fjord'
           ? fjordURL
@@ -367,7 +390,7 @@ export function createWorld(
           const d = site.district
           const index = d ? d.region !== undefined ? d.index : clearingFor(d.island,d.index).slot
             : [...clearings.keys()].indexOf(site.id)
-          root.add(riverCrystal(site,index,variant ?? 'grove',models))
+          root.add(site.gateway ? threshold(site.gateway,lit(site.status)) : riverCrystal(site,index,variant ?? 'grove',models))
         }
         if (district && items.length) {
           lights = clearingLight(items,paths,floor,bursts)
@@ -582,6 +605,10 @@ export function createWorld(
       } else if (bursts.size && !dialogOpen && !document.hidden && !flight && host.dataset.phase === 'ready')
         celebrate(now)
       else lastBurstFrame = 0
+      if (drift && clock){
+        drift.position.y=.16*Math.sin(clock.value*1.65)
+        drift.rotation.y=realm==='region'?.012*Math.cos(clock.value):clock.value*.068
+      }
       lights?.tick(clock?.value ?? 0)
       wildlife.update(now / 1000, liveWorld && !flight && query.get('wildlife') !== 'off')
       if (outer) {
@@ -635,6 +662,11 @@ export function createWorld(
       return { target, eye: target.clone().add(new T.Vector3(15, 55, 85)), zoom }
     }
     if (clay) {
+      if (realm) {
+        const target = new T.Vector3(0,1.14,0)
+        const zoom = Math.min(width / (width<640 ? 11 : 17), height / 13.6) / scale
+        return {target,eye:target.clone().add(new T.Vector3(9,realm==='region'?61:76,85)),zoom}
+      }
       if (district?.region !== undefined) {
         const target = new T.Vector3(...anchorsOf(district.island)[district.region])
         return {
@@ -707,7 +739,8 @@ export function createWorld(
   function arrange() {
     if (clay) {
       items.forEach(({ root, site, groundHeight }) => {
-        if (site.district) root.position.copy(landing(site.district, items.length).p)
+        if (realm) root.position.set(...perch(site.district!.index,items.length))
+        else if (site.district) root.position.copy(landing(site.district, items.length).p)
         else root.position.fromArray(clearings.get(site.id)!)
         if (groundHeight !== undefined) root.position.y = groundHeight
       })
@@ -797,6 +830,7 @@ export function createWorld(
     delete host.dataset.crystals
     delete host.dataset.landmark
     lights = undefined
+    drift = undefined
     freeInstance(landscape)
     landscape.clear()
     landscape.position.set(0, 0, 0)
@@ -972,7 +1006,7 @@ export function createWorld(
       }
       if (!outer)
         root.scale.setScalar(
-          (district?.region !== undefined ? 0.45 : district?.island.clusterSizes ? .52 : 1) * (focus && !site.island ? 1.044 : 1),
+          (realm ? (site.gateway && items.length===1 ? 1.46 : 1) : site.gateway ? 1.23 : district?.region !== undefined ? 0.45 : district?.island.clusterSizes ? .52 : 1) * (focus && !site.island ? 1.044 : 1),
         )
       if (clay && grove) {
         const core = root.children[0]?.children[1]
@@ -997,7 +1031,7 @@ export function createWorld(
             Math.max(
               80,
               site.title.length * 12 +
-                (site.terrain ? 62 : 28) +
+                (site.gateway ? 98 : site.terrain ? 62 : 28) +
                 (site.status === 'complete' ? 18 : 0) +
                 (site.next ? site.district ? 52 : 22 : 0) +
                 (site.weakCount ? 32 : 0),
@@ -1029,7 +1063,7 @@ export function createWorld(
               ? x - w * 0.33
               : x
       let left = Math.max(6, Math.min(width - w - 6, anchorX - w / 2))
-      const y =
+      const y = realm ? center + extent*.54 :
         district?.region !== undefined
           ? (items.length > 2 ? site.district!.index >= 2 : site.district!.index % 2 === 1)
             ? center - extent * 0.76 - h
@@ -1218,7 +1252,7 @@ export function createWorld(
     if (site.terrain) {
       const island = site.island ?? site.district?.island
       const urls: string[] = []
-      if (island) {
+      if (island && !site.gateway) {
         urls.push(island.relief ? surfaceModels[island.relief] : terrainURL(island.climate,island.landmark))
         if (island.landmark) urls.push(studies[island.landmark][width<640 ? 1 : 0])
       }
@@ -1422,6 +1456,8 @@ export function createWorld(
     clean()
     ground = tone
     district = sites[0]?.district
+    realm = sites[0]?.realm
+    host.dataset.realm = realm ?? (district ? "continent" : "world")
     outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
     const profile = district?.island
     host.dataset.wonders = (profile ? [profile] : sites.map(s => s.island))
@@ -1480,8 +1516,8 @@ export function createWorld(
       }
       sky.style.transition = reduce.matches ? '' : 'opacity 680ms ease, filter 680ms ease, scale 680ms ease'
       sky.hidden = !outer && !profile
-      sky.style.opacity = outer ? '1' : '.37'
-      sky.style.filter = outer ? 'brightness(.73) saturate(1.15)' : ''
+      sky.style.opacity = outer ? '1' : realm ? '.66' : '.37'
+      sky.style.filter = outer ? 'brightness(.73) saturate(1.15)' : realm==='sanctuary' ? 'hue-rotate(54deg)' : realm ? 'hue-rotate(-30deg)' : ''
     }
 
     if (clay) void loadGround(epoch)
@@ -1541,7 +1577,7 @@ export function createWorld(
           eye: from.eye.clone().sub(from.target).applyAxisAngle(upAxis, leaving.rotation.y).add(global),
           zoom: from.zoom / ratio,
         }
-      } else if (former && fromDistrict && district) initialPose = from
+      } else if (former && fromDistrict && district && !realm && fromDistrict.region === undefined) initialPose = from
       apply(initialPose)
       if (passage) {
         passage.depart = false

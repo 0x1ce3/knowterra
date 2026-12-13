@@ -424,7 +424,19 @@ def _source_pages(refs: list[SourceRef]) -> list[int]:
     return list(dict.fromkeys(ref.page for ref in refs if ref.material_id == refs[0].material_id))
 
 
-WORLD_INSTRUCTIONS += CATALOGUE_PROMPT
+_NESTING = """
+每层必须有教学价值。先列独立目标，再分组，禁止为凑层数发明洲、章、节。
+在父节点 summary 里用一句话说明本层解决的独立问题、子目标的区别或先后依据。
+只有一个子项且没有独立目标时直接列该项，不建同名套层或“概述→内容→知识点”。
+课件明确列出的分类、出处和独立目标必须保留。树→二叉树→二叉搜索树可以各有独立性质；
+“查找算法→查找算法”不应重复。相互关联用 edges，不重复挂载节点。
+"""
+WORLD_INSTRUCTIONS += _NESTING + CATALOGUE_PROMPT
+MAP_OUTLINE_INSTRUCTIONS += _NESTING
+REDUCE_OUTLINE_INSTRUCTIONS += """
+只有多章确实共同解决一个问题时才归入同一个 domain，在 summary 说明共同目标。
+独立章节可单独列组，禁止仅为填充层级重复单章或课程名。
+"""
 REDUCE_OUTLINE_INSTRUCTIONS += CATALOGUE_PROMPT
 
 
@@ -539,6 +551,32 @@ def _domain_groups(raw: object, chapters: dict[str, Node], title: str) -> list[N
     return domains
 
 
+def _compact_routes(root: ExplorationMap, nodes: dict[str, Node]) -> None:
+    """Remove redundant clicks, never change knowledge ownership, citations or prerequisites."""
+    def title(value):
+        return re.sub(r"[\s·：:，。()（）]", "", value).casefold()
+
+    for part in root.children:
+        _compact_routes(part, nodes)
+    while len(root.children) == 1:
+        child = root.children[0]
+        # Never swallow a mixed map or remove its direct learning targets.
+        if any(nodes[k].level == "leaf" for k in root.node_ids):
+            break
+        same = title(root.title) == title(child.title)
+        wrapper = not root.node_ids and title(root.title) in {"概述", "内容", "知识点", "章节目录"}
+        repeated = (len(root.node_ids) == 1 and child.node_ids and
+                    nodes[root.node_ids[0]].summary == nodes[child.node_ids[0]].summary and
+                    nodes[root.node_ids[0]].source_refs == nodes[child.node_ids[0]].source_refs and
+                    bool(nodes[root.node_ids[0]].source_refs))
+        if not (same or wrapper or repeated):
+            break
+        if wrapper:
+            root.title, root.route = child.title, child.route
+        root.node_ids.extend(child.node_ids)
+        root.children = child.children
+
+
 def _map_from_hierarchy(definition: ProjectDefinition) -> ProjectDefinition:
     nodes = [node for region in definition.regions for node in region.nodes]
     recursive = definition.hierarchy_version == 2
@@ -556,6 +594,9 @@ def _map_from_hierarchy(definition: ProjectDefinition) -> ProjectDefinition:
         if not definition.exploration_map and any(
                 len(chain) > MAX_SPATIAL_DEPTH - 1 for chain in definition.ancestor_index().values()):
             return definition.model_copy(update={"map_fallback": "depth"})
+        if definition.exploration_map:
+            definition = definition.model_copy(deep=True)
+            _compact_routes(definition.exploration_map, definition._nodes_by_id())
     if definition.exploration_map is not None or not any(node.parent_id for node in nodes):
         return definition
     children = defaultdict(list)
@@ -597,7 +638,11 @@ def _map_from_hierarchy(definition: ProjectDefinition) -> ProjectDefinition:
         top_leaves, top_maps = top_maps[0].node_ids, top_maps[0].children
     exploration_map = ExplorationMap(id=root_id, title=definition.title, route=definition.description,
                                      node_ids=top_leaves, children=top_maps)
-    return ProjectDefinition.model_validate({**definition.model_dump(), "exploration_map": exploration_map})
+    if recursive:
+        node_index = definition._nodes_by_id()
+        for branch_map in exploration_map.children:
+            _compact_routes(branch_map, node_index)
+    return ProjectDefinition.model_validate({**dict(definition), "exploration_map": exploration_map})
 
 
 def _generate_course_outline(

@@ -436,6 +436,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     : undefined)
   const region = island && path.length > 2
     ? island.slots[path[1].children.findIndex(child => child.id === path[2].id)] : undefined
+  const realm = region === undefined ? undefined : current.children.length ? 'region' : 'sanctuary'
   const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
   const overviewOnHud = new Set(scope.overviewIds.filter(id => !scope.visibleIds.includes(id)))
@@ -488,6 +489,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         kit: saved?.choices,
         island: current === root ? livingIslands.get(map.id) : undefined,
         district: island ? { island, region, index } : undefined,
+        realm,
+        gateway: island ? (map.children.length ? 'region' : 'sanctuary') : undefined,
         terrain: true,
         biome: childBiome,
         status: childMetrics.status,
@@ -526,6 +529,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         id,
         title: entry.node.title,
         district: island ? { island, region, index: childCount + index } : undefined,
+        realm,
         terrain: false,
         order: output && traversal && !compareOrders && traversal.mode === 'orders' ? traversal.default_order : undefined,
         family: compareOrders || contrast ? 'K05' : applied ? 'K06'
@@ -560,7 +564,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
 
     return { sites3D: nextSites, edges3D: [...edgeMap.values()], actions: nextActions }
-  }, [livingIslands, islands, island, region, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
+  }, [livingIslands, islands, island, region, realm, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
 
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()
@@ -771,7 +775,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     const { node, region } = entries.get(id)!
                     return <Button key={id} size="sm" variant="outline" className="h-auto max-w-full flex-wrap py-1"
                       title={node.title} onClick={() => onOpenNode(node, region)}>
-                      {guideLabel(node)}
+                      {overviewOnHud.size > 1 ? node.title : guideLabel(node)}
                       <span className="text-xs text-slate-300">{studyLabel(project.progress[id])}</span>
                       <WeakBadge count={weakCounts.get(id) ?? 0} />
                     </Button>
