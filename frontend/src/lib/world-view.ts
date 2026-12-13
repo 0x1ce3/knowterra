@@ -400,6 +400,18 @@ export function createWorld(
               o.material.side=T.DoubleSide
               o.material.roughness=.74
               o.material.metalness=.07
+              if(o.name==='Silk'){
+                o.material=o.material.clone()
+                o.material.transparent=true
+                o.material.depthWrite=false
+                o.material.opacity=.62
+                o.material.emissive.set('#4eacc0')
+                o.material.emissiveIntensity=.29
+                o.material.onBeforeCompile=(shader:T.WebGLProgramParametersWithUniforms)=>{
+                  shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',
+                    '#include <color_fragment>\n diffuseColor.a *= smoothstep(0.02,0.42,vColor.g) * (1.-smoothstep(0.73,1.,vColor.r));')
+                }
+              }
               o.material.flatShading=!o.geometry.hasAttribute('normal')
             }
           })
@@ -446,7 +458,7 @@ export function createWorld(
             if(snow)snow.position.y=.21*Math.cos(t*.77)
             pulse?.(Math.max(0,Math.sin(t*2.8))**4)
             if(leftWheel)leftWheel.rotation.z=t*.28
-            if(rightWheel)rightWheel.rotation.z=-t*.28
+            if(rightWheel)rightWheel.rotation.z=-t*.44
             curl?.(.5+.46*Math.sin(t*1.34))
             if(blossoms)blossoms.rotation.y=t*.088
             if(book){

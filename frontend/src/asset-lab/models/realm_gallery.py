@@ -43,10 +43,10 @@ def aurora():
         rows=[]
         for t in samples(80):
             x=10.6*t-5.3
-            z=.38+.47*sin(9*t+2*k)+.23*sin(21*t)-1.52*(2*t-1)**6
+            z=.14+.37*sin(9*t+2*k)+.23*sin(21*t)-1.52*(2*t-1)**6
             y=5.35+.36*cos(11*t)+k*.67
-            rows.append([vertex((x,y+.3*f,z+f*((1.95+.64*cos(22*t))*sin(pi*t)**.42)),c)
-                for f,c in [(0,'507ed6'),(.17,'85c9ff'),(.68,'39dec8' if not k else 'b68ffa'),(.95,'b0ffde'),(1,'ecffdf')]])
+            rows.append([vertex((x,y+.3*f,z+f*((2.24+.53*cos(22*t))*sin(pi*t)**.42)),c)
+                for f,c in [(0,'507ed6'),(.11,'7abfff'),(.32,'91dbff'),(.68,'39dec8' if not k else 'b68ffa'),(.87,'b0ffde'),(.97,'d0fafc'),(1,'ecffdf')]])
         loft(rows,False,False)
         pose('Breeze',start,lambda x,y,z:(x,y+.21*sin(x),z+.45*sin(x*1.4)))
     batch('Silk')
@@ -79,11 +79,11 @@ def engine():
         pipe(arc(0,0,.033,r,r*.8),.033,gold)
     for s in (-1,1):
         for i in range(9):
-            h=.66+1.21*(1+cos(i*.46))+.24*sin(3*i)
-            p=(s*(5.63-.57*cos(.88*i)),3.29-.73*i,0)
+            h=.7+(1.29-.26*s)*(1+cos(i*.46))+.29*sin(3*i+s)
+            p=(s*(5.63-.57*cos(.88*i+.64*s)),3.29-.73*i,0)
             spin(p,[(-.2,.47,'78405c'),(.19,.52,gold),(.34,.46,'397981'),
                 (h-.31,.38,'5fbfb8'),(h-.14,.52,gold),(h,.5,'ffe3a4'),(h,.36,'ae6753'),(.39,.31,'543657')],12)
-            if i%2==0:puff(V(p)+V((0,0,h-.02)),.38,'f3bf85',(1,1,1.13))
+            if (i+s)%3==0:puff(V(p)+V((0,0,h-.02)),.38,'f3bf85',(1,1,1.13))
         for j in range(3):
             pipe([(s*(5.24-2.96*t),4.12-.32*j,.08+1.76*sin(t*pi)+.43*j) for t in samples(18)],.134,'e98c5c' if j==1 else gold,8)
         for j in range(6):
@@ -102,11 +102,13 @@ def engine():
     for j in range(15):
         a=pi+.16+j*.2
         gem((5.68*cos(a),4.41*sin(a),.072),.113,cream,(1,1,.56))
+    cog((4.18,3.07,2.95),.54,9,'ffe7aa')
     batch('MusicBox')
     for s in (-1,1):
-        cog((0,0,0),1.28,14,'ffcd82' if s<0 else 'f69c70')
+        cog((0,0,0),1.43 if s<0 else .91,16 if s<0 else 10,'ffcd82' if s<0 else 'f69c70')
         batch('WestWheel' if s<0 else 'EastWheel')
-        bpy.context.scene.objects['WestWheel' if s<0 else 'EastWheel'].location=(s*3.47,3.1,2.56 if s<0 else 1.94)
+        bpy.context.scene.objects['WestWheel' if s<0 else 'EastWheel'].location=(s*3.55,3.1,2.62 if s<0 else 1.53)
+    # The small fixed escapement belongs to the brass chassis.
     def heart(a,r,y):
         return (1.91*r*sin(a)**3,3.62+y,2.88+r*.112*(13*cos(a)-5*cos(2*a)-2*cos(3*a)-cos(4*a)))
     start=len(pts)
@@ -275,7 +277,9 @@ def paper():
     spin((0,0,0),[(-2.18,.31,gold),(-1.69,3.9,'45427b'),(-.21,5.91,'696ab0'),(0,5.7,'a7a8ec'),
          (.006,5.03,'6455a0'),(.009,4.73,'7863b5'),(.012,2.9,'a472c0'),(.018,.38,'be86cc')],32,.88)
     def facet(v,c):
-        faces.append(tuple(vertex(p,c) for p in v))
+        # Rolled paper edges; the back has its own ink colour.
+        loft([[vertex(V(p)+V((0,0,dz)),col) for p in v]
+              for dz,col in [(-.057,'6f629d'),(-.02,'fff5df'),(0,c)]])
     for j in range(16):
         a=j*tau/16
         def fold(r,d,z):return (r*cos(a+d),.82*r*sin(a+d),z)
@@ -288,6 +292,7 @@ def paper():
         facet([m,r,b],'6056ab')
         facet([m,p,b],'9363bd')
         pipe([p,r],.022,cream)
+        pipe([V(m).lerp(V(q),.07),V(r).lerp(V(q),.07)],.014,'fbebff')
     for r in [1.3,4.31]:
         pipe(arc(0,0,.031,r,r*.82),.019,light)
     for j in range(35):
@@ -316,10 +321,14 @@ def paper():
     batch('Saturn')
     for s in (-1,1):
         p=V((s*5.49,2.12,3.55+s*.14))
-        tip=p+V((-s*1.15,.24,.48))
+        tip=p+V((-s*1.43,.17,.39))
         for k in (-1,1):
             keel=p+V((0,.11*k,-.06))
-            wing=p+V((.16*s,1.04*k,.46))
+            wing=p+V((.23*s,1.05*k,.32+.31*k))
             facet([tip,keel,wing],cream if k<0 else 'b1fffc')
             facet([tip,keel,p+V((0,0,-.51))],'f7a2b1')
+            pipe([tip,keel],.019,'c2789b')
+            pipe([wing.lerp(keel,.14),tip.lerp(keel,.14)],.016,gold)
+        for i in range(6):
+            gem(p+V((s*(.41+i*.24),-.079*i*i,.12*sin(i))),.052,cream)
     batch('Planes')
