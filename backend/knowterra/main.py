@@ -1,4 +1,5 @@
 import asyncio
+from hashlib import sha256
 import json
 import logging
 from collections import defaultdict
@@ -57,11 +58,12 @@ logger = logging.getLogger(__name__)
 
 def _exploration_overview(definition: ProjectDefinition, progress: dict, weak_counts: dict[str, int]):
     nodes = {node.id: node for region in definition.regions for node in region.nodes}
+    ancestry = definition.ancestor_index()
     descendants = defaultdict(list)
     scopes = {}
     for region in definition.regions:
         for node in region.nodes:
-            chain = definition.ancestors(node.id)
+            chain = ancestry[node.id]
             for ancestor in chain:
                 descendants[ancestor.id].append(node.id)
             by_level = {item.level: {"id": item.id, "title": item.title, "level": item.level}
@@ -228,6 +230,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         {"material_id": primary_material_id, "page": page}
                         for page in node.get("source_pages", [])
                     ]
+                # Origin is owned by the server, never by the outline model.
+                # The revision tracks the source binding, not progress, layout or lesson edits.
+                binding = [node["title"], node["summary"], sorted(
+                    (ref["material_id"], ref["page"]) for ref in node["source_refs"])]
+                node["origin"] = {
+                    "project_id": row["id"], "node_id": node_model.id,
+                    "revision": sha256(json.dumps(binding, ensure_ascii=False).encode()).hexdigest(),
+                }
                 if node_model.lesson:
                     node["lesson"]["practice_count"] = len(node["lesson"].pop("practice"))
                     if not has_current_score(node_model.lesson):

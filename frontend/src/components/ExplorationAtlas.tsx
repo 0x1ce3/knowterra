@@ -56,7 +56,7 @@ function WeakBadge({ count }: { count: number }) {
   </Badge> : null
 }
 
-function mapScopes(root: ExplorationMap, entries: Map<string, AtlasEntry>) {
+function mapScopes(root: ExplorationMap, entries: Map<string, AtlasEntry>, recursive: boolean) {
   const scopes = new Map<string, MapScope>()
   function collect(map: ExplorationMap): MapScope {
     const direct = map.node_ids.filter(id => entries.has(id))
@@ -68,9 +68,11 @@ function mapScopes(root: ExplorationMap, entries: Map<string, AtlasEntry>) {
       return map.children.length > 0 && node.title.trim() === map.title.trim()
         && (parentIds.has(id) || !node.parent_id)
     })
+    // A final section's own guide belongs in the HUD alongside its child lessons.
+    const hasGuide = map.children.length > 0 || (recursive && overviewIds.some(id => parentIds.has(id)))
     const scope = {
       ids, overviewIds,
-      visibleIds: map.children.length ? direct.filter(id => !overviewIds.includes(id)) : direct,
+      visibleIds: hasGuide ? direct.filter(id => !overviewIds.includes(id)) : direct,
     }
     scopes.set(map.id, scope)
     return scope
@@ -215,7 +217,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     ? rawAtlas : undefined, [rawAtlas, root])
   const classic = new URLSearchParams(window.location.search).has('classic')
   const world = atlas && !classic
-  const notice = world ? '' : classic ? '已选择经典地图'
+  const notice = project.map_fallback ? '层级或区域数量超出三维预算，已按原章节分组。展开导览可查看完整目录。' : world ? '' : classic ? '已选择经典地图'
     : !atlasVersion && !rawAtlas ? '服务未返回新版地图，请重启后端。当前使用经典地图。'
     : (rawAtlas?.version ?? atlasVersion) !== 'atlas-1' ? '地图版本不兼容，已切换到经典地图。'
     : '课程缺少完整的地形配方，已切换到经典地图。'
@@ -295,7 +297,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const entries = useMemo(() => new Map(project.regions.flatMap(region =>
     region.nodes.map(node => [node.id, { node, region }] as const)
   )), [project.regions])
-  const scopes = useMemo(() => mapScopes(root, entries), [root, entries])
+  const scopes = useMemo(() => mapScopes(root, entries, project.hierarchy_version === 2), [root, entries, project.hierarchy_version])
   const scope = scopes.get(current.id)!
   const [layers, setLayers] = useState<Record<string, Layers>>({})
   const [localWonder, setLocalWonder] = useState<Record<string, Wonder | null>>({})
@@ -436,7 +438,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     ? island.slots[path[1].children.findIndex(child => child.id === path[2].id)] : undefined
   const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
-  const overviewOnHud = current.children.length ? new Set(scope.overviewIds) : new Set<string>()
+  const overviewOnHud = new Set(scope.overviewIds.filter(id => !scope.visibleIds.includes(id)))
   const nextId = studyOrder(ids.filter(id => !overviewOnHud.has(id)), project.edges,
     id => Boolean(project.progress[id]?.explored || project.progress[id]?.mastered))[0]
   const crossLinks = project.cross_links ?? []
@@ -638,6 +640,21 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     className="h-1 bg-emerald-950 [&_[data-slot=progress-indicator]]:bg-emerald-400" />
                 </div>
               </div>
+              {project.hierarchy_version === 2 && <Collapsible key={current.id} className="text-xs text-sky-100">
+                <CollapsibleTrigger asChild>
+                  <Button variant="ghost" size="sm">本层目录 · {scope.ids.length} 项<ChevronDown /></Button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="max-h-48 overflow-y-auto" aria-label="本层学习目录">
+                  {scope.ids.map(id => {
+                    const entry = entries.get(id)!
+                    return <Button key={id} variant="ghost" size="sm"
+                      className="flex h-auto w-full justify-start whitespace-normal text-left text-xs"
+                      onClick={() => onOpenNode(entry.node, entry.region)}>
+                      <span className="text-sky-200/70">{entry.region.title}</span>{entry.node.title}
+                    </Button>
+                  })}
+                </CollapsibleContent>
+              </Collapsible>}
               {previewIsland && <div className="space-y-1">
                 <div className="space-y-1.5 border-b border-sky-200/15 pb-2 text-xs text-sky-100">
                   <div className="flex items-center justify-between">
@@ -748,7 +765,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                 <Compass className="mt-0.5 size-3.5 shrink-0 text-sky-300" aria-hidden="true" />
                 <span className="line-clamp-2 wrap-anywhere" title={current.route}>{current.route}</span>
               </p>}
-              {current.children.length > 0 && scope.overviewIds.length > 0 && (
+              {overviewOnHud.size > 0 && (
                 <div className="flex flex-wrap gap-2" aria-label="本层导览">
                   {scope.overviewIds.map(id => {
                     const { node, region } = entries.get(id)!

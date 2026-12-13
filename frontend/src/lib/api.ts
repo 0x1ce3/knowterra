@@ -130,6 +130,7 @@ interface PracticeSet {
 }
 
 export interface KnowledgeNode {
+  origin?: { project_id: string; node_id: string; revision: string }
   id: string
   title: string
   summary: string
@@ -304,6 +305,8 @@ export interface AtlasWorld {
 }
 
 export interface Project {
+  hierarchy_version?: 1 | 2
+  map_fallback?: "depth" | "capacity" | null
   atlas_world?: AtlasWorld | null
   id: string
   title: string

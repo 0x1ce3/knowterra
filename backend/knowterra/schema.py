@@ -475,7 +475,13 @@ class ExplorationMap(BaseModel):
     node_ids: list[Identifier] = Field(default_factory=list)
 
 
+# Visual budget only. Educational ancestry is always validated in full.
+MAX_SPATIAL_DEPTH = 12
+
+
 class ProjectDefinition(BaseModel):
+    hierarchy_version: Literal[1, 2] = 1
+    map_fallback: Literal["depth", "capacity"] | None = None
     title: ShortText
     description: BodyText
     regions: Annotated[list[Region], Field(min_length=1, max_length=MAX_PROJECT_REGIONS)]
@@ -486,6 +492,25 @@ class ProjectDefinition(BaseModel):
 
     def _nodes_by_id(self) -> dict[str, Node]:
         return {node.id: node for region in self.regions for node in region.nodes}
+
+    def ancestor_index(self) -> dict[str, tuple[Node, ...]]:
+        """One index per traversal. The validated graph has no cycles."""
+        nodes = self._nodes_by_id()
+        paths = {}
+        for key in nodes:
+            pending = []
+            cursor = key
+            while cursor not in paths:
+                parent = nodes[cursor].parent_id
+                if parent is None:
+                    paths[cursor] = ()
+                    break
+                pending.append(cursor)
+                cursor = parent
+            for child in reversed(pending):
+                paths[child] = (*paths[cursor], nodes[cursor])
+                cursor = child
+        return paths
 
     def ancestors(self, node_id: str) -> list[Node]:
         """Return the ancestors from the root through the immediate parent."""
@@ -509,8 +534,7 @@ class ProjectDefinition(BaseModel):
         counts = Counter(node.level for node in self._nodes_by_id().values())
         return {level: counts[level] for level in NODE_LEVEL_ORDER}
 
-    @staticmethod
-    def _validate_hierarchy(nodes: dict[str, Node]) -> None:
+    def _validate_hierarchy(self, nodes: dict[str, Node]) -> None:
         parents = {node.id: node.parent_id for node in nodes.values() if node.parent_id is not None}
         for child_id, parent_id in parents.items():
             if parent_id == child_id:
@@ -532,6 +556,8 @@ class ProjectDefinition(BaseModel):
             checked.update(chain)
 
         for child_id, parent_id in parents.items():
+            if self.hierarchy_version == 2 and nodes[parent_id].level == nodes[child_id].level == "section":
+                continue
             if _NODE_LEVEL_RANK[nodes[parent_id].level] >= _NODE_LEVEL_RANK[nodes[child_id].level]:
                 raise ValueError(f"Parent {parent_id} must have a higher level than node {child_id}")
 
