@@ -201,6 +201,7 @@ export function createWorld(
     outer = false
   const overviewClock = { value: 0 }
   let sky: HTMLCanvasElement | undefined
+  let skyDrift: Animation | undefined
   let skySeed: number | undefined
   const orientations = new Map<string, number>()
   const upAxis = new T.Vector3(0, 1, 0)
@@ -392,7 +393,7 @@ export function createWorld(
               o.material.side=T.DoubleSide
               o.material.roughness=.74
               o.material.metalness=.07
-              o.material.flatShading=true
+              o.material.flatShading=!o.geometry.hasAttribute('normal')
             }
           })
           if(disposed || token!==epoch){
@@ -414,8 +415,28 @@ export function createWorld(
           const swans=model?.getObjectByName('Swans')
           const pearl=model?.getObjectByName('Pearl')
           const sand=model?.getObjectByName('Sand')
+          // Bind once per shell. All local poses share the existing scene clock.
+          function poseFor(part:T.Object3D|undefined, name:string) {
+            if(!(part instanceof T.Mesh))return
+            const index=part.morphTargetDictionary?.[name]
+            const weights=part.morphTargetInfluences
+            if(index!==undefined && weights)return (v:number)=>{ weights[index]=v }
+          }
+          const blink=poseFor(keeper,'Blink') ?? poseFor(bee,'Blink')
+          const tail=poseFor(keeper,'Tail'), flutter=poseFor(bee,'Flutter')
+          const leftEar=poseFor(bunny,'EarL'), rightEar=poseFor(bunny,'EarR')
+          const nuzzle=poseFor(swans,'Nuzzle')
           function animate(t:number){
-            if(keeper)keeper.rotation.z=.044*Math.sin(t*1.36)
+            if(blink){
+              const phase=t%7.8
+              blink(Math.max(0,1-Math.min(Math.abs(phase-2),Math.abs(phase-5.8),Math.abs(phase-6.1))/.135))
+            }
+            tail?.(.5+.46*Math.sin(t*1.71))
+            flutter?.(.5+.49*Math.sin(t*19))
+            leftEar?.(Math.max(0,Math.sin(t*1.44))**12)
+            rightEar?.(.63*Math.max(0,Math.sin(t*1.44-.38))**14)
+            nuzzle?.(.36+.36*Math.sin(t*1.18))
+            if(keeper)keeper.rotation.z=.022*Math.sin(t*1.36)
             if(sand){
               // Counter-clockwise sweep about the hourglass waist.
               const angle=t*.42
@@ -456,7 +477,18 @@ export function createWorld(
         }
         host.dataset.theme=activeShell.floor.name
         if(sky){
-          const tint:Record<string,number>={folio:-32,whale:-8,loop:53,seed:-60,falls:-30,altar:54,dial:-64,moon:65,mirror:25,amber:-88}
+          const tint:Record<string,number>={folio:-32,whale:-8,loop:53,seed:-60,falls:-30,altar:54,dial:108,moon:65,mirror:25,amber:156}
+          const atmospheres:Record<string,string[]> = {
+            dial:['#ffd0a2','#d78498','#573966'],
+            moon:['#ffddc6','#9d8fce','#393865'],
+            amber:['#ffcd81','#c8787c','#593053'],
+            mirror:['#bcf4fb','#818cdb','#292d69'],
+          }
+          const tones=atmospheres[activeShell.floor.name]
+          if(tones){
+            host.style.background='radial-gradient(ellipse 34% 9% at 51% 88%,#24174755,transparent),radial-gradient(ellipse at 49% 32%,'+tones[0]+','+tones[1]+' 46%,'+tones[2]+' 93%)'
+            sky.style.opacity=theme==='dial'||theme==='amber'?'.31':'.38'
+          }
           sky.style.filter='hue-rotate('+tint[activeShell.floor.name]+'deg)'
         }
         clock=activeShell.clock
@@ -1318,12 +1350,11 @@ export function createWorld(
         if (reduce.matches) queueMicrotask(changed)
       }
     }
-    if (sky) {
+    // Pause only the infinite pan. CSS transitions must reach the new sky colour.
+    if (skyDrift) {
       const pause = !outer || reduce.matches || dialogOpen || document.hidden
-      for (const m of sky.getAnimations()) {
-        if (pause && m.playState === 'running') m.pause()
-        else if (!pause && m.playState === 'paused') m.play()
-      }
+      if (pause && skyDrift.playState === 'running') skyDrift.pause()
+      else if (!pause && skyDrift.playState === 'paused') skyDrift.play()
     }
     host.dataset.detail = items
       .filter((it) => it.site.island)
@@ -1639,6 +1670,7 @@ export function createWorld(
     ground = tone
     district = sites[0]?.district
     realm = sites[0]?.realm
+    host.style.background=""
     delete host.dataset.theme
     host.dataset.realm = realm ?? (district ? "continent" : "world")
     outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
@@ -1684,7 +1716,7 @@ export function createWorld(
         sky = skyRiver(seed)
         skySeed = seed
         host.prepend(sky)
-        sky.animate([{ transform: 'translate3d(-2%,1%,0)' }, { transform: 'translate3d(2%,-1%,0)' }], {
+        skyDrift = sky.animate([{ transform: 'translate3d(-2%,1%,0)' }, { transform: 'translate3d(2%,-1%,0)' }], {
           duration: 21000,
           iterations: Infinity,
           direction: 'alternate',

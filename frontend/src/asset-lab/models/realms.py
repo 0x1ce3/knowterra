@@ -72,6 +72,27 @@ def bake_shade(mesh,tint):
         strength=min(.31,.038*occ)
         col.color_srgb=(*[(channel/255)**.94*(1-strength*t) for channel,t in zip(c,(1,.94,.71))],1)
 
+# C.3 local deformation targets are authored in Blender. They share a draw.
+def pose(label,start,move):
+    poses.setdefault(label,{}).update({i:move(*pts[i]) for i in range(start,len(pts))})
+
+def cushion(radius,aspect,palette,scallops,lobe):
+    # Domed rim with a shallow quilted colour gradient across the learning area.
+    rows=[]
+    for r,h,c in palette:
+        row=[]
+        for i in range(96):
+            a=tau*i/96
+            q=sin(a*scallops+.21)+.46*cos(3*a)
+            d=r*(1+lobe*q*(r/radius)**3)
+            row.append(vertex((d*cos(a),aspect*d*sin(a),h),c))
+        rows.append(row)
+    loft(rows)
+
+def cloud_bank(x,y,z,w,c):
+    for a,b,r in [(-.79,0,.56),(-.32,.19,.75),(.24,.26,.84),(.79,.01,.53)]:
+        puff((x+w*a,y,z+w*b),r*w,c,(1.1,.87,.91),8)
+
 def batch(name):
     mesh=bpy.data.meshes.new(name)
     mesh.from_pydata(pts,[],faces)
@@ -79,7 +100,16 @@ def batch(name):
     tint=mesh.color_attributes.new(name='Color',type='BYTE_COLOR',domain='POINT')
     bake_shade(mesh,tint)
     mesh.materials.append(mat)
-    bpy.context.collection.objects.link(bpy.data.objects.new(name,mesh))
+    obj=bpy.data.objects.new(name,mesh)
+    bpy.context.collection.objects.link(obj)
+    if soft:
+        for face in mesh.polygons:face.use_smooth=True
+    if poses:
+        obj.shape_key_add(name='Basis')
+        for label,changes in poses.items():
+            key=obj.shape_key_add(name=label)
+            for i,p in changes.items():key.data[i].co=p
+        poses.clear()
     pts.clear()
     colors.clear()
     faces.clear()
@@ -310,8 +340,10 @@ def smile(p,k,asleep=False):
     for s in (-1,1):
         if asleep:pipe([f(s*(.2+.29*t),.032-.073*sin(t*pi)) for t in [i/8 for i in range(9)]],k*.031,plum)
         else:
+            mark=len(pts)
             puff(f(.34*s,0),.098*k,plum,(.83,.84,1.25),8)
             gem(f(.34*s-.021,.05)+V((0,-.086*k,0)),.029*k,'ffffff')
+            pose('Blink',mark,lambda x,y,z:(x,y,p[2]+.09*(z-p[2])))
         puff(f(.55*s,-.13),.126*k,rose,(1,.43,.51),7)
         pipe([f(s*i*.019,-.118-.054*sin(i*pi/8)) for i in range(9)],k*.018,plum)
     gem(f(0,-.072),.055*k,'a04f44',(1,.8,.69))
@@ -323,9 +355,21 @@ def blossom(p,r,c):
     gem(V(p)+V((0,0,.31*r)),.38*r,gold)
 
 def dial():
-    # Clockwork kitten with a glass waist, drifting sand and a winding tail.
-    spin((0,0,0),[(-2.46,.51,'863b57'),(-1.65,4.96,'b6534d'),(-1.48,5.49,gold),(-.59,6.71,'89374f'),
-        (-.46,6.99,'ef885a'),(-.18,7.07,gold),(-.1,6.89,cream),(0,6.68,'eaa16c')],64,.76)
+    cushion(7,.76,[(1,-2.4,'704967'),(5.5,-1.6,'ac657e'),(6.7,-1.07,'cf8694'),
+        (7,-.68,'ffc18c'),(7.05,-.32,'ffddb3'),(6.92,-.13,'fff2d4'),(6.69,-.06,'c98177'),
+        (6.58,0,'ffcd93'),(5.6,.006,'f8b981'),(4.25,.009,'fccda7'),(2,.012,'ffe7bd'),(.5,.014,'d68c70')],12,.012)
+    for j in range(16):
+        a=tau*j/16
+        p=(6.43*cos(a),4.91*sin(a),-.63)
+        puff(p,.81,'ffcba5' if j%3 else 'ffe0b7',(1.22,1,.61))
+    for s in [-1,1]:
+        cloud_bank(s*4,3.56,.75,1.06,'ffc7b4')
+        cloud_bank(s*3.03,4.27,1.24,.76,'ffe5bd')
+    for i in range(4):
+        a=i*pi/2
+        for r in (2.17,2.39):
+            pipe(arc(0,0,.043,r,r*.78,a+.18,a+1.39,15),.014,cream)
+        gem((2.26*cos(a),1.77*sin(a),.05),.16,cream,(1,1,.37))
     for r,c in [(6.52,'af5656'),(5.64,cream),(5.48,'bc6560'),(4.52,'ffd595')]:
         pipe(arc(0,0,.027,r,r*.76),.027,c)
     for i in range(60):
@@ -333,7 +377,6 @@ def dial():
         def point(r,h):return (r*cos(a),r*.76*sin(a),h)
         pipe([point(5.7,.04),point(6.41 if i%5==0 else 6.07,.04)],.051 if i%5==0 else .023,'9c4250')
         if i%5==0:gem(point(6.41,.084),.117,cream)
-        if i%2==0:spin(point(6.92,-.57),[(-.42,.43,'9b4559'),(-.17,.47,'ec8366'),(.09,.39,gold)],6,.94)
     for s in (-1,1):
         for j in range(8):
             p=(s*(5.3+.66*sin(j*.86)),3.41-j*.78,0)
@@ -355,9 +398,11 @@ def dial():
     for j in range(9):
         a=j*tau/9
         pipe([(r*cos(a),4+r*sin(a),z) for r,z in [(1.32,.51),(1.01,1.18),(.22,1.92),(.87,2.79),(1.38,3.36)]],.018,light)
+    batch('ReverseDial')
+    mark=len(pts)
     pipe([(1.16+.068*i,4.12,3.99-1.22*sin(i*.18)) for i in range(29)],.196,peach,10)
     puff((3.07,4.12,5.14),.28,cream)
-    batch('ReverseDial')
+    pose('Tail',mark,lambda x,y,z:(x-.47*max(0,x-1.16)**2/4,y+.29*(x-1.16),z-.29*(x-1.16)))
     puff((0,4,4.1),1.4,peach,(1.19,.81,.74),22)
     for s in (-1,1):
         for offset,c,r in [(0,peach,.59),(-.325,rose,.35)]:
@@ -373,31 +418,35 @@ def dial():
     batch('Sand')
 
 def moon():
-    # Stacked rosette continents and a crescent cut from two intersecting circles.
-    spin((0,0,0),[(-2.81,.32,gold),(-2.34,3.61,'483e7e'),(-1.33,5.46,'577b95'),(-.22,6.16,'459794'),(0,5.9,'80bb99')],48,.82)
-    for i in range(26):
-        a=i*tau/26
+    cushion(6.24,.82,[(.34,-2.65,gold),(3.83,-2.09,'665c9b'),(5.81,-1.28,'6381a4'),
+        (6.25,-.55,'69b5bb'),(6.06,-.11,'7abdab'),(5.35,0,'448f92'),(4.2,.009,'75c8bb'),
+        (2.91,.014,'a8dbbe'),(1.53,.016,'bce1bc'),(.25,.018,'7db89c')],7,.052)
+    for i in range(23):
+        a=i*tau/23
         x,y=cos(a),sin(a)
-        r=5.95+.35*sin(a*5)
-        p=V((x*r,y*r*.8,-.25))
-        puff(p,1.08,rng.choice(['579299','52b3a2','8bc588']),(1.36,1,1+.37*y),8)
-        petal(p,(2*x,1.22*y,.63+.32*cos(a*4)),.61,.63,'4d8788','aae583')
+        r=5.94+.36*sin(a*5)
+        p=V((x*r,y*r*.8,-.39))
+        puff(p,1.19,rng.choice(['79b8ad','6eaaa2','84be9b']),(1.32,1,1.03+.36*y),10)
+        if i%3==0:
+            puff(p+V((.75*x,.6*y,-.07)),.81,'a0d7b2',(1.13,1,.82))
         for j in range(2):
-            blossom(p+V((.72*j-.36,.24*sin(i),.94+.34*y)),rng.uniform(.36,.63),
+            blossom(p+V((.74*j-.36,.24*sin(i),1.1+.34*y)),rng.uniform(.36,.68),
                 rng.choice(['ffb7ce','fff2e2','fd95bb','edace4']))
-    for j in range(17):
-        a=rng.random()*tau
-        x,y=4.32*cos(a),3.59*sin(a)
-        gem((x,y,.033),.086,'ffecb0',(1.7,1,.32))
+    for i in range(26):
+        a=i*2.4
+        r=3.1+1.46*rng.random()
+        gem((r*cos(a),.78*r*sin(a),.044),.082,'ffe0de',(1.5,1,.31))
     for s in (-1,1):
-        for j in range(10):
-            t=j/9
-            x=s*(5.32-3.34*t*t)
-            p=(x,3.46,1.02+3.22*t)
-            if j:pipe([last,p],.065,gold)
+        cloud_bank(s*3.6,3.82,.86,1.31,'edc2e5')
+        cloud_bank(s*2.26,4.1,1.27,.81,'ffe6ef')
+        for j in range(7):
+            t=j/6
+            x=s*(5.5-2.56*t*t)
+            p=(x,3.46,1.05+2.55*t)
+            if j:pipe([last,p],.048,'ffe1a2')
             last=p
             for k in (-1,1):
-                petal(p,(s*k*.69,-.13,.61+.31*k),.26,.12,'4b9997','d7e783')
+                petal(p,(s*k*.49,-.13,.48+.21*k),.26,.12,'639898','ddeb9e')
     # Soft bevel around the two horns.
     rows=[]
     for i in range(45):
@@ -411,10 +460,12 @@ def moon():
     batch('MoonGarden')
     puff((0,3.56,2.29),1.12,cream,(1.04,.84,.94),20)
     for s in (-1,1):
+        mark=len(pts)
         p=V((s*.55,3.67,2.91))
         for offset,c,w in [(0,cream,.35),(-.24,'ffacb1',.19)]:
             pipe([p+V((s*.38*t,offset,1.64*t)) for t in [j/16 for j in range(17)]],
                  lambda t:w*(.09+sin(t*pi)**.54),c,12)
+        pose('EarL' if s<0 else 'EarR',mark,lambda x,y,z:(x+s*.22*max(z-3,0)**2,y-.29*max(z-3,0),z+.32-.14*max(z-3,0)**2))
         puff((s*.64,2.96,1.62),.32,'ffe2ca')
     smile((0,2.69,2.44),1.13,True)
     blossom((.91,3.14,3.51),.32,rose)
@@ -426,14 +477,13 @@ def moon():
     batch('Petals')
 
 def mirror():
-    # A folding vanity in a pool of ice. Two swans share one reflected silhouette.
-    spin((0,0,0),[(-2.48,.48,'483977'),(-1.73,4.3,'414f99'),(-.48,6.57,'6293c1'),(-.25,6.8,'cbfcff'),(-.16,6.75,'708ad9'),
-        (-.09,6.5,'fbebcc'),(0,6.41,'b5d7fa'),(.002,5.84,'6697db'),(.006,3.5,'8798e0'),(.01,1.26,'b5e4ff')],12,.78)
-    for i in range(12):
-        a=i*tau/12
-        x,y=cos(a),sin(a)
-        spin((x*5.88,y*4.57,-.16),[(-1.5,.05,'56468c'),(-.66,.53,'7e8ef3'),(-.18,.39,'abcaff'),(0,.27,cream)],6)
-        pipe([(x*r,y*r*.78,.034) for r in [1.1,4.51]],.013,'d8f2ff')
+    # Folding pearl mirrors above an opal pool.
+    cushion(6.62,.8,[(1,-2.44,'493771'),(4.96,-1.51,'6063a9'),(6.41,-.93,'8f9ed5'),
+        (6.79,-.5,'c3c1fb'),(6.78,-.18,'f4e0ff'),(6.6,-.06,'fff5cf'),(6.5,-.01,'948aca'),(6.12,.006,'b4d9f8'),
+        (5.41,.011,'70b9df'),(4.55,.014,'869fe3'),(3.32,.018,'a8daf7'),(2.1,.023,'bddffd'),(.31,.026,'839ad3')],8,.043)
+    for i in range(16):
+        a=i*tau/16
+        puff((6.13*cos(a),4.92*sin(a),-.63),.66,'d1e9ff',(1,1,1.3 if i%2 else .71))
     for s in [-1,0,1]:
         w=1.64 if s else 2.56
         z=2.07 if s else 2.47
@@ -453,7 +503,8 @@ def mirror():
         for i in range(9):
             a=i*.31
             p=(s*(5.86+.48*cos(i)),1.65-i*.59,.01)
-            spin(p,[(-.76,.12,plum),(-.14,.56,'828acf'),(.27,.43,'96b4fe'),(.64+.6*sin(a),.08,'defdff')],5)
+            puff(p,.61,'94bcf5',(1.2,1,1+.35*sin(a)))
+            puff(V(p)+V((s*.56,0,.14)),.49,'dedbff')
     for s in (-1,1):
         for h in [1.72,2.63]:
             pipe([(s*2.32,4.53,h),(s*2.82,4.12,h),(s*3.28,3.73,h)],.104,gold,8)
@@ -475,11 +526,13 @@ def mirror():
         puff(p,.71,'fff3f8',(1.19,.71,.74))
         for i in range(3):
             petal(p,(s*(1.03-i*.15),-.21,.69-.24*i),.25,-.23,'aca9fa','fff9ec')
+        mark=len(pts)
         pipe([p+V((s*(-.67+.27*sin(t*tau)),0,t*1.34)) for t in [i/18 for i in range(19)]],.207,'fff6f4',10)
         puff((s*.54,3.64,3.25),.39,'fff8f1')
         puff((s*.19,3.56,3.19),.14,peach,(1.28,.82,.62))
         puff((s*.46,3.29,3.32),.065,plum)
         puff((s*.66,3.29,3.24),.074,rose,(1,.42,.65))
+        pose('Nuzzle',mark,lambda x,y,z:(x+s*.21*max(0,z-2.1),y,z+.09*max(0,z-2.1)))
     batch('Swans')
     for i in range(7):
         gem((.52*sin(i*tau/7),3.41,4.26+.33*cos(i*tau/7)),.09,'ffaecc',(1,1,1.31))
@@ -487,12 +540,15 @@ def mirror():
 
 def amber():
     # A drop of resin in a split bough, rings run beneath the learning sites.
-    for j in range(5):
-        r=6.34-j*.27
-        spin((0,0,-.38*j),[(-.63,r-.53,'553258'),(-.29,r+.11,'7e454a'),(-.06,r,'ba6743'),(-.01,r-.2,'eaa65e')],12,.81)
-    for j in range(8):
+    cushion(6.4,.81,[(1,-2.37,'624863'),(4.58,-1.75,'94526b'),(5.91,-1.11,'bb716f'),
+        (6.36,-.79,'e18564'),(6.42,-.34,'faab6c'),(6.36,-.1,'ffda87'),(6.18,-.01,'f6be77'),
+        (5.36,.001,'d78c67'),(4.25,.003,'f1ad77'),(2.64,.006,'ffcf8c'),(.34,.008,'ec986c')],9,.061)
+    for j in range(18):
+        a=j*tau/18
+        puff((5.85*cos(a),4.76*sin(a),-.62),.81,'ffba6a',(1.1,1,1.58 if j%3==0 else .88))
+    for j in range(6):
         r=.82+j*.61
-        pipe([(.18*sin(j)+r*cos(a),.82*r*sin(a)+.16*sin(4*a),.016) for a in [i*tau/54 for i in range(55)]],.024,'cb7651')
+        pipe([(.18*sin(j)+r*cos(a),.82*r*sin(a)+.16*sin(4*a),.016) for a in [i*tau/54 for i in range(55)]],.017,'e19564')
     for s in (-1,1):
         for j in range(3):
             pipe([(s*(5.69-3.93*t*t-j*.33+.78*sin(t*7+j*.16)),-1.61+6.66*t+.12*j,.01+4.09*t**3-.23*j) for t in [k/30 for k in range(31)]],
@@ -510,10 +566,11 @@ def amber():
             h=.39+.97*sin(i*2)**2
             spin(p,[(-.84,r,'8a4443'),(h-.12,r,'f99537'),(h,r,'ffdc70'),(h+.024,r*.8,'fa9e2e')],6)
             if i%3==0:puff(V(p)+V((0,0,h+.12)),.18,cream)
-            petal(p,(s*1.31,.56*sin(i),1.41*sin(i)**2),.46,.41,'942f4d','ff9052')
-        for i in range(6):
-            petal((s*3.65,3.46,1.16),(s*(.71+.45*i),0,3.37-.56*i),.47,.07,'be5933','ffd34f')
-    spin((0,4.36,0),[(.01,.63,'743342'),(.61,1.69,'c44424'),(1.84,2.39,'fe7118'),(2.92,2.12,'ffb629'),(4.21,1.32,'ffdb65'),(5.21,.22,'fff6ae'),(5.27,.07,cream)],12,.58)
+            puff(V(p)+V((s*.52,.1,.24)),.71,'ff9981',(1,1,.9+.41*cos(a)))
+            puff(V(p)+V((s*.89,-.25,.08)),.47,'ffc07b')
+        cloud_bank(s*4.71,4.61,1.42,1.07,'ffad7e')
+        cloud_bank(s*3.78,4.91,2.26,.87,'ffd593')
+    spin((0,4.36,0),[(.01,.63,'743342'),(.61,1.69,'c44424'),(1.84,2.39,'fe7118'),(2.92,2.12,'ffb629'),(4.21,1.32,'ffdb65'),(5.21,.22,'fff6ae'),(5.27,.07,cream)],32,.58)
     for s in (-1,1):
         pipe([(s*r,4.36,z) for r,z in [(1.48,.55),(2.37,1.86),(2.17,2.88),(1.31,4.2),(.11,5.21)]],.071,light)
     for i in range(16):
@@ -532,8 +589,10 @@ def amber():
     for s in (-1,1):
         pipe([(s*.29,2.47,3.62),(s*.56,2.45,4.01)],.043,plum)
         puff((s*.56,2.45,4.01),.118,plum)
+        mark=len(pts)
         for k in (0,1):
             puff((s*(1.05+.19*k),2.75,2.44+.78*k),.53,'d3faff' if k else 'f2ffd9',(1+.09*k,.37,.75))
+        pose('Flutter',mark,lambda x,y,z:(x*.77,y+.85*(abs(x)-.46),z+.32*(abs(x)-.46)))
     batch('Bee')
     for i in range(24):
         a=i*2.4
@@ -546,6 +605,8 @@ for name,make in [('dial',dial),('moon',moon),('mirror',mirror),('amber',amber),
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.preferences.filepaths.save_version=0
     pts,colors,faces=[],[],[]
+    poses={}
+    soft=name in ('dial','moon','mirror','amber')
     rng=Random(72)
     mat=bpy.data.materials.new(name)
     mat.use_nodes=True
@@ -557,4 +618,4 @@ for name,make in [('dial',dial),('moon',moon),('mirror',mirror),('amber',amber),
     base=out/('realm-'+name)
     bpy.ops.wm.save_as_mainfile(filepath=str(base.with_suffix('.blend')),compress=True)
     bpy.ops.export_scene.gltf(filepath=str(base.with_suffix('.glb')),export_format='GLB',
-        export_vertex_color='ACTIVE',export_normals=False,export_animations=False,export_yup=True)
+        export_vertex_color='ACTIVE',export_normals=soft,export_morph_normal=False,export_animations=False,export_yup=True)
