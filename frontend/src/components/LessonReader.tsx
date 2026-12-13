@@ -387,8 +387,16 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   initialPageId?: string | null
   onReadingPageChange?: (page: ReadingPageContext | null) => void
 }) {
-  const [index, setIndex] = useState(() =>
-    initialPageId ? reviewIndex(lesson.pages, initialPageId) : 0)
+  // Explicit jumps and the existing wrong-answer review take precedence.
+  const bookmark = 'atlas:page:' + JSON.stringify([project.id, node.id])
+  const [index, setIndex] = useState(() => {
+    if (initialPageId) return reviewIndex(lesson.pages, initialPageId)
+    if (preview) return 0
+    try {
+      const saved = sessionStorage.getItem(bookmark)
+      return Math.max(0, lesson.pages.findIndex(p => p.id === saved && !p.placeholder))
+    } catch { return 0 }
+  })
   const [tab, setTab] = useState<LessonTab>('reading')
   const [labId, setLabId] = useState<string>()
   const [openedLabs, setOpenedLabs] = useState<string[]>([])
@@ -407,9 +415,12 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set())
   const readingPageId = activeTab === 'reading' && !page?.placeholder ? page?.id : undefined
   useEffect(() => {
+    if (readingPageId && !preview) {
+      try { sessionStorage.setItem(bookmark, readingPageId) } catch { /* storage disabled */ }
+    }
     if (readingPageId) setVisited(previous =>
       previous.has(readingPageId) ? previous : new Set([...previous, readingPageId]))
-  }, [readingPageId])
+  }, [readingPageId, bookmark, preview])
   const heading = useRef<HTMLHeadingElement>(null)
   const interacted = useRef(Boolean(initialPageId))
   const [marking, setMarking] = useState(false)

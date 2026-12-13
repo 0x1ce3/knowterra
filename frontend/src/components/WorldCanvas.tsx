@@ -41,6 +41,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   const open = useRef(onOpenSite)
   open.current = onOpenSite
   const [fallback, setFallback] = useState<'graphics' | 'asset' | null>(null)
+  const [destination, setDestination] = useState<string | null>(null)
   const [directory, setDirectory] = useState(false)
   const [focus, setFocus] = useState<string | null>(null)
   const directoryButton = useRef<HTMLButtonElement>(null)
@@ -105,6 +106,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
         (id) => open.current(id),
         setFallback,
         setFocus,
+        setDestination,
       )
     } catch {
       setFallback('graphics')
@@ -266,7 +268,15 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               )}
             </Button>
           ))}
-          {next?.district && !directory && (
+          {destination && (
+            <Button variant="secondary" size="sm"
+              className="absolute top-16 left-1/2 z-[7] max-w-[80%] -translate-x-1/2 rounded-full bg-slate-950/85 text-xs text-sky-50 hover:bg-slate-800 sm:top-auto sm:bottom-16"
+              onClick={() => engine.current?.cancelTravel()}>
+              <span className="truncate">前往{destination}</span>
+              <span className="shrink-0 border-l border-sky-100/25 pl-2">取消</span>
+            </Button>
+          )}
+          {next?.district && !directory && !destination && (
             <nav aria-label="推荐学习路径" className="terra-glass absolute bottom-3 right-3 z-[5] flex h-11 max-w-[calc(100%-12rem)] items-center gap-1 rounded-xl px-2 text-xs text-sky-100 md:left-1/2 md:right-auto md:max-w-[55%] md:-translate-x-1/2">
               <span className="hidden shrink-0 px-2 text-amber-100 md:block">推荐路径</span>
               {from && <>

@@ -1,3 +1,4 @@
+import { flightStep, bearing, magnification } from './atlas-flight'
 import { clearingLight } from './clearing-light'
 import { lit, reward } from './study-route'
 import { starRay } from './star-ray'
@@ -14,6 +15,7 @@ import {
   relief,
   seaCurrent,
   overviewIsland,
+  overviewModels,
   overviewScale,
   islandPosition,
   landing,
@@ -29,7 +31,7 @@ import mesaURL from '../asset-lab/models/mesa.glb?url'
 import climates from '../asset-lab/models/climates.json'
 import { skyRiver } from './sky-river'
 import { atmosphere } from './atmosphere'
-import { stageLandmark } from './landmarks'
+import { stageLandmark, studies } from './landmarks'
 import paperURL from '../asset-lab/models/paper-cape.glb?url'
 import groveURL from '../asset-lab/models/grove.glb?url'
 import meadowURL from '../asset-lab/models/meadow.glb?url'
@@ -94,6 +96,7 @@ export function createWorld(
   activate: (id: string) => void,
   fail: (reason: 'graphics' | 'asset') => void,
   inspect: (id: string | null) => void,
+  navigating: (title: string | null) => void,
 ) {
   const surface = document.createElement('canvas')
   const context = surface.getContext('webgl2', { alpha: true, antialias: true })
@@ -194,9 +197,11 @@ export function createWorld(
       viewCamera = camera
       return
     }
-    const distance = immersive()
+    const baseDistance = immersive()
       ? Math.max(16, height / (2 * scale * camera.zoom * Math.tan((21 * Math.PI) / 180)))
       : (width < 640 ? 118 : 76) * Math.max(1, home(true).zoom / camera.zoom)
+    // Flatten perspective gradually as the globe meets the local orthographic camera.
+    const distance = T.MathUtils.lerp(baseDistance, 175, horizon)
     lens.aspect = width / height
     lens.fov = T.MathUtils.radToDeg(2 * Math.atan(height / (2 * scale * camera.zoom * distance)))
     lens.position.copy(camera.position).sub(controls.target).setLength(distance).add(controls.target)
@@ -216,11 +221,103 @@ export function createWorld(
   scene.add(landscape)
   let clay = false
   let waitingForGround = false
+  // A GLTF is consumed once. Never share a mutable scene or keep a second GPU world.
+  const loader = new GLTFLoader()
+  const readModel = loader.loadAsync.bind(loader)
+  const prepared = new Map<string, ReturnType<typeof readModel>>()
+  loader.loadAsync = url => {
+    const ready = prepared.get(url)
+    prepared.delete(url)
+    return ready ?? readModel(url)
+  }
+  const warmed = new WeakMap<T.Group,ReturnType<typeof animateMeadow>>()
+  // Compile with the actual lighting and material variants while the overview
+  // still renders. Keep temporary material references until the first local draw.
+  const previews = new Set<T.Group>()
+  function previewCopy(source: T.Group) {
+    const copy = source.clone()
+    copy.traverse(o=>{
+      if (o instanceof T.Mesh) {
+        o.geometry = o.geometry.clone()
+        o.material = o.material.clone()
+      }
+    })
+    return copy
+  }
+  async function warmCoast(island: Island, trip: object, url: string) {
+    const [{scene: surface}, crystals] = await Promise.all([prepare(url),loadCrystals()])
+    if (disposed || passage !== trip) return
+    warmed.set(surface,query.get('weather') !== 'off' ? animateMeadow(surface) : {value:0})
+    const sample = new T.Group()
+    previews.add(sample)
+    const air = atmosphere(island.climate, {value:0}, false, island.landmark==='L02', island.ecology)
+    sample.add(air)
+    sample.add(riverCrystal({status:'active',next:true,terrain:false},0,island.climate,crystals))
+    const parts = new Parts()
+    coastalReefs(parts,island)
+    const rocks = parts.finish()
+    rocks.userData.unique = true
+    sample.add(rocks)
+    if (island.landmark) {
+      const id = island.landmark
+      const probe = new GLTFLoader()
+      probe.loadAsync = async () => {
+        const gltf = await prepare(studies[id][width<640 ? 1 : 0])
+        return {...gltf,scene:previewCopy(gltf.scene)}
+      }
+      await stageLandmark(id,sample,[],false,()=>{},probe).still()
+    }
+    if (disposed || passage !== trip) {
+      freeInstance(sample)
+      previews.delete(sample)
+      return
+    }
+    await Promise.all([surface,sample].map(group=>renderer.compileAsync(group,camera,scene)))
+  }
+  function dropSamples() {
+    // On cancellation the warmed terrain may never be attached. Release its
+    // compiled programs as well as the short-lived material probes.
+    for (const unused of prepared.values()) {
+      void unused.then(({scene})=>{
+        if (warmed.has(scene)) {
+          scene.traverse(o=>{ if(o instanceof T.Mesh) o.userData.unique = true })
+          freeInstance(scene)
+        }
+      },()=>{})
+    }
+    prepared.clear()
+    for (const group of previews) freeInstance(group)
+    previews.clear()
+  }
+  const parentModels = new Map<string, string[]>()
+  async function warmReturn(island: Island, trip: object) {
+    // The example island supplies the shared wind, cloud and reef programs.
+    const probe = new GLTFLoader()
+    probe.loadAsync = async url => {
+      const model = await prepare(url)
+      return {...model, scene: previewCopy(model.scene)}
+    }
+    const sample = await overviewIsland(island,overviewClock,query.get('weather')!=='off','far',undefined,probe)
+    if (disposed || passage !== trip) {
+      freeInstance(sample)
+      return
+    }
+    previews.add(sample)
+    await renderer.compileAsync(sample,lens,scene)
+  }
+  function prepare(url: string) {
+    if (!prepared.has(url)) prepared.set(url, readModel(url))
+    return prepared.get(url)!
+  }
+  function terrainURL(climate: Island['climate'], landmark?: Island['landmark']) {
+    return climate === 'fjord' ? fjordURL : climate === 'mesa' ? mesaURL :
+      landmark === 'L02' ? paperURL : groveURL
+  }
   async function loadGround(token: number) {
     waitingForGround = true
     try {
       const crystals = grove && !bare ? loadCrystals() : undefined
-      const { scene: model } = await new GLTFLoader().loadAsync(
+      const { scene: model } = await loader.loadAsync(
         variant === 'fjord'
           ? fjordURL
           : variant === 'mesa'
@@ -271,7 +368,7 @@ export function createWorld(
           if (o instanceof T.Mesh) terrainLife(o, island)
         })
       }
-      if (meadow && query.get('weather') !== 'off') clock = animateMeadow(model)
+      if (meadow && query.get('weather') !== 'off') clock = warmed.get(model) ?? animateMeadow(model)
       landscape.add(model)
       if (district) {
         const shoals = new Parts()
@@ -288,6 +385,7 @@ export function createWorld(
           items.map((i) => i.site),
           gained,
           changed,
+          loader,
         )
         clock ??= { value: 0 }
       } else if (grove && !variant && !bare) landscape.add(folioTree())
@@ -338,7 +436,12 @@ export function createWorld(
     last = 0,
     locked = false,
     viewChanged = false
-  let flight: { start: number; duration: number; from: CameraPose; to: CameraPose; end: () => void } | null =
+  let passage: { original: CameraPose; source: string; altitude:number; forward: boolean; depart: boolean } | null = null
+  let arrival: { target: CameraPose; focus?: string } | null = null
+  let blend: HTMLCanvasElement | undefined
+  let horizon = 0
+  let handoff: (() => void) | undefined
+  let flight: { horizon:number; elapsed: number; last: number; duration: number; from: CameraPose; to: CameraPose; end: () => void } | null =
     null
   let previousPoint: PointerEvent | null = null
   const point = new T.Vector3()
@@ -371,29 +474,43 @@ export function createWorld(
     if (disposed) return
     if (reduce.matches) {
       flight = null
-      controls.enabled = true
+      controls.enabled = !passage
       apply(to)
       end()
       changed()
       return
     }
-    flight = { start: performance.now(), duration, from: pose(), to, end }
+    flight = { horizon, elapsed: 0, last: performance.now(), duration, from: pose(), to, end }
     controls.enabled = false
     request()
   }
   function advance(now: number) {
     if (!flight) return
-    const { from, to, duration, start, end } = flight
-    const fraction = reduce.matches ? 1 : T.MathUtils.clamp((now - start) / duration, 0, 1)
+    const { from, to, duration, end } = flight
+    flight.elapsed = flightStep(flight.elapsed, now - flight.last, duration, document.hidden || dialogOpen)
+    flight.last = now
+    const fraction = reduce.matches ? 1 : flight.elapsed / duration
     const v = ease(fraction)
-    apply({
-      target: from.target.clone().lerp(to.target, v),
-      eye: from.eye.clone().lerp(to.eye, v),
-      zoom: T.MathUtils.lerp(from.zoom, to.zoom, v),
-    })
+    const target = from.target.clone().lerp(to.target, v)
+    const a = new T.Spherical().setFromVector3(from.eye.clone().sub(from.target))
+    const b = new T.Spherical().setFromVector3(to.eye.clone().sub(to.target))
+    const tilt = T.MathUtils.lerp(a.phi,b.phi,v)
+    const eye = new T.Vector3().setFromSphericalCoords(
+      T.MathUtils.lerp(a.radius,b.radius,v), tilt, bearing(a.theta,b.theta,v)).add(target)
+    if (passage && outer) horizon = passage.depart ? v : 1-v
+    else if (horizon) horizon = flight.horizon * (1-v)
+    if (passage?.depart && outer) {
+      const coast = items.find(i=>i.site.id===passage?.source)
+      if (coast) target.y += v * (coast.root.position.y - passage.altitude)
+      eye.y = target.y + Math.cos(tilt) * T.MathUtils.lerp(a.radius,b.radius,v)
+    }
+    if (passage && !passage.depart && blend) {
+      blend.style.opacity = String(1 - ease(Math.min(1, fraction * 2.6)))
+    }
+    apply({target, eye, zoom: magnification(from.zoom, to.zoom, v)})
     if (fraction >= 1) {
       flight = null
-      controls.enabled = true
+      controls.enabled = !passage
       end()
     }
   }
@@ -456,7 +573,7 @@ export function createWorld(
       last = now
       dirty = false
     }
-    if (flight || paced) request()
+    if ((flight && !document.hidden && !dialogOpen) || paced) request()
     else if (motion && !ambient && !obscured)
       ambient = window.setTimeout(
         () => {
@@ -672,6 +789,7 @@ export function createWorld(
             query.get('weather') !== 'off',
             detail,
             bursts.get(site.island.id),
+            loader,
           )
         : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
             status: site.status,
@@ -911,7 +1029,8 @@ export function createWorld(
       drawn.push({ x: left, y: top, w, h })
       label.style.width = w + 'px'
       label.style.transform = 'translate3d(' + Math.round(left) + 'px,' + Math.round(top) + 'px,0)'
-      label.style.opacity = selected && !related.has(site.id) ? '.49' : '1'
+      label.style.pointerEvents = passage ? 'none' : ''
+      label.style.opacity = passage ? '0' : selected && !related.has(site.id) ? '.49' : '1'
       label.style.zIndex = focus ? '4' : '1'
       if (label.hidden) label.hidden = false
       shown.add(label)
@@ -919,7 +1038,7 @@ export function createWorld(
     for (const button of labels.values()) if (!button.hidden && !shown.has(button)) button.hidden = true
     if (showcase) {
       const level = showcase.frame(
-        scale * (flight?.to.zoom ?? camera.zoom) * 6,
+        scale * (arrival?.target.zoom ?? flight?.to.zoom ?? camera.zoom) * 6,
         clock?.value ?? 0,
         reduce.matches,
       )
@@ -928,11 +1047,30 @@ export function createWorld(
     }
     // Keep the previous complete frame while the next ground is in transit.
     if (
-      !waitingForGround &&
+      !waitingForGround && !(arrival && pending) &&
       !(outer && pending && items.some((it) => it.root.visible && it.quality === undefined && !it.failed))
     ) {
       if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr)
       renderer.render(scene, viewCamera)
+      if (passage?.depart && handoff && !reduce.matches && !blend) {
+        // Copy exactly once, while the drawing buffer is still valid.
+        blend = document.createElement('canvas')
+        blend.width = canvas.width
+        blend.height = canvas.height
+        blend.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
+        blend.setAttribute('aria-hidden','true')
+        blend.getContext('2d')?.drawImage(canvas,0,0)
+        host.appendChild(blend)
+      }
+      if (handoff) {
+        const done = handoff
+        handoff = undefined
+        done()
+      }
+      if (arrival && !pending && !flight) {
+        land()
+        if (reduce.matches) queueMicrotask(changed)
+      }
     }
     if (sky) {
       const pause = !outer || reduce.matches || dialogOpen || document.hidden
@@ -949,7 +1087,7 @@ export function createWorld(
     host.dataset.lens = outer ? 'perspective' : 'orthographic'
     host.dataset.renderedMap = map
     host.dataset.landscape = district?.island.climate ?? (outer ? 'archipelago' : 'legacy')
-    host.dataset.phase = pending || flight || waitingForGround ? 'loading' : 'ready'
+    host.dataset.phase = pending || passage || flight || waitingForGround ? 'loading' : 'ready'
     host.dataset.orbit = [controls.getAzimuthalAngle(), controls.getPolarAngle()]
       .map((v) => v.toFixed(3))
       .join('/')
@@ -968,24 +1106,117 @@ export function createWorld(
     const eye = camera.position.clone().sub(controls.target).add(target)
     return { target, eye, zoom: Math.min(controls.maxZoom, camera.zoom * amount) }
   }
+  function finishPassage(focus?: string) {
+    blend?.remove()
+    blend = undefined
+    horizon = 0
+    handoff = undefined
+    passage = arrival = null
+    locked = false
+    controls.enabled = true
+    dropSamples()
+    navigating(null)
+    if (focus) {
+      selected = focus
+      requestAnimationFrame(() => {
+        if (!disposed && !passage) labels.get(focus)?.focus({preventScroll:true})
+      })
+    }
+    changed()
+  }
+  function land() {
+    const {target,focus} = arrival!
+    arrival = null
+    tween(target, 640, () => finishPassage(focus))
+  }
+  function cancelTravel() {
+    if (!passage?.depart) return
+    const {original,source} = passage
+    const previous = horizon
+    flight = null
+    finishPassage(source)
+    horizon = previous
+    tween(original, 340, () => { horizon = 0 })
+  }
+  function escapeFlight(e: KeyboardEvent) {
+    if (e.key === 'Escape' && !dialogOpen && !e.defaultPrevented) cancelTravel()
+  }
+  function depart(source: string, title: string, target: CameraPose, urls: string[], done: () => void) {
+    gesture.cancel()
+    locked = true
+    const trip = passage = {original:pose(), source, altitude:items.find(i=>i.site.id===source)?.root.position.y ?? 0, forward:!!source, depart:true}
+    poses.set(map,trip.original)
+    navigating(title)
+    const assets: Promise<unknown>[] = urls.map(prepare)
+    const island = items.find(i=>i.site.id===source)?.site.island
+    if (island && !bare) assets.push(warmCoast(island,trip,urls[0]))
+    else if (source && !bare) assets.push(loadCrystals())
+    else if (!source && district && urls.length) assets.push(warmReturn(district.island,trip))
+    const approach = new Promise<void>(resolve => tween(target, source ? 740 : 480,resolve))
+    Promise.all([...assets,approach]).then(() => {
+      if (disposed || passage !== trip) return
+      controls.enabled = false
+      navigating(null)
+      handoff = done
+      changed()
+    }, () => {
+      if (disposed || passage !== trip) return
+      cancelTravel()
+      if (source) host.dataset.assetError = source
+    })
+  }
   function travel(id: string) {
-    if (locked || !items.some((i) => i.site.id === id)) return
+    const item = items.find(i=>i.site.id===id)
+    if (locked || passage || !item || dialogOpen) return
+    const {site,root} = item
+    if (site.terrain) {
+      const island = site.island ?? site.district?.island
+      const urls: string[] = []
+      if (island) {
+        urls.push(terrainURL(island.climate,island.landmark))
+        if (island.landmark) urls.push(studies[island.landmark][width<640 ? 1 : 0])
+      }
+      if (outer && island) parentModels.set(island.id,items.flatMap(i=>
+        i.site.island ? [overviewModels[i.site.island.landmark ?? i.site.island.climate]] : []))
+      const approach = zoomed(id, 1.65)
+      if (outer) {
+        // Aim just above the shore, along the user's current meridian.
+        const localScale = overviewScale * root.scale.x
+        const fit = Math.min((width-32)/30,(height-155)/24)/scale
+        approach.zoom = T.MathUtils.clamp(.83*fit/localScale,controls.minZoom,controls.maxZoom)
+        const off = approach.eye.clone().sub(approach.target)
+        const orbit = new T.Spherical().setFromVector3(off)
+        approach.target.y += .65*localScale
+        orbit.phi = T.MathUtils.lerp(orbit.phi,.86,.45)
+        approach.eye.copy(approach.target).add(off.setFromSpherical(orbit))
+      }
+      depart(id,site.title,approach,urls,()=>activate(id))
+      return
+    }
     locked = true
     const original = pose()
-    poses.set(map, original)
-    tween(zoomed(id, outer ? Math.max(1.05, Math.min(2.3, 1.54 / camera.zoom)) : 1.76), 360, () => {
-      if (!items.find((i) => i.site.id === id)?.site.terrain) {
-        apply(original)
-        locked = false
-      }
+    tween(zoomed(id, 1.42), 310, () => {
+      apply(original)
+      locked = false
+      labels.get(id)?.focus({preventScroll:true})
       activate(id)
     })
   }
   function ascend(done: () => void) {
+    if (passage?.depart) { cancelTravel(); return }
+    const interrupted = passage ? arrival?.target ?? flight?.to : undefined
+    if (passage) {
+      flight = null
+      finishPassage()
+    }
     if (locked) return
-    locked = true
-    poses.set(map, pose())
-    tween({ ...pose(), zoom: camera.zoom * 0.57 }, 300, done)
+    const layer = district?.island
+    const urls = layer && district?.region === undefined ? parentModels.get(layer.id) ?? [] : []
+    const target = home()
+    target.eye.copy(camera.position).sub(controls.target).add(target.target)
+    target.zoom *= district?.region === undefined ? .83 : .62
+    depart('', '上层地图', target, urls, done)
+    if (interrupted) poses.set(map,interrupted)
   }
   let paths: Atlas3DEdgeInput[] = []
   // One batch for the rock spines and plank trails. Never imply a prerequisite
@@ -1197,6 +1428,7 @@ export function createWorld(
         sky.style.translate = ''
         sky.style.scale = ''
       }
+      sky.style.transition = reduce.matches ? '' : 'opacity 680ms ease, filter 680ms ease, scale 680ms ease'
       sky.hidden = !outer && !profile
       sky.style.opacity = outer ? '1' : '.37'
       sky.style.filter = outer ? 'brightness(.73) saturate(1.15)' : ''
@@ -1215,8 +1447,8 @@ export function createWorld(
     }
     arrange()
     trails()
-    const target = restore ?? home()
-    if (entering && district && entering.rotation.y !== 0) {
+    const target = restore ? { ...restore, eye: restore.eye.clone() } : home()
+    if (entering && district) {
       target.eye
         .copy(from.eye)
         .sub(from.target)
@@ -1247,6 +1479,7 @@ export function createWorld(
           zoom: from.zoom * ratio,
         }
       } else if (leaving) {
+        floats.get(leaving)?.(reduce.matches || query.get('float') === 'off' || query.get('weather') === 'off' ? null : performance.now()/1000)
         const ratio = overviewScale * leaving.scale.x
         const global = from.target
           .clone()
@@ -1260,7 +1493,13 @@ export function createWorld(
         }
       } else if (former && fromDistrict && district) initialPose = from
       apply(initialPose)
-      tween(target, entering || leaving ? 540 : 400)
+      if (passage) {
+        passage.depart = false
+        controls.enabled = false
+        locked = true
+        horizon = outer && !reduce.matches ? 1 : 0
+        arrival = { target, focus: passage.forward ? undefined : 'map:' + (outer ? fromDistrict?.island.id : former) }
+      } else tween(target, 400)
     } else if (!flight) apply(target)
     viewChanged = !!restore
     changed()
@@ -1296,7 +1535,7 @@ export function createWorld(
   }
   let sampled = -Infinity
   function move(e: PointerEvent) {
-    if (gesture.active || flight || e.buttons || e.pointerType === 'touch') return
+    if (gesture.active || passage || flight || e.buttons || e.pointerType === 'touch') return
     if (e.timeStamp - sampled < 26 && Math.abs(e.movementX) + Math.abs(e.movementY) > 4) return
     sampled = e.timeStamp
 
@@ -1355,6 +1594,7 @@ export function createWorld(
   canvas.addEventListener('pointerleave', leave)
   const lost = () => fail('graphics')
   canvas.addEventListener('webglcontextlost', lost)
+  window.addEventListener('keydown', escapeFlight)
   document.addEventListener('visibilitychange', changed)
   reduce.addEventListener('change', changed)
   adjust()
@@ -1363,8 +1603,9 @@ export function createWorld(
     hover,
     travel,
     ascend,
+    cancelTravel,
     zoom(factor: number) {
-      if (!locked) {
+      if (!locked && !passage) {
         viewChanged = true
         tween(
           { ...pose(), zoom: T.MathUtils.clamp(camera.zoom * factor, controls.minZoom, controls.maxZoom) },
@@ -1373,13 +1614,13 @@ export function createWorld(
       }
     },
     overview() {
-      if (!locked) {
+      if (!locked && !passage) {
         viewChanged = true
         tween(home(true), 440)
       }
     },
     reset() {
-      if (!locked) {
+      if (!locked && !passage) {
         gesture.cancel()
         if (outer) {
           orientations.clear()
@@ -1391,6 +1632,9 @@ export function createWorld(
     },
     dispose() {
       disposed = true
+      blend?.remove()
+      dropSamples()
+      window.removeEventListener("keydown", escapeFlight)
       gesture.dispose()
       epoch++
       window.clearTimeout(ambient)

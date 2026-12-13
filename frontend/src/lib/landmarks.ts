@@ -7,7 +7,7 @@ import calf from '../asset-lab/models/L01-far.glb?url'
 import book from '../asset-lab/models/L02.glb?url'
 import pocket from '../asset-lab/models/L02-far.glb?url'
 
-const studies = { L01: [whale, calf], L02: [book, pocket] }
+export const studies = { L01: [whale, calf], L02: [book, pocket] }
 export type Study = keyof typeof studies
 
 // The two studies are preview-only. Only a local asset ID can select a model.
@@ -17,6 +17,7 @@ export function stageLandmark(
   sites: Pick<Atlas3DSiteInput,'status'>[],
   gained: boolean,
   refresh: () => void,
+  loader = new GLTFLoader(),
 ) {
   const explored = sites.filter((s) => s.status === 'explored' || s.status === 'complete').length
   const mastered = sites.filter((s) => s.status === 'complete').length
@@ -129,7 +130,7 @@ export function stageLandmark(
     pending = true
     let model: T.Group | undefined
     try {
-      model = (await new GLTFLoader().loadAsync(studies[id][Number(low)])).scene
+      model = (await loader.loadAsync(studies[id][Number(low)])).scene
       model.traverse((o) => {
         if (o instanceof T.Mesh) o.userData.unique = true
       })

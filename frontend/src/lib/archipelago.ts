@@ -179,7 +179,7 @@ export function relief(i: number, n: number, narrow: boolean) {
   return n === 1 ? 1.29 : n === 2 ? [1.24, 0.96][i] : [1.16, 0.85, 1.04, 0.95, 1.12, 1.03, 0.88, 1.08][i]
 }
 export const overviewScale = 0.321
-const models = { fjord, mesa, grove, L01: whale, L02: book }
+export const overviewModels = { fjord, mesa, grove, L01: whale, L02: book }
 const middle = { fjord: midIce, mesa: midMesa, grove: midGrove, L01: midWhale, L02: midCape }
 const full = { fjord: fullIce, mesa: fullMesa, grove: fullGrove, L01: fullGrove, L02: fullCape }
 export type Detail = 'near' | 'mid' | 'far' | 'horizon'
@@ -228,9 +228,10 @@ export async function overviewIsland(
   weather: boolean,
   detail: Detail,
   celebration?: { value: number },
+  loader = new GLTFLoader(),
 ) {
-  const source = detail === 'near' ? full : detail === 'mid' ? middle : models
-  const { scene } = await new GLTFLoader().loadAsync(source[island.landmark ?? island.climate])
+  const source = detail === 'near' ? full : detail === 'mid' ? middle : overviewModels
+  const { scene } = await loader.loadAsync(source[island.landmark ?? island.climate])
   scene.traverse((o) => {
     if (o instanceof T.Mesh) {
       o.userData.unique = true
