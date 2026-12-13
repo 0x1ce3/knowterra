@@ -1,3 +1,8 @@
+import type { RealmTheme } from './realm-themes'
+import folio from '../asset-lab/models/realm-folio.glb?url'
+import whale from '../asset-lab/models/realm-whale.glb?url'
+import loop from '../asset-lab/models/realm-loop.glb?url'
+import seedPod from '../asset-lab/models/realm-seed.glb?url'
 import { innerLandscape, motes, perch, threshold, type Realm } from './inner-landscape'
 import { radius } from './world-recipe'
 import { mountedWonder } from '../asset-lab/wonders'
@@ -51,6 +56,7 @@ import type { Atlas3DSiteInput, Atlas3DEdgeInput } from './atlas-3d-scene'
 import { Parts, seeded, tau } from '../asset-lab/parts'
 
 export type Site = Atlas3DSiteInput & {
+  theme?: RealmTheme
   realm?: Realm
   gateway?: Realm
   island?: Island
@@ -341,7 +347,8 @@ export function createWorld(
   }
   // Retain at most one previous inner space, never a second render loop.
   // Dynamic routes and reward effects are always rebuilt from current progress.
-  type Shell = { key:string; floor:T.Group; entries:T.Object3D[]; clock:{value:number}; dust:ReturnType<typeof motes> }
+  const themeURLs: Partial<Record<RealmTheme,string>> = { folio, whale, loop, seed:seedPod }
+  type Shell = { animate?: (t:number)=>void; key:string; floor:T.Group; entries:T.Object3D[]; clock:{value:number}; dust:ReturnType<typeof motes> }
   let lastShell:Shell|undefined
   let incoming:Shell|undefined
   let activeShell:Shell|undefined
@@ -361,19 +368,64 @@ export function createWorld(
         const seed = Array.from(map).reduce((n, c) => Math.imul(n, 31) + c.charCodeAt(0), coast.seed)
         const accent = coast.habitat === 'ember' || coast.habitat === 'autumn' ? '#ff9861'
           : coast.habitat === 'dream' || coast.habitat === 'sakura' ? '#ff9ad8' : '#72e9f9'
-        const key=JSON.stringify([map,realm,seed,accent,coast.climate,
+        const theme=items[0]?.site.theme
+        const key=JSON.stringify([map,realm,theme,seed,accent,coast.climate,
           items.map(({site:s})=>[s.id,s.gateway,s.family,s.status,s.order,s.next])])
-        if(incoming?.key===key){
+        if(incoming?.key===key && (!theme || incoming.floor.name===theme)){
           activeShell=incoming
           incoming=undefined
         }else{
           release(incoming)
           incoming=undefined
-          const dust=motes(realm,seed), timer={value:0}, floor=new T.Group()
-          floor.add(innerLandscape(realm,seed,accent,timer),dust)
+          const url=theme && themeURLs[theme]
+          const model=url ? await loader.loadAsync(url).then(g=>g.scene).catch(()=>{
+            console.warn('主题资源未加载，使用原生场景', theme)
+            return undefined
+          }) : undefined
+          model?.traverse(o=>{
+            if(o instanceof T.Mesh){
+              o.userData.unique=true
+              o.material.side=T.DoubleSide
+              o.material.roughness=.74
+              o.material.metalness=.07
+              o.material.flatShading=true
+            }
+          })
+          if(disposed || token!==epoch){
+            if(model)freeInstance(model)
+            return
+          }
+          const dust=motes(model?'sanctuary':realm,seed), timer={value:0}, floor=new T.Group()
+          floor.add(model ?? innerLandscape(realm,seed,accent,timer),dust)
+          floor.name=model && theme ? theme : realm==='region'?'falls':'altar'
+          const driftMesh=model?.getObjectByName('Drift')
+          const swimmer=model?.getObjectByName('Whale')
+          const heart=model?.getObjectByName('Heart')
+          const orbit=model?.getObjectByName('Orbit')
+          function animate(t:number){
+            if(driftMesh){
+              driftMesh.position.y=.19*Math.sin(t*1.26)
+              driftMesh.position.x=.36*Math.sin(t*.78)
+              driftMesh.rotation.z=.037*Math.sin(t*.96)
+            }
+            if(swimmer){
+              swimmer.position.y=.24*Math.sin(t*.81)
+              swimmer.rotation.z=.049*Math.cos(t*.81)
+            }
+            if(heart)heart.position.y=.145*Math.sin(t*1.64)
+            if(orbit){
+              orbit.rotation.y=.054*Math.sin(t*.84)
+              orbit.position.y=.17*Math.sin(t*1.43)
+            }
+          }
           const entries=items.map(({site})=>site.gateway ? threshold(site.gateway,lit(site.status),timer)
             : riverCrystal(site,site.district!.index,coast.climate,models))
-          activeShell={key,floor,entries,clock:timer,dust}
+          activeShell={animate,key,floor,entries,clock:timer,dust}
+        }
+        host.dataset.theme=activeShell.floor.name
+        if(sky){
+          const tint:Record<string,number>={folio:-32,whale:-8,loop:53,seed:-60,falls:-30,altar:54}
+          sky.style.filter='hue-rotate('+tint[activeShell.floor.name]+'deg)'
         }
         clock=activeShell.clock
         drift=activeShell.dust
@@ -672,6 +724,7 @@ export function createWorld(
         celebrate(now)
       else lastBurstFrame = 0
       if (drift && clock){
+        activeShell?.animate?.(clock.value)
         drift.position.y=.16*Math.sin(clock.value*1.65)
         drift.rotation.y=realm==='region'?.012*Math.cos(clock.value):clock.value*.068
       }
@@ -1255,6 +1308,7 @@ export function createWorld(
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
     host.dataset.routes = String(roads.filter((r) => r.line.visible).length)
     host.dataset.frames = String(renderer.info.render.frame)
+    host.dataset.triangles = String(renderer.info.render.triangles)
     host.dataset.draws = String(renderer.info.render.calls)
     host.dataset.resources = [
       renderer.info.memory.geometries,
@@ -1553,6 +1607,7 @@ export function createWorld(
     ground = tone
     district = sites[0]?.district
     realm = sites[0]?.realm
+    delete host.dataset.theme
     host.dataset.realm = realm ?? (district ? "continent" : "world")
     outer = sites.some((s) => s.island) && sites.every((s) => s.terrain)
     const profile = district?.island

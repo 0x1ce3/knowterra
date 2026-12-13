@@ -1,3 +1,4 @@
+import { chooseRealm, themes } from '@/lib/realm-themes'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Compass, Route } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -437,6 +438,10 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const region = island && path.length > 2
     ? island.slots[path[1].children.findIndex(child => child.id === path[2].id)] : undefined
   const realm = region === undefined ? undefined : current.children.length ? 'region' : 'sanctuary'
+  const [themeOverrides,setThemeOverrides] = useState<Record<string,string>>({})
+  const themeKey=JSON.stringify([project.id,current.id])
+  const theme=realm && island ? chooseRealm(realm,project.id,path.at(-2)?.id ?? '',current.id,
+    island.habitat ?? island.climate,themeOverrides[themeKey] ?? new URLSearchParams(location.search).get(realm+'Theme')) : undefined
   const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
   const overviewOnHud = new Set(scope.overviewIds.filter(id => !scope.visibleIds.includes(id)))
@@ -489,7 +494,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         kit: saved?.choices,
         island: current === root ? livingIslands.get(map.id) : undefined,
         district: island ? { island, region, index } : undefined,
-        realm,
+        realm, theme,
         gateway: island ? (map.children.length ? 'region' : 'sanctuary') : undefined,
         terrain: true,
         biome: childBiome,
@@ -529,7 +534,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         id,
         title: entry.node.title,
         district: island ? { island, region, index: childCount + index } : undefined,
-        realm,
+        realm, theme,
         terrain: false,
         order: output && traversal && !compareOrders && traversal.mode === 'orders' ? traversal.default_order : undefined,
         family: compareOrders || contrast ? 'K05' : applied ? 'K06'
@@ -564,7 +569,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
 
     return { sites3D: nextSites, edges3D: [...edgeMap.values()], actions: nextActions }
-  }, [livingIslands, islands, island, region, realm, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
+  }, [livingIslands, islands, island, region, realm, theme, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
 
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()
@@ -660,6 +665,24 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                   })}
                 </CollapsibleContent>
               </Collapsible>}
+              {realm && <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs text-sky-100">
+                  <span>{realm==='region'?'地区':'秘境'}主题 · 仅本次预览</span>
+                  {themeOverrides[themeKey] && <Button size="sm" variant="link" className="h-6 text-xs text-sky-200"
+                    onClick={()=>setThemeOverrides(previous=>{
+                      const next={...previous}
+                      delete next[themeKey]
+                      return next
+                    })}>还原</Button>}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {Object.entries(themes[realm]).map(([id,label])=><Button key={id} size="sm"
+                    className="h-7 px-2 text-xs" variant={theme===id?'secondary':'ghost'}
+                    aria-pressed={theme===id} onClick={()=>setThemeOverrides(prev=>({...prev,[themeKey]:id}))}>
+                    {theme===id && <Check className="size-3" />}{label}
+                  </Button>)}
+                </div>
+              </div>}
               {previewIsland && <div className="space-y-1">
                 <div className="space-y-1.5 border-b border-sky-200/15 pb-2 text-xs text-sky-100">
                   <div className="flex items-center justify-between">
