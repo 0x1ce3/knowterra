@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, ChevronDown, Compass, Route } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Compass, Route } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -386,6 +386,11 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     return result
   }, [islands, root, scopes, mapMetrics, project.progress])
   const island = livingIslands.get(path[1]?.id ?? '')
+  const [previewId, setPreviewId] = useState('')
+  // Only the preview controls use this fallback. The world itself has no district.
+  const previewIsland = island ?? (path.length === 1 && root.children.every(m => livingIslands.has(m.id))
+    ? livingIslands.get(previewId) ?? livingIslands.get(root.children[0]?.id)
+    : undefined)
   const region = island && path.length > 2
     ? island.slots[path[1].children.findIndex(child => child.id === path[2].id)] : undefined
   const climate = island?.climate ?? forcedClimate
@@ -545,7 +550,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       </Suspense>
 
       <div className="terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-4">
-        <Card className="terra-glass pointer-events-auto dark max-h-[32dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2 text-slate-100 sm:max-h-[46dvh] sm:w-fit sm:max-w-lg sm:px-3 sm:py-2">
+        <Card className="terra-glass pointer-events-auto dark max-h-[42dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2 text-slate-100 sm:max-h-[66dvh] sm:w-fit sm:max-w-lg sm:px-3 sm:py-2">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <nav className="flex min-w-0 flex-1 items-center gap-0.5" aria-label="地图层级">
               {path.length > 1 && <Button size="icon-sm" variant="ghost" className="size-7 shrink-0" aria-label="返回上层地图"
@@ -571,7 +576,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                 aria-expanded={hudExpanded}
                 onClick={() => setHudExpanded(open => !open)}
               >
-                <span>{hudExpanded ? '收起' : '导览'}</span>
+                <span>{hudExpanded ? '收起' : previewIsland ? '导览 · 换景' : '导览'}</span>
                 <ChevronDown className={`size-3 transition-transform ${hudExpanded ? 'rotate-180' : ''}`} aria-hidden="true" />
               </Button>
             </div>
@@ -591,37 +596,54 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     className="h-1 bg-emerald-950 [&_[data-slot=progress-indicator]]:bg-emerald-400" />
                 </div>
               </div>
-              {island && path.length === 2 && <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs text-sky-100">
-                  <span>地貌预览 · 仅本次</span>
-                  {localTerrain[island.id] && <Button size="sm" variant="link" className="h-6 text-xs text-sky-200"
+              {previewIsland && <div className="space-y-1">
+                {!island && <div className="grid grid-cols-2 gap-1" role="group" aria-label="选择预览大陆">
+                  {root.children.map(map => livingIslands.has(map.id) &&
+                    <Button key={map.id} size="sm" variant="outline" title={map.title}
+                      aria-pressed={previewIsland.id === map.id}
+                      className="h-8 min-w-0 justify-start px-2 text-xs aria-pressed:border-sky-300 aria-pressed:bg-sky-900"
+                      onClick={() => setPreviewId(map.id)}>
+                      {previewIsland.id === map.id && <Check aria-hidden="true" className="size-3 text-sky-200" />}
+                      <span className="truncate">{map.title}</span>
+                    </Button>)}
+                </div>}
+                <div className="flex h-6 items-center justify-between text-xs text-sky-100">
+                  <span>地貌 · {terrainLabels[previewIsland.relief ?? previewIsland.climate]}</span>
+                  {localTerrain[previewIsland.id] && <Button size="sm" variant="link" className="h-6 text-xs text-sky-200"
                     onClick={() => setLocalTerrain(previous => {
                       const copy = {...previous}
-                      delete copy[island.id]
+                      delete copy[previewIsland.id]
                       return copy
                     })}>还原</Button>}
                 </div>
                 <div className="grid grid-cols-4 gap-1">
                   {Object.entries(terrainLabels).map(([key,name]) =>
-                    <Button size="sm" key={key} variant="outline" className="h-7 px-1 text-xs aria-pressed:bg-sky-800"
-                      aria-pressed={key === (island.relief ?? island.climate)}
-                      onClick={() => setLocalTerrain(previous => ({...previous,[island.id]:key}))}>{name}</Button>)}
+                    <Button size="sm" key={key} variant="outline" className="h-7 gap-0.5 px-0 text-xs aria-pressed:border-sky-300 aria-pressed:bg-sky-800"
+                      aria-pressed={key === (previewIsland.relief ?? previewIsland.climate)}
+                      onClick={() => setLocalTerrain(previous => ({...previous,[previewIsland.id]:key}))}>
+                      {key === (previewIsland.relief ?? previewIsland.climate) && <Check aria-hidden="true" className="size-3 text-sky-200" />}
+                      {name}
+                    </Button>)}
                 </div>
-                <div className="flex items-center justify-between text-xs text-sky-100">
-                  <span>生态预览 · 仅本次</span>
-                  {localHabitat[island.id] && <Button variant="link" size="sm" className="h-6 text-xs text-sky-200"
+                <div className="flex h-6 items-center justify-between text-xs text-sky-100">
+                  <span>生态 · {previewIsland.habitat ? habitats[previewIsland.habitat] : '原生'}</span>
+                  {localHabitat[previewIsland.id] && <Button variant="link" size="sm" className="h-6 text-xs text-sky-200"
                     onClick={() => setLocalHabitat(previous => {
                       const copy = {...previous}
-                      delete copy[island.id]
+                      delete copy[previewIsland.id]
                       return copy
                     })}>还原生态</Button>}
                 </div>
                 <div className="grid grid-cols-3 gap-1">
                   {(Object.keys(habitats) as Habitat[]).map(key =>
-                    <Button size="sm" key={key} variant="outline" className="h-7 px-1 text-xs aria-pressed:bg-sky-800"
-                      aria-pressed={key === island.habitat}
-                      onClick={() => setLocalHabitat(previous => ({...previous,[island.id]:key}))}>{habitats[key]}</Button>)}
+                    <Button size="sm" key={key} variant="outline" className="h-7 gap-0.5 px-0 text-xs aria-pressed:border-sky-300 aria-pressed:bg-sky-800"
+                      aria-pressed={key === previewIsland.habitat}
+                      onClick={() => setLocalHabitat(previous => ({...previous,[previewIsland.id]:key}))}>
+                      {key === previewIsland.habitat && <Check aria-hidden="true" className="size-3 text-sky-200" />}
+                      {habitats[key]}
+                    </Button>)}
                 </div>
+                <p className="text-[11px] text-slate-400">仅预览当前大陆，刷新后还原</p>
               </div>}
               {metrics.weakCount > 0 && <WeakBadge count={metrics.weakCount} />}
               {current.route && <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">
