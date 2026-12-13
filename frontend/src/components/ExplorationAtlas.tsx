@@ -1,6 +1,8 @@
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Compass, Route } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Input } from '@/components/ui/input'
+import { clearance, composeWorld, edition } from '@/lib/world-recipe'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -299,14 +301,33 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const [localWonder, setLocalWonder] = useState<Record<string, Wonder | null>>({})
   const [localHabitat, setLocalHabitat] = useState<Record<string, Habitat>>({})
   const [localTerrain, setLocalTerrain] = useState<Record<string, string>>({})
-  const islands = useMemo(() => {
+  const [code,setCode]=useState(()=>preview.get('worldSeed')?.trim().slice(0,48) ?? '')
+  const [draft,setDraft]=useState(code)
+  const [missing,setMissing]=useState<Set<string>>(()=>new Set())
+  const unavailable=useCallback((key:string)=>setMissing(prev=>prev.has(key)?prev:new Set([...prev,key])),[])
+  function remix(next:string) {
+    const value=next.trim().slice(0,48)
+    setCode(value); setDraft(value)
+    setLocalTerrain({}); setLocalWonder({}); setLocalHabitat({}); setLayers({})
+    const url=new URL(location.href)
+    if(value) {
+      url.searchParams.set('worldSeed',value)
+      url.searchParams.set('project',project.id)
+    } else url.searchParams.delete('worldSeed')
+    history.replaceState(history.state,'',url)
+  }
+  const recipe = useMemo(() => {
     const params = new URLSearchParams(window.location.search)
     const enabled = params.get('archipelago') ?? '1'
     if (!world || enabled !== '1' || ['clay', 'meadow'].includes(params.get('terrain') ?? '')) return undefined
-    const result = planIslands(root, scopes, params, project.id, atlas)
+    return composeWorld(planIslands(root, scopes, params, project.id, atlas),code,missing)
+  }, [root, scopes, project.id, world, atlas, code, missing])
+  const islands = useMemo(() => {
+    if(!recipe) return
+    const result = new Map(recipe.islands)
     for (const [id, key] of Object.entries(localTerrain)) {
       const base = result.get(id)
-      if (!base) continue
+      if (!base || (code && missing.has(key))) continue
       const relief = Object.hasOwn(landforms,key) ? key as keyof typeof landforms : undefined
       const climate = relief ? landforms[relief] : key as 'grove' | 'fjord' | 'mesa'
       result.set(id,{...base,relief,climate,landmark:undefined})
@@ -321,10 +342,18 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       const next = assembleIsland(base, choice, custom)
       if (custom && Object.hasOwn(custom,'wall') && !custom.wall) delete next.wall
       if (custom && Object.hasOwn(custom,'vista') && !custom.vista) delete next.vista
+      if (custom && Object.hasOwn(custom,'air') && !custom.air) delete next.air
+      if (custom && Object.hasOwn(custom,'flora') && !custom.flora) delete next.flora
+      if(localTerrain[id] || Object.hasOwn(localWonder,id)) delete next.wonderScale
+      if(next.composed && next.wonder){
+        const size=clearance(next.relief??next.climate,next.wonder,next)
+        if(size<.58 || missing.has(next.wonder)) delete next.wonder
+        else next.wonderScale=size
+      }
       result.set(id, next)
     }
     return result
-  }, [world, atlas, root, scopes, project.id, localTerrain, localHabitat, localWonder, layers])
+  }, [recipe, code, missing, localTerrain, localHabitat, localWonder, layers])
 
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(current, scope, project, entries, current.id === root.id),
@@ -549,6 +578,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       >
         <Atlas3DCanvas
           ref={atlasRef}
+          {...(code ? {onUnavailable:unavailable} : {})}
           {...(atlas ? { ground: climate === 'fjord' ? 'C02' : climate === 'mesa' ? 'C04' : climate === 'grove' ? 'C01' : currentKit?.ground, gains: activeFeedback?.gains } : {})}
           mapId={current.id}
           depth={path.length}
@@ -607,6 +637,28 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                 </div>
               </div>
               {previewIsland && <div className="space-y-1">
+                <div className="space-y-1.5 border-b border-sky-200/15 pb-2 text-xs text-sky-100">
+                  <div className="flex items-center justify-between">
+                    <span>世界种子</span>
+                    <Button size="sm" variant="link" className="h-6 px-1 text-xs text-sky-200"
+                      onClick={()=>remix('')}>还原课程</Button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Input aria-label="世界种子" maxLength={48} placeholder="输入种子" value={draft}
+                      className="h-8 min-w-0 flex-1 text-xs" onChange={e=>setDraft(e.target.value)}
+                      onKeyDown={e=>{if(e.key==='Enter' && !e.nativeEvent.isComposing && draft.trim()) remix(draft)}} />
+                    <Button size="sm" variant="outline" className="h-8 px-2 text-xs"
+                      disabled={!draft.trim()} onClick={()=>remix(draft)}>复现</Button>
+                    <Button size="sm" className="h-8 px-2 text-xs"
+                      onClick={()=>remix(crypto.getRandomValues(new Uint32Array(1))[0].toString(36))}>随机世界</Button>
+                  </div>
+                  {code && <div className="max-w-64 break-all text-[11px] text-sky-200/80" data-edition={edition}>
+                    当前种子 · {code} · 已写入链接
+                    {missing.size>0 && <div>部分模型不可用，已重新搭配</div>}
+                    {recipe?.audit.filter(a=>a.id===previewIsland.id && a.reasons.length>0)
+                      .map(a=><div key={a.id}>{a.reasons.join(' · ')}</div>)}
+                  </div>}
+                </div>
                 {!island && <div className="grid grid-cols-2 gap-1" role="group" aria-label="选择预览大陆">
                   {root.children.map(map => livingIslands.has(map.id) &&
                     <Button key={map.id} size="sm" variant="outline" title={map.title}
@@ -629,6 +681,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                 <div className="grid grid-cols-4 gap-1">
                   {Object.entries(terrainLabels).map(([key,name]) =>
                     <Button size="sm" key={key} variant="outline" className="h-7 gap-0.5 px-0 text-xs aria-pressed:border-sky-300 aria-pressed:bg-sky-800"
+                      disabled={!!code && missing.has(key)}
                       aria-pressed={key === (previewIsland.relief ?? previewIsland.climate)}
                       onClick={() => setLocalTerrain(previous => ({...previous,[previewIsland.id]:key}))}>
                       {key === (previewIsland.relief ?? previewIsland.climate) && <Check aria-hidden="true" className="size-3 text-sky-200" />}
@@ -679,13 +732,14 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                     </Button>
                     {(Object.keys(wonders) as Wonder[]).map(id =>
                       <Button key={id} variant="outline" size="sm" className="h-7 gap-0.5 px-0 text-xs aria-pressed:bg-sky-800"
+                        disabled={!!code && (missing.has(id) || clearance(previewIsland.relief??previewIsland.climate,id,previewIsland)<.58)}
                         aria-pressed={previewIsland.wonder === id}
                         onClick={() => setLocalWonder(prev => ({...prev,[previewIsland.id]:id}))}>
                         {previewIsland.wonder === id && <Check className="size-3" />}
                         {wonders[id]}
                       </Button>)}
                 </div>
-                <p className="text-[11px] text-slate-400">仅预览当前大陆，刷新后还原</p>
+                <p className="text-[11px] text-slate-400">手动微调仅本次有效，切换种子或刷新后还原</p>
               </div>}
               {metrics.weakCount > 0 && <WeakBadge count={metrics.weakCount} />}
               {current.route && <p className="flex items-start gap-2 text-xs leading-relaxed text-slate-300">

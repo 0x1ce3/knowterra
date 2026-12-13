@@ -1,3 +1,4 @@
+import { radius } from './world-recipe'
 import { mountedWonder } from '../asset-lab/wonders'
 import { flightStep, bearing, magnification } from './atlas-flight'
 import { clearingLight } from './clearing-light'
@@ -31,7 +32,7 @@ import { clearingFor } from './island-plan'
 import { folioTree, loadCrystals, riverCrystal } from './grove'
 import fjordURL from '../asset-lab/models/fjord.glb?url'
 import mesaURL from '../asset-lab/models/mesa.glb?url'
-import climates from '../asset-lab/models/climates.json'
+import climates from '../asset-lab/models/climates.json' with { type: 'json' }
 import { skyRiver } from './sky-river'
 import { atmosphere } from './atmosphere'
 import { stageLandmark, studies } from './landmarks'
@@ -39,7 +40,7 @@ import paperURL from '../asset-lab/models/paper-cape.glb?url'
 import groveURL from '../asset-lab/models/grove.glb?url'
 import meadowURL from '../asset-lab/models/meadow.glb?url'
 import valleyURL from '../asset-lab/models/valley.glb?url'
-import valley from '../asset-lab/models/valley.json'
+import valley from '../asset-lab/models/valley.json' with { type: 'json' }
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { catalogue, freeInstance } from '../asset-lab/studio'
 import { animateScenery } from '../asset-lab/scenery'
@@ -100,6 +101,7 @@ export function createWorld(
   fail: (reason: 'graphics' | 'asset') => void,
   inspect: (id: string | null) => void,
   navigating: (title: string | null) => void,
+  unavailable: (key:string)=>void,
 ) {
   const surface = document.createElement('canvas')
   const context = surface.getContext('webgl2', { alpha: true, antialias: true })
@@ -320,6 +322,7 @@ export function createWorld(
     waitingForGround = true
     try {
       const crystals = grove && !bare ? loadCrystals() : undefined
+      const coast=district?.island
       const { scene: model } = await loader.loadAsync(
         district?.island.relief ? surfaceModels[district.island.relief] : variant === 'fjord'
           ? fjordURL
@@ -332,8 +335,15 @@ export function createWorld(
               : meadow
                 ? meadowURL
                 : valleyURL,
-      )
+      ).catch(error=>{
+        if(coast?.composed && !disposed && token===epoch) {
+          unavailable(coast.relief ?? coast.climate)
+          return null
+        }
+        throw error
+      }) ?? {scene:null}
       const models = await crystals
+      if(!model) return
       model.traverse((o) => {
         if (o instanceof T.Mesh) o.userData.unique = true
       })
@@ -395,7 +405,11 @@ export function createWorld(
       } else if (district?.island.wonder) {
         const island = district.island
         const main = await mountedWonder(island, clock ?? {value:0}, false, island.ecology?.mastery)
-          .catch(() => new T.Group().add(folioTree()))
+          .catch(() => {
+            if(!island.composed) return new T.Group().add(folioTree())
+            if(!disposed && token===epoch) unavailable(island.wonder!)
+            return new T.Group()
+          })
         if (disposed || token !== epoch) {
           freeInstance(main)
           return
@@ -709,6 +723,18 @@ export function createWorld(
         floats.set(root, placeCoast(root, site.id, seed))
         root.scale.setScalar(site.island ? relief(slot % count, count, width < 640) : 1)
       })
+      // Bound each silhouette by half the nearest horizontal distance.
+      // Only shrink the wide coasts. Authored camera poses and drift stay intact.
+      if(items.length>1) for(const item of items){
+        const coast=item.site.island
+        if(!coast?.composed) continue
+        const {x,z}=item.root.position
+        let gap=Infinity
+        for(const other of items) if(item!==other)
+          gap=Math.min(gap,Math.hypot(x-other.root.position.x,z-other.root.position.z))
+        const limit=(gap-.24)/(2*overviewScale*radius[coast.relief??coast.climate])
+        item.root.scale.setScalar(Math.min(item.root.scale.x,limit))
+      }
       if (items.length)
         wildlife.route(
           items.map((item) => item.root),
@@ -795,6 +821,7 @@ export function createWorld(
     const token = epoch
     item.busy = true
     const { site, root } = item
+    let replacing=false
     try {
       const obj = site.island
         ? await overviewIsland(
@@ -804,6 +831,10 @@ export function createWorld(
             detail,
             bursts.get(site.island.id),
             loader,
+            key=>{
+              replacing=true
+              if(!disposed && token===epoch) unavailable(key)
+            },
           )
         : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
             status: site.status,
@@ -826,6 +857,7 @@ export function createWorld(
       if (site.island) item.detail = detail
     } catch {
       if (token === epoch && !disposed) {
+        if(replacing) return
         item.failed = true
         if (site.island && item.detail) {
           host.dataset.lodError = site.id

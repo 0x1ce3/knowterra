@@ -1,7 +1,7 @@
 import * as T from 'three'
 import type { Site } from './world-view'
 import { clearingFor } from './island-plan'
-import surfaces from '../asset-lab/models/landforms.json'
+import surfaces from '../asset-lab/models/landforms.json' with { type: 'json' }
 import { directions, lit } from './study-route'
 
 // One transparent batch per district. CPU work (including surface probes)

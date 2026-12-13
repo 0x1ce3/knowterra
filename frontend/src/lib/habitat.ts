@@ -3,7 +3,7 @@ import { dressCliff, addVista } from './cliff'
 import * as T from 'three'
 import { animateSurface, cloudFalls } from './coast-effects'
 import { Parts, seeded, tau, type Point } from '../asset-lab/parts'
-import planting from '../asset-lab/models/planting.json'
+import planting from '../asset-lab/models/planting.json' with { type: 'json' }
 import type { Island, Habitat } from './island-plan'
 
 function palette(rock:string, grass:string, water:string, shade:string, leaf:string, light:string, air:string) {

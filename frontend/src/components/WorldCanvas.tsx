@@ -12,6 +12,7 @@ import type { AtlasBiome } from '@/lib/atlas-biomes'
 import type { Recipe } from '@/asset-lab/recipe'
 
 type Props = {
+  onUnavailable?: (key:string)=>void
   gains?: ReadonlyMap<string, unknown>
   sites: Site[]
   edges: Atlas3DEdgeInput[]
@@ -32,12 +33,14 @@ const weather = {
   C08: ['#544880', '#161838', '#a299d5'],
 }
 export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
-  { sites, edges, onOpenSite, mapId, ground, gains },
+  { sites, edges, onOpenSite, mapId, ground, gains, onUnavailable },
   ref,
 ) {
   const host = useRef<HTMLDivElement>(null)
   const labels = useRef(new Map<string, HTMLButtonElement>())
   const engine = useRef<ReturnType<typeof createWorld> | null>(null)
+  const unavailable=useRef(onUnavailable)
+  unavailable.current=onUnavailable
   const open = useRef(onOpenSite)
   open.current = onOpenSite
   const [fallback, setFallback] = useState<'graphics' | 'asset' | null>(null)
@@ -107,6 +110,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
         setFallback,
         setFocus,
         setDestination,
+        key=>unavailable.current?.(key),
       )
     } catch {
       setFallback('graphics')

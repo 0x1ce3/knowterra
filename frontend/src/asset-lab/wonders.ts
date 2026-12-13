@@ -91,7 +91,7 @@ export async function mountedWonder(island: Island, time: {value:number}, far: b
   const model = await loadWonder(island.wonder!, time, far, mastery ?? 0)
   const [x,y,z,scale] = mounts[island.relief ?? island.climate]
   model.position.set(x,y,z)
-  model.scale.setScalar(scale)
+  model.scale.setScalar(island.wonderScale ?? scale)
   model.rotation.y = .17
   return model
 }

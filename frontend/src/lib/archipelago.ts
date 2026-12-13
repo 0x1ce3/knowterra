@@ -19,8 +19,8 @@ import midWhale from '../asset-lab/models/atlas-mid-L01.glb?url'
 import midCape from '../asset-lab/models/atlas-mid-L02.glb?url'
 import { Parts } from '../asset-lab/parts'
 
-import climates from '../asset-lab/models/climates.json'
-import valley from '../asset-lab/models/valley.json'
+import climates from '../asset-lab/models/climates.json' with { type: 'json' }
+import valley from '../asset-lab/models/valley.json' with { type: 'json' }
 import fjord from '../asset-lab/models/atlas-fjord.glb?url'
 import mesa from '../asset-lab/models/atlas-mesa.glb?url'
 import grove from '../asset-lab/models/atlas-grove.glb?url'
@@ -37,7 +37,7 @@ import farcaldera from '../asset-lab/models/atlas-caldera.glb?url'
 import farlagoon from '../asset-lab/models/atlas-lagoon.glb?url'
 import farspine from '../asset-lab/models/atlas-spine.glb?url'
 import farbloom from '../asset-lab/models/atlas-bloom.glb?url'
-import surfaces from '../asset-lab/models/landforms.json'
+import surfaces from '../asset-lab/models/landforms.json' with { type: 'json' }
 
 export const surfaceModels = {crescent, caldera, lagoon, spine, bloom}
 const capePads = valley.anchors.map(([x, y, z]) => [-x, y, z])
@@ -245,11 +245,15 @@ export async function overviewIsland(
   detail: Detail,
   celebration?: { value: number },
   loader = new GLTFLoader(),
+  unavailable?: (key:string)=>void,
 ) {
   const source = detail === 'near' ? full : detail === 'mid' ? middle : overviewModels
   const { scene } = await loader.loadAsync(island.relief
     ? (detail === 'near' ? surfaceModels : overviewModels)[island.relief]
-    : source[island.landmark ?? island.climate])
+    : source[island.landmark ?? island.climate]).catch(error=>{
+      if(island.composed) unavailable?.(island.relief ?? island.climate)
+      throw error
+    })
   scene.traverse((o) => {
     if (o instanceof T.Mesh) {
       o.userData.unique = true
@@ -276,7 +280,8 @@ export async function overviewIsland(
     try {
       scene.add(await mountedWonder(island, weather ? clock : {value:0}, detail !== 'near', island.ecology?.mastery))
     } catch {
-      scene.add(folioTree())
+      if (island.composed) unavailable?.(island.wonder)
+      else scene.add(folioTree())
     }
   }
   if (detail === 'horizon') {

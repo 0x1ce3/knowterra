@@ -31,6 +31,8 @@ export const sockets = {
 } as const
 export type Layers = { wall?: Wall; vista?: Vista; flora?: Habitat; falls?: boolean; air?: Habitat }
 export type Island = Layers & {
+  composed?: boolean
+  wonderScale?: number
   wonder?: Wonder
   habitat?: Habitat
   relief?: Landform
