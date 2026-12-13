@@ -52,18 +52,32 @@ def petal(p,axis,width,arch,dark,tint):
     rows=[]
     for i in range(11):
         t=i/10
-        w=sin(pi*t)**.78+.008
+        w=sin(pi*t)**(.53 if name=='seed' else .78)+.008
         center=p+v*t+V((0,0,arch*sin(pi*t)))
         rows.append([vertex(center+width*w*(k*u+V((0,0,h))),color) for k,h,color in [
             (-1,0,tint),(0,-.18,dark),(1,0,tint),(.45,.14,tint),(0,.34,light),(-.45,.14,dark)]])
     loft(rows)
+
+def bake_shade(mesh,tint):
+    # Short-range sky occlusion, no runtime shadow maps.
+    from mathutils.bvhtree import BVHTree
+    tree=BVHTree.FromPolygons(pts,faces)
+    rays=[V((cos(i*2.4),sin(i*2.4),.25+i*.16)).normalized() for i in range(12)]
+    mesh.update()
+    for v,col,c in zip(mesh.vertices,tint.data,colors):
+        occ=0
+        for ray in rays:
+            distance=tree.ray_cast(v.co+ray*.013,ray,1.12)[3]
+            if distance is not None:occ+=1-distance/1.12
+        strength=min(.31,.038*occ)
+        col.color_srgb=(*[(channel/255)**.94*(1-strength*t) for channel,t in zip(c,(1,.94,.71))],1)
 
 def batch(name):
     mesh=bpy.data.meshes.new(name)
     mesh.from_pydata(pts,[],faces)
     mesh.validate()
     tint=mesh.color_attributes.new(name='Color',type='BYTE_COLOR',domain='POINT')
-    for target,c in zip(tint.data,colors):target.color_srgb=(*[i/255 for i in c],1)
+    bake_shade(mesh,tint)
     mesh.materials.append(mat)
     bpy.context.collection.objects.link(bpy.data.objects.new(name,mesh))
     pts.clear()
@@ -222,9 +236,16 @@ def loop():
             if i<6:
                 for dz,r,c in [(0,.19,'8d86d1'),(.19,.052,gold)]:
                     pipe([at(a+.361*t,h+.31*t+.91*sin(t*pi)**.58+dz) for t in [j/16 for j in range(17)]],r,c,7)
-        for i in range(11):
-            p=(s*(6.42+.57*sin(.46*i)),1.8-i*.58,2.35-i*.31)
-            spin(p,[(-.28,.5,'504085'),(-.06,.52,gold),(0,.51,'c0dfee')],4)
+        # Each gallery meets the ribbon at its extremum via a curved landing.
+        for j in range(4):
+            a=s*pi/2+(j-1.5)*.17
+            x,y,z=rail(a)
+            spin((x,y,0),[(-.84,.13,'513874'),(.09,.35,'8678bf'),(.2,.25,gold),
+                (z*.54,.14,'bba8ec'),(z*.73,.27,'e4ccff'),(z*.82,.39,gold),(z,.44,'66539f')],10)
+        stairs=[(s*(6.73+.73*sin(pi*i/13)),4.52-i*.65,2.21-i*.18) for i in range(14)]
+        pipe([V(p)+V((0,0,-.25)) for p in stairs],.21,'8466b0',8)
+        for p in stairs:
+            spin(p,[(-.28,.5,'504085'),(-.06,.52,gold),(0,.51,'c0dfee')],8)
     for j in range(8):
         a=j*tau/8
         pipe([(r*cos(t),r*sin(t),.043) for r,t in [(1.25,a-.39),(.54,a),(1.25,a+.39)]],.018,'86eafa')
@@ -240,19 +261,23 @@ def loop():
 def seed():
     spin((0,0,0),[(-2.87,.7,'331f47'),(-2.1,3.6,'653555'),(-.8,5.67,'135754'),(-.3,5.41,'2c997c'),(-.04,5.26,'98da78'),(0,4.89,'16564c')],40,.88)
     for i in range(19):
-        a=tau*i/19
+        a=tau*i/19+rng.uniform(-.073,.073)
         p=(3.74*cos(a),3.28*sin(a),-.36)
-        petal(p,(3.82*cos(a),2.6*sin(a),.5+.84*sin(7*a)),1.05,.48,'125552','66c077')
+        b=a+.19*sin(5*a)
+        w=rng.uniform(.72,1.14)
+        petal(p,(3.75*w*cos(b),2.64*w*sin(b),.48+.81*sin(7*a)),rng.uniform(.81,1.27),
+              rng.uniform(.28,.72),'266768',rng.choice(['81d9a9','bcdb77','69cc9b','97de9a']))
         pipe([((4.8-3*u+.58*sin(a*4+u*6))*cos(a+u),(4.5-3*u)*sin(a+u),.08-3.43*u) for u in [j/20 for j in range(21)]],
             lambda t:.34*(1-t)+.018,lambda t:'b16c3b' if t<.58 else gold)
     for s in (-1,1):
         for j in range(4):
             pipe([(s*(.36+4.9*sin(t*2.44)+j*.38),3.83-7.88*t+j*.37,-.2+.39*sin(pi*t)+j*.035) for t in [k/28 for k in range(29)]],lambda t:.26*(1-t)+.035,'c88640' if j%2 else '764037',8)
         for i in range(7):
-            a=-1+i*.32
+            a=-1+i*.32+rng.uniform(-.07,.07)
             p=V((s*5.5*cos(a),4.9*sin(a),.52))
+            w=rng.uniform(.29,.61)
             for k in range(5):
-                petal(p,(.54*cos(tau*k/5),.54*sin(tau*k/5),.32),.18,.075,'e44d72','ffad83')
+                petal(p,(w*cos(tau*k/5),w*sin(tau*k/5),w*.6),.41*w,.075,'e44d72','ffad83')
             gem(p+V((0,0,.34)),.156,light)
     for i in range(13):
         a=tau*i/13
