@@ -24,22 +24,24 @@ export const palettes = {
 
 // GLBs are instance-owned. Retain baked shading and the separate progress
 // multiplier on the material. Never tint the central landmark in a fused LOD.
-function surface(model:T.Group,island:Island,key:Habitat) {
+function* surface(model:T.Group,island:Island,key:Habitat) {
   const pal=palettes[key]
   const stone=new T.Color(pal.rock), turf=new T.Color(pal.grass), water=new T.Color(pal.water)
   const original=new T.Color(), scratch=new T.Color(), v=new T.Vector3()
   model.updateMatrixWorld(true)
-  model.traverse(mesh=>{
-    if(!(mesh instanceof T.Mesh)) return
+  const meshes:T.Mesh[]=[]
+  model.traverse(mesh=>{if(mesh instanceof T.Mesh)meshes.push(mesh)})
+  for(const mesh of meshes){
     const {position,color}=mesh.geometry.attributes
-    if(!color || mesh.name==='Ford'||mesh.name==='Seeds') return
+    if(!color || mesh.name==='Ford'||mesh.name==='Seeds') continue
     if(mesh.name==='Woodland' && model.getObjectByName('Valley')) {
       mesh.visible=false
-      return
+      continue
     }
     const wet=mesh.name==='Cascade'||mesh.name==='Current'||mesh.name==='Mist'
-    if(wet) mesh.material.emissive.copy(water).multiplyScalar(.32)
+    if(wet && mesh.material instanceof T.MeshStandardMaterial) mesh.material.emissive.copy(water).multiplyScalar(.32)
     for(let i=0;i<position.count;i++){
+      if(i && i%2048===0)yield
       v.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld)
       const {x,y,z}=v
       if(island.landmark && y>1.28 && x*x+(z+1.3)**2<17) continue
@@ -65,7 +67,8 @@ function surface(model:T.Group,island:Island,key:Habitat) {
       color.setXYZ(i,scratch.r,scratch.g,scratch.b)
     }
     color.needsUpdate=true
-  })
+    yield
+  }
 }
 
 // Local axes for a wind-swept clump. Lower facets are darker, with a
@@ -161,10 +164,18 @@ function plant(p:Parts, key:Habitat, [x,y,z]:number[], scale:number, angle:numbe
   }
 }
 
+// Background preparation and synchronous overview assembly consume the same
+// deterministic steps, including the exact same random sequence for foliage.
 export function applyHabitat(scene:T.Group,island:Island,time:{value:number},far:boolean) {
+  const steps=habitatSteps(scene,island,time,far)
+  while(!steps.next().done){ /* already on the active map */ }
+}
+
+export function* habitatSteps(scene:T.Group,island:Island,time:{value:number},far:boolean) {
   const key=island.habitat
   animateSurface(scene,island,time)
-  if(key) surface(scene,island,key)
+  if(key) yield* surface(scene,island,key)
+  yield
   const vista=activeVista(island)
   if(vista==='falls') scene.add(cloudFalls(island,time,far))
   const sites=planting[island.relief??island.climate]
@@ -183,6 +194,7 @@ export function applyHabitat(scene:T.Group,island:Island,time:{value:number},far
   const p=new Parts(),random=seeded(island.seed)
   for(const [i,[x,y,z]] of sites.entries()){
     if(far&&i>=14) break
+    if(i%3===0)yield
     const wetland=island.relief==='lagoon'
     const size=wetland ? (.66+.5*random())*(i<7?1:.55)*(z>4 ? .69:1) : (.81+.55*random())*(i<9||z< -4?1:.61)*(z>3 ? .66:1)
     const angle=random()*tau

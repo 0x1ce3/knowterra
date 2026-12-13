@@ -100,6 +100,14 @@ export function vistaSite(sites: number[][], island: Island) {
   return best
 }
 
+// A sector owns its clearing layout, while all sectors share the same coast.
+export function clearingLayout(size:number) {
+  return {
+    slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][Math.min(4, size)],
+    clusterSizes: size>4 ? [0,1,2,3].map(j => Math.floor(size/4) + Number(j < size%4)) : undefined,
+  }
+}
+
 // One assignment for the whole branch. No per-level reseeding or migration.
 export function planIslands(
   root: ExplorationMap,
@@ -107,6 +115,7 @@ export function planIslands(
   query: URLSearchParams,
   courseId: string,
   atlas?: AtlasWorld,
+  sectorSizes?: ReadonlyMap<string,number>,
 ) {
   const saved = root.children.map(m => atlas?.islands[atlas.by_map[m.id]])
   // Do not mix two coordinate systems in a partial or damaged snapshot.
@@ -121,7 +130,7 @@ export function planIslands(
   )
   const result = new Map<string, Island>()
   const size = (m: ExplorationMap) => m.children.length + (scopes.get(m.id)?.visibleIds.length ?? 0)
-  if (root.children.length > 8 || scopes.get(root.id)?.visibleIds.length) return result
+  if (root.children.length > 8 || (!sectorSizes && scopes.get(root.id)?.visibleIds.length)) return result
   // Deeper sections share the geographic district selected at the chapter boundary.
   const fits = (m: ExplorationMap): boolean => size(m) > 0 && size(m) <= 4 && m.children.every(fits)
   const used = new Set<number>()
@@ -133,7 +142,8 @@ export function planIslands(
     // Flat 5–12 point maps use four real clearings. Do not silently
     // remap old projects or flatten chapters into synthetic course nodes.
     const dense = stable && !m.children.length && size(m) > 4 && size(m) <= 12
-    if (!dense && !fits(m)) return
+    const count = sectorSizes?.get(m.id)
+    if (count===undefined ? !dense && !fits(m) : count<1 || count>(m.children.length ? 4 : 12)) return
     // QA previews never rewrite a saved course or import an arbitrary URL.
     const forced = query.get('map') === m.id ? query.get('terrain') : query.get('landforms')?.split(',')[i]
     const profile = forced && Object.hasOwn(coasts,forced) ? coasts[forced as keyof typeof coasts] : null
@@ -156,8 +166,7 @@ export function planIslands(
       id: m.id,
       ...recipe,
       ...(stable ? { coastSlot: slot } : {}),
-      slots: [[], [3], [2, 0], [0, 2, 3], [0, 1, 2, 3]][Math.min(4, size(m))],
-      ...(dense ? { clusterSizes: [0,1,2,3].map(j => Math.floor(size(m)/4) + Number(j < size(m)%4)) } : {}),
+      ...clearingLayout(count ?? size(m)),
     }, wonder as Wonder | null, {
       wall: query.get('walls')?.split(',')[i] as Wall | undefined,
       vista: query.get('vistas')?.split(',')[i] as Vista | undefined,

@@ -43,7 +43,7 @@ import {
 } from './archipelago'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { applyHabitat } from './habitat'
+import { habitatSteps } from './habitat'
 import { animateMeadow } from './meadow'
 import { clearingFor } from './island-plan'
 import { folioTree, loadCrystals, riverCrystal } from './grove'
@@ -290,20 +290,48 @@ export function createWorld(
     })
     return copy
   }
+  // compileAsync waits for linking. Resolve the first-use uniform/attribute
+  // locations before the camera cut as well, while the source world is live.
+  async function prime(group:T.Group, trip:object) {
+    await renderer.compileAsync(group,camera,scene)
+    if(disposed || passage!==trip)return
+    group.traverse(o=>{
+      if(!(o instanceof T.Mesh))return
+      const props=renderer.properties.get(o.material) as {currentProgram?:{getUniforms?:()=>unknown}}
+      props.currentProgram?.getUniforms?.()
+    })
+  }
+  const dressed = new WeakSet<T.Group>()
+  function* dressCoast(surface:T.Group, island:Island) {
+    if (dressed.has(surface)) return
+    const timer = warmed.get(surface) ?? (query.get('weather') !== 'off' ? animateMeadow(surface) : {value:0})
+    warmed.set(surface,timer)
+    surface.traverse(o=>{if(o instanceof T.Mesh)terrainLife(o,island)})
+    yield* habitatSteps(surface,island,timer,false)
+    yield
+    const parts=new Parts()
+    coastalReefs(parts,island)
+    const rocks=parts.finish()
+    rocks.userData.unique=true
+    surface.add(rocks)
+    dressed.add(surface)
+  }
   async function warmCoast(island: Island, trip: object, url: string) {
     const [{scene: surface}, crystals] = await Promise.all([prepare(url),loadCrystals()])
     if (disposed || passage !== trip) return
-    if(!warmed.has(surface))warmed.set(surface,query.get('weather') !== 'off' ? animateMeadow(surface) : {value:0})
+    const steps=dressCoast(surface,island)
+    let started=performance.now()
+    while (!steps.next().done) {
+      if(performance.now()-started<3 || reduce.matches)continue
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()))
+      if(disposed || passage!==trip)return
+      started=performance.now()
+    }
     const sample = new T.Group()
     previews.add(sample)
     const air = atmosphere(island.climate, {value:0}, false, island.landmark==='L02', island.ecology, undefined, island.air ?? island.habitat)
     sample.add(air)
     sample.add(riverCrystal({status:'active',next:true,terrain:false},0,island.climate,crystals))
-    const parts = new Parts()
-    coastalReefs(parts,island)
-    const rocks = parts.finish()
-    rocks.userData.unique = true
-    sample.add(rocks)
     if (island.landmark) {
       const id = island.landmark
       const probe = new GLTFLoader()
@@ -318,7 +346,7 @@ export function createWorld(
       previews.delete(sample)
       return
     }
-    await Promise.all([surface,sample].map(group=>renderer.compileAsync(group,camera,scene)))
+    await Promise.all([surface,sample].map(group=>prime(group,trip)))
   }
   const compiled=new WeakSet<T.Group>()
   function paintTheme(model:T.Group){
@@ -355,7 +383,7 @@ export function createWorld(
       }
     })
     else paintTheme(model)
-    await renderer.compileAsync(model,camera,scene)
+    await prime(model,trip)
   }
   // Only prepare the chosen destination, never all intermediate maps or the entire catalogue.
   let preparedWonder:T.Group|undefined
@@ -371,7 +399,7 @@ export function createWorld(
         root:new T.Object3D(),site:{...items[0].site,id:String(i),next:false}
       }))
       sample.add(clearingLight(probes,[],undefined,new Map()).mesh)
-      tasks.push(renderer.compileAsync(sample,camera,scene))
+      tasks.push(prime(sample,trip))
     }
     if(coast){
       const url=coast.relief ? surfaceModels[coast.relief] : terrainURL(coast.climate,coast.landmark)
@@ -384,7 +412,7 @@ export function createWorld(
           const model=await mountedWonder(coast,timer,false,coast.ecology?.mastery)
           if(disposed || passage!==trip){freeInstance(model);return}
           preparedWonder=model
-          await renderer.compileAsync(model,camera,scene)
+          await prime(model,trip)
         }))
       }
     }else if(lastShell && lastShell.mapId===target && lastShell.floor.name===assets.theme){
@@ -399,7 +427,7 @@ export function createWorld(
         previews.add(sample)
         sample.add(riverCrystal({status:'active',next:true,terrain:false},0,'grove',crystals))
         sample.add(motes('sanctuary',3))
-        await renderer.compileAsync(sample,camera,scene)
+        await prime(sample,trip)
       }))
     }
     if(!coast && !assets.theme)tasks.push(loadCrystals())
@@ -467,6 +495,24 @@ export function createWorld(
   // Vite exposes URLs only. Decode visible portals; the ordinary shell owns disposal.
   const portalFiles=import.meta.glob<string>('../asset-lab/models/gate-G*.glb',
     {eager:true,query:'?url',import:'default'})
+  // Intent-only prefetch. Browser HTTP cache, two files at most, no decoder,
+  // scene graph or GPU allocations until the neighbouring sector is opened.
+  function prefetchZone(coasts:Island[], gates:Portal[]) {
+    if (disposed || passage || document.hidden || (navigator as Navigator & {connection?:{saveData:boolean}}).connection?.saveData) return
+    const urls = [
+      ...coasts.map(i=>overviewModels[i.relief ?? i.landmark ?? i.climate]),
+      ...gates.map(g=>portalFiles['../asset-lab/models/gate-'+g+'.glb']),
+    ]
+    for(const url of new Set(urls.slice(0,2))) {
+      if(!url || hints.has(url))continue
+      hints.add(url)
+      void fetch(url,{cache:'force-cache',priority:'low',signal:prefetch.signal})
+        .then(r=>{if(!r.ok)throw new Error();return r.arrayBuffer()})
+        .catch(()=>hints.delete(url))
+    }
+  }
+  const hints=new Set<string>()
+  const prefetch=new AbortController()
   async function loadPortals(token:number) {
     const visible=items.filter(i=>i.site.gateway && i.site.portal)
     const gates=new Map<string,T.Group>()
@@ -726,22 +772,12 @@ export function createWorld(
         }
         host.dataset.crystals = items.map(i=>i.root.children[0]?.children[1]?.name).join('/')
       }
-      if (district) {
-        const island = district.island
-        model.traverse((o) => {
-          if (o instanceof T.Mesh) terrainLife(o, island)
-        })
+      if (district && !dressed.has(model)) {
+        const steps=dressCoast(model,district.island)
+        while(!steps.next().done){ /* direct load without an outgoing scene */ }
       }
       if (meadow && query.get('weather') !== 'off') clock = warmed.get(model) ?? animateMeadow(model)
-      if (district) applyHabitat(model, district.island, clock ?? {value:0}, false)
       landscape.add(model)
-      if (district) {
-        const shoals = new Parts()
-        coastalReefs(shoals, district.island)
-        const mesh = shoals.finish()
-        mesh.userData.unique = true
-        landscape.add(mesh)
-      }
       if (district?.island.progress?.some(Boolean)) landscape.add(regrowth(district.island))
       if (study === 'L01' || study === 'L02') {
         showcase = stageLandmark(
@@ -1169,7 +1205,8 @@ export function createWorld(
       bottom: -height / 2 / scale,
     })
     camera.updateProjectionMatrix()
-    renderer.setSize(width, height, false)
+    if (canvas.width!==Math.floor(width*renderer.getPixelRatio()) ||
+        canvas.height!==Math.floor(height*renderer.getPixelRatio()))renderer.setSize(width,height,false)
     if (items.length && (mobile !== width < 640 || wasImmersive !== immersive())) {
       // Each viewport class retains independent camera bookmarks.
       arrange()
@@ -1272,10 +1309,12 @@ export function createWorld(
   }
   function render() {
     // Keep a single framebuffer size throughout pointer down, movement and release.
-    const budget = outer ? 4600000 : 2600000
+    // At typical desktop sizes share one backing store across the entire trip.
+    // Resizing the WebGL canvas at the cut forces a synchronous GPU flush.
+    const budget = 2600000
     const dpr = Math.min(
-      outer ? Math.max(1.25, devicePixelRatio) : devicePixelRatio,
-      outer ? 2 : 1.45,
+      Math.max(1.25, devicePixelRatio),
+      1.45,
       Math.sqrt(budget / (width * height)),
     )
 
@@ -1515,6 +1554,8 @@ export function createWorld(
     ) {
       if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr)
       renderer.render(scene, viewCamera)
+      // Count presented draws only, never a callback waiting on a GLB.
+      host.dataset.frames = String(renderer.info.render.frame)
       if (passage?.depart && handoff && !reduce.matches && !blend) {
         // Copy exactly once, while the drawing buffer is still valid.
         blend = document.createElement('canvas')
@@ -1563,7 +1604,6 @@ export function createWorld(
       .join('/')
     host.dataset.pose = [controls.target.x, controls.target.z, camera.zoom].map((v) => v.toFixed(3)).join('/')
     host.dataset.routes = String(roads.filter((r) => r.line.visible).length)
-    host.dataset.frames = String(renderer.info.render.frame)
     host.dataset.triangles = String(renderer.info.render.triangles)
     host.dataset.draws = String(renderer.info.render.calls)
     host.dataset.resources = [
@@ -1705,7 +1745,7 @@ export function createWorld(
     const lift=pose()
     lift.zoom=Math.max(controls.minZoom,lift.zoom*.81)
     depart('',title,lift,[],()=>{
-      for(let i=1;i<path.length;i++)via.set(path[i-1],'map:'+path[i])
+      for(let i=1;i<path.length;i++)via.set(path[i-1],'map:'+path[i].split('::zone:')[0])
       arrive()
     },id,assets,path.at(-1))
     return true
@@ -1855,7 +1895,7 @@ export function createWorld(
     const former = map,
       from = pose(),
       fromDistrict = district
-    const entering = outer ? items.find((i) => i.site.id === 'map:' + id && i.site.island)?.root : undefined
+    const entering = outer ? items.find((i) => i.site.id === 'map:' + id.split('::zone:')[0] && i.site.island)?.root : undefined
     host.dataset.phase = 'loading'
     const restore = same ? pose() : recall(id)
     if (!same) {
@@ -2144,6 +2184,13 @@ export function createWorld(
     hover,
     travel,
     teleport,
+    prefetchZone,
+    changeZone(commit:()=>void) {
+      if (disposed || locked || passage) return
+      gesture.cancel()
+      remember(map,pose())
+      commit()
+    },
     ascend,
     cancelTravel,
     zoom(factor: number) {
@@ -2175,6 +2222,7 @@ export function createWorld(
     dispose() {
       if(!passage && !flight && !locked && viewChanged)remember(map,pose())
       disposed = true
+      prefetch.abort()
       blend?.remove()
       dropSamples()
       window.removeEventListener("keydown", escapeFlight)

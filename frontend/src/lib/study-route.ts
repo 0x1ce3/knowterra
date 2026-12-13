@@ -70,7 +70,9 @@ export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]) {
     })
     // A terminal chapter can itself be the only lesson in a flat legacy map.
     const hasChildren=children.length>0 || direct.some(id=>!overviewIds.includes(id))
-    const visibleIds=hasChildren ? direct.filter(id=>!overviewIds.includes(id)) : direct
+    // Keep the first real owner if a legacy map repeats a reference.
+    const visibleIds=(hasChildren ? direct.filter(id=>!overviewIds.includes(id)) : direct)
+      .filter(id=>!paths.has(id))
     for (const id of visibleIds) if (!paths.has(id)) paths.set(id,path)
     const targets=[...new Set([...visibleIds,...children.flatMap(c=>c.targets)])]
     const scope={ids,overviewIds,visibleIds,targets}

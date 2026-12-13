@@ -1,0 +1,84 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { courseIndex, routeSteps } from '../src/lib/study-route.ts'
+import { spatialZones, locateZones, sceneKey } from '../src/lib/spatial-zones.ts'
+import { planIslands, clearingFor, clearingLayout } from '../src/lib/island-plan.ts'
+
+const map = (id, count, children=[])=>({
+  id, title:id, children, node_ids:Array.from({length:count},(_,i)=>id+'-'+i),
+})
+function fixture(root) {
+  const nodes=[]
+  function visit(m) {
+    for (const id of m.node_ids) nodes.push({id,title:id,level:'leaf'})
+    m.children.forEach(visit)
+  }
+  visit(root)
+  const index=courseIndex(root,nodes)
+  const sheets=spatialZones(root,index.scopes)
+  const sites=[...sheets.values()].flatMap(s=>s.zones.flatMap(zone=>zone.leaves))
+  assert.equal(sites.length,new Set(sites).size)
+  assert.deepEqual(new Set(sites),new Set(nodes.map(n=>n.id)))
+  for(const id of sites) {
+    const path=index.paths.get(id)
+    const positions=locateZones(sheets,path,id)
+    path.forEach((m,i)=>{
+      const area=sheets.get(m.id).zones[positions[i]]
+      if(i===path.length-1)assert.ok(area.leaves.includes(id))
+      else assert.ok(area.children.includes(path[i+1]))
+    })
+  }
+  return {index,sheets}
+}
+
+for(const count of [2,4,8,10,17])test(count+' continents, mixed root and a unique route back to every sector',()=>{
+  const root=map('world',3,Array.from({length:count},(_,i)=>map('coast'+i,72)))
+  const before=JSON.stringify(root)
+  const {index,sheets}=fixture(root)
+  const planned=new Set()
+  for(const {children,leaves} of sheets.get(root.id).zones){
+    assert.ok(children.length<=8 && (!children.length || !leaves.length))
+    const sizes=new Map(children.map(m=>[m.id,sheets.get(m.id).zones[0].end]))
+    const plans=planIslands({...root,children},index.scopes,new URLSearchParams(),'course',undefined,sizes)
+    for(const id of plans.keys())planned.add(id)
+  }
+  assert.equal(planned.size,count)
+  assert.equal(before,JSON.stringify(root))
+})
+
+for(const count of [1,4,5,8,12,13,24,30,31,60,61,72,201])test(count+' crystals have distinct, bounded landing points',()=>{
+  const {sheets}=fixture(map('world',0,[map('coast',count)]))
+  const {zones}=sheets.get('coast')
+  assert.equal(zones.length,Math.ceil(count/12))
+  const keys=new Set()
+  for(const [i,{leaves}] of zones.entries()){
+    keys.add(sceneKey('coast',i))
+    const slots=clearingLayout(leaves.length)
+    const anchors=leaves.map((_,j)=>clearingFor(slots,j))
+    assert.ok(anchors.every(a=>a.slot>=0 && a.slot<4 && a.count<=3))
+    assert.equal(new Set(anchors.map(a=>a.slot+'-'+a.offset)).size,leaves.length)
+  }
+  assert.equal(keys.size,zones.length)
+  assert.equal(sceneKey('coast',0),'coast')
+})
+
+test('a distant prerequisite routes through real parents, without virtual chapters',()=>{
+  const deep=map('deep',35)
+  const parent=map('coast',4,[...Array.from({length:12},(_,i)=>map('gate'+i,3)),deep])
+  const {index,sheets}=fixture(map('world',0,[parent]))
+  const links=index.ids.filter(id=>id!=='deep-34').map(target=>({source:'deep-34',target,label:'先修'}))
+  const next=routeSteps(index,links,{}).pending[0]
+  assert.equal(next,'deep-34')
+  const path=index.paths.get(next)
+  assert.deepEqual(path.map(m=>m.id),['world','coast','deep'])
+  assert.deepEqual(locateZones(sheets,path,next),[0,3,8])
+  for(const id of ['deep','coast'])assert.ok(sheets.get(id).zones.every(z=>z.end-z.start<=4))
+})
+test('legacy duplicate references have one owner, classic mode keeps its full directory',()=>{
+  const a=map('a',24), b=map('b',1)
+  b.node_ids.push('a-0')
+  const root=map('world',0,[a,b])
+  const {index}=fixture(root)
+  assert.equal(index.paths.get('a-0').at(-1),a)
+  assert.equal(spatialZones(root,index.scopes,false).get('a').zones[0].leaves.length,24)
+})

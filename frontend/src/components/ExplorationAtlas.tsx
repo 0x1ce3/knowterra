@@ -18,7 +18,8 @@ import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
 
-import { walls, vistas, assembleIsland, type Layers, clearingProgress, ecologyFor, habitats, type Habitat, type Island, wonders, type Wonder, landforms, planIslands } from '@/lib/island-plan'
+import { spatialZones, locateZones, sceneKey } from '@/lib/spatial-zones'
+import { clearingLayout, walls, vistas, assembleIsland, type Layers, clearingProgress, ecologyFor, habitats, type Habitat, type Island, wonders, type Wonder, landforms, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { keys, slots } from '@/asset-lab/recipe'
 import { crystalKind, trace } from '@/lib/crystal-kind'
@@ -273,6 +274,16 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const {scopes} = index
   const route = useMemo(() => routeSteps(index,project.edges,project.progress), [index,project.edges,project.progress])
   const scope = scopes.get(current.id)!
+  const sheets = useMemo(()=>spatialZones(root,scopes,!!world),[root,scopes,world])
+  const [positions,setPositions] = useState(new Map<string,number>())
+  const sheet = sheets.get(current.id)!
+  const selected = useCallback((map:ExplorationMap)=>{
+    const n=positions.get(map.id) ?? 0
+    return sheets.get(map.id)?.zones[n] ? n : 0
+  },[positions,sheets])
+  const zoneNumber=selected(current)
+  const zone=sheet.zones[zoneNumber]
+  const sceneId=sceneKey(current.id,zoneNumber)
   const [layers, setLayers] = useState<Record<string, Layers>>({})
   const [localWonder, setLocalWonder] = useState<Record<string, Wonder | null>>({})
   const [localHabitat, setLocalHabitat] = useState<Record<string, Habitat>>({})
@@ -298,8 +309,18 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     const params = new URLSearchParams(window.location.search)
     const enabled = params.get('archipelago') ?? '1'
     if (!world || enabled !== '1' || ['clay', 'meadow'].includes(params.get('terrain') ?? '')) return undefined
-    return composeWorld(planIslands(root, scopes, params, project.id, atlas),code,missing,fromCourse?atlas:undefined)
-  }, [root, scopes, project.id, world, atlas, code, missing, fromCourse])
+    // Match art within each archipelago. Off-screen zones keep only recipe metadata.
+    const combined:ReturnType<typeof composeWorld>={islands:new Map(),audit:[]}
+    const sizes=new Map(root.children.map(m=>[m.id,sheets.get(m.id)!.zones[0].end]))
+    for (const {children} of sheets.get(root.id)!.zones) {
+      if (!children.length) continue
+      const bases=planIslands({...root,children},scopes,params,project.id,atlas,sizes)
+      const group=composeWorld(bases,code,missing,fromCourse?atlas:undefined)
+      for(const [id,base] of group.islands)combined.islands.set(id,base)
+      combined.audit.push(...group.audit)
+    }
+    return combined
+  }, [sheets, root, scopes, project.id, world, atlas, code, missing, fromCourse])
   const islands = useMemo(() => {
     if(!recipe) return
     const result = new Map(recipe.islands)
@@ -370,17 +391,19 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     for (const map of root.children) {
       const base = result.get(map.id)
       if (!base) continue
+      const area=sheets.get(map.id)!.zones[selected(map)]
+      const local={...base,...clearingLayout(area.end-area.start)}
       const progress = [
-        ...map.children.map(child => {
+        ...area.children.map(child => {
           const m = mapMetrics(child)
           return m.total && m.mastered === m.total ? 2 : m.explored || m.mastered ? 1 : 0
         }),
-        ...scopes.get(map.id)!.visibleIds.map(id => project.progress[id]?.mastered ? 2 : project.progress[id]?.explored ? 1 : 0),
+        ...area.leaves.map(id => project.progress[id]?.mastered ? 2 : project.progress[id]?.explored ? 1 : 0),
       ]
-      result.set(map.id, { ...base, progress: clearingProgress(base, progress), ecology: ecologyFor(mapMetrics(map)) })
+      result.set(map.id, { ...local, progress: clearingProgress(local, progress), ecology: ecologyFor(mapMetrics(map)) })
     }
     return result
-  }, [islands, root, scopes, mapMetrics, project.progress])
+  }, [islands, root, sheets, selected, mapMetrics, project.progress])
   const island = livingIslands.get(path[1]?.id ?? '')
   const [previewId, setPreviewId] = useState('')
   // Only the preview controls use this fallback. The world itself has no district.
@@ -388,7 +411,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     ? livingIslands.get(previewId) ?? livingIslands.get(root.children[0]?.id)
     : undefined)
   const region = island && path.length > 2
-    ? island.slots[path[1].children.findIndex(child => child.id === path[2].id)] : undefined
+    ? island.slots[sheets.get(path[1].id)!.zones[selected(path[1])].children.findIndex(child => child.id === path[2].id)] : undefined
   const realm = region === undefined ? undefined : current.children.length ? 'region' : 'sanctuary'
   const [themeOverrides,setThemeOverrides] = useState<Record<string,string>>({})
   const themeKey=JSON.stringify([project.id,current.id])
@@ -411,7 +434,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
     return gates
   },[themeAt,atlas,project.id,gateOverrides])
-  const gatePlan=useMemo(()=>gatesAt(current,island),[gatesAt,current,island])
+  const gatePlan=useMemo(()=>gatesAt({...current,children:zone.children},island),[gatesAt,current,island,zone])
   const theme=realm && island ? themeAt(path.at(-2)!.id,current,island) : undefined
   const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
@@ -422,7 +445,13 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     const maps=index.paths.get(id)
     const entry=entries.get(id)
     if(!maps || !entry)return false
+    const targetZones=locateZones(sheets,maps,id)
     const commit=()=>{
+      setPositions(previous=>{
+        const updated=new Map(previous)
+        maps.forEach((m,i)=>updated.set(m.id,targetZones[i]))
+        return updated
+      })
       setPath(maps)
       setArrival(id)
       setHudExpanded(false)
@@ -430,18 +459,36 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     if(world && atlasRef.current?.teleport){
       const land=livingIslands.get(maps[1]?.id)
       const target=maps.at(-1)!
+      const area=sheets.get(target.id)!.zones[targetZones.at(-1)!]
       const assets={
-        count:target.children.length+index.scopes.get(target.id)!.visibleIds.length,
+        count:area.end-area.start,
         coast:maps.length===2 ? land : undefined,
         theme:land && maps.length>2 ? themeAt(maps.at(-2)!.id,target,land) : undefined,
-        portals:land ? [...gatesAt(target,land).values()] : [],
+        portals:land ? [...gatesAt({...target,children:area.children},land).values()] : [],
       }
-      return atlasRef.current.teleport(maps.map(m=>m.id),id,entry.node.title,commit,assets)
+      return atlasRef.current.teleport(maps.map((m,i)=>sceneKey(m.id,targetZones[i])),id,entry.node.title,commit,assets)
     }
     commit()
     return true
-  },[world,index,entries,livingIslands,gatesAt,themeAt])
-  const arrived=arrival && scope.visibleIds.includes(arrival) ? entries.get(arrival) : undefined
+  },[sheets,world,index,entries,livingIslands,gatesAt,themeAt])
+  const recommended=nextId ? locateZones(sheets,index.paths.get(nextId)!,nextId)[path.length-1] : undefined
+  function hintZone(number:number) {
+    const area=sheet.zones[number]
+    if(!area?.children.length)return
+    const coasts=current===root ? area.children.flatMap(m=>livingIslands.get(m.id) ?? []) : []
+    const gates=island ? [...gatesAt({...current,children:area.children},island).values()] : []
+    atlasRef.current?.prefetchZone?.(coasts,gates)
+  }
+  function showZone(number:number) {
+    if (!sheet.zones[number] || number===zoneNumber) return
+    const commit=()=>{
+      setPositions(previous=>new Map(previous).set(current.id,number))
+      setArrival(undefined)
+    }
+    if (atlasRef.current?.changeZone) atlasRef.current.changeZone(commit)
+    else commit()
+  }
+  const arrived=arrival && zone.leaves.includes(arrival) ? entries.get(arrival) : undefined
   useEffect(()=>{
     if(feedbackPaused || (arrival && !scope.visibleIds.includes(arrival)))setArrival(undefined)
   },[feedbackPaused,arrival,scope])
@@ -469,8 +516,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     const nextSites: Site[] = []
     const nextActions = new Map<string, () => void>()
 
-    const childCount = current.children.length
-    current.children.forEach((map, index) => {
+    const childCount = zone.children.length
+    zone.children.forEach((map, index) => {
       const id = `map:${map.id}`
       const childScope = scopes.get(map.id)!
       const leaves = childScope.targets
@@ -510,9 +557,9 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       nextActions.set(id, () => enterMaps(map))
     })
 
-    const leafCount = scope.visibleIds.length
+    const leafCount = zone.leaves.length
     const leafBaseZ = world && childCount ? Math.max(...nextSites.map(site=>site.z)) + 11 + Math.ceil(leafCount/(leafCount>=5?3:2))*4.8 : childCount > 0 ? Math.ceil(childCount / (childCount >= 5 ? 3 : 2)) * 3.8 + 3.2 : 0
-    scope.visibleIds.forEach((id, index) => {
+    zone.leaves.forEach((id, index) => {
       const entry = entries.get(id)
       if (!entry) return
       const progress = project.progress[id]
@@ -568,7 +615,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
 
     return { sites3D: nextSites, edges3D: [...edgeMap.values()], actions: nextActions }
-  }, [gateOverrides,gatePlan,livingIslands, islands, island, region, realm, theme, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
+  }, [zone,gateOverrides,gatePlan,livingIslands, islands, island, region, realm, theme, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
 
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()
@@ -577,6 +624,10 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   return (
     <div
       className="terra-world relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      data-sectors={sheet.zones.length}
+      data-sector={zoneNumber+1}
+      data-placed={sites3D.length}
+      data-missing-sites={zone.end-zone.start-sites3D.length}
       data-biome={biome}
       style={atlasBiomeVariables(biome) as CSSProperties}
       data-celebrating={activeFeedback ? true : undefined}
@@ -593,7 +644,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
           {...(world ? {projectId:project.id, located:arrived?.node.id, goal:nextId ? entries.get(nextId)?.node.title : undefined} : {})}
           {...(automatic ? {onUnavailable:unavailable} : {})}
           {...(atlas ? { ground: climate === 'fjord' ? 'C02' : climate === 'mesa' ? 'C04' : climate === 'grove' ? 'C01' : currentKit?.ground, gains: activeFeedback?.gains } : {})}
-          mapId={current.id}
+          mapId={sceneId}
           depth={path.length}
           biome={biome}
           sites={sites3D}
@@ -640,6 +691,16 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
             </div>
           </div>
 
+          {sheet.zones.length>1 && <nav aria-label="地图分区" className="flex flex-wrap items-center gap-1 border-t border-sky-100/10 pt-1 text-xs tabular-nums">
+            <Button variant="ghost" size="icon-sm" aria-label="上一分区" disabled={!zoneNumber} onPointerEnter={()=>hintZone(zoneNumber-1)} onFocus={()=>hintZone(zoneNumber-1)} onClick={()=>showZone(zoneNumber-1)}><ArrowLeft/></Button>
+            <span aria-live="polite" className="text-sky-100">
+              {current===root ? zone.children.length ? '群岛' : '直属星晶' : '流域'} {zoneNumber+1}/{sheet.zones.length}
+              <span className="ml-2 text-sky-200/75">{zone.start+1}–{zone.end} / {sheet.total}</span>
+            </span>
+            <Button variant="ghost" size="icon-sm" aria-label="下一分区" disabled={zoneNumber+1===sheet.zones.length} onPointerEnter={()=>hintZone(zoneNumber+1)} onFocus={()=>hintZone(zoneNumber+1)} onClick={()=>showZone(zoneNumber+1)}><ArrowRight/></Button>
+            {recommended!==undefined && recommended!==zoneNumber && <Button variant="ghost" size="sm" className="h-7 text-xs text-amber-200"
+              onPointerEnter={()=>hintZone(recommended)} onFocus={()=>hintZone(recommended)} onClick={()=>showZone(recommended)}><Compass/>推荐分区 {recommended+1}</Button>}
+          </nav>}
           {arrived && <div className="flex min-w-0 items-center gap-2 border-t border-sky-200/15 pt-2 text-xs text-sky-100">
             <span role="status" className="min-w-0 flex-1 truncate">已定位 · {arrived.node.title}</span>
             <Button size="sm" className="h-7 bg-sky-200 text-xs text-sky-950 hover:bg-sky-100 hover:!text-sky-950"
@@ -680,7 +741,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                   <Button size="sm" variant="ghost">入口造型 · 本次预览<ChevronDown /></Button>
                 </CollapsibleTrigger>
                 <CollapsibleContent className="space-y-2">
-                  {current.children.map(child=>{
+                  {zone.children.map(child=>{
                     const key=JSON.stringify([project.id,child.id])
                     const selected=gatePlan.get(child.id)
                     return <div key={child.id} className="space-y-1">

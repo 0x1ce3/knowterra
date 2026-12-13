@@ -96,6 +96,12 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   useImperativeHandle(
     ref,
     () => ({
+      prefetchZone(coasts,gates){ engine.current?.prefetchZone(coasts,gates) },
+      changeZone(commit){
+        setDirectory(false)
+        if(engine.current)engine.current.changeZone(commit)
+        else commit()
+      },
       teleport(path,id,title,arrive,assets) {
         setDirectory(false)
         if(engine.current)return engine.current.teleport(path,id,title,arrive,assets)
@@ -177,7 +183,8 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   return (
     <div
       className="relative isolate flex min-h-0 flex-1 overflow-hidden text-white"
-      data-world={mapId}
+      data-world={mapId.split('::zone:')[0]}
+      data-fallback-count={fallback ? sites.length : 0}
       style={{ background: 'radial-gradient(ellipse at 50% 40%,' + fog + ' 0%, ' + sky + ' 66%,#070f1f)' }}
     >
       <svg className="pointer-events-none absolute inset-0 size-full" aria-hidden="true">
@@ -200,7 +207,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
       {fallback ? (
         <div className="relative mx-auto flex min-w-0 max-w-lg flex-1 flex-col p-3 sm:pt-[33vh]">
           <p className="mb-2 text-sm" role="status">
-            {fallback === 'asset' ? '地图模型加载失败' : 'WebGL 2 不可用或连接中断'}，可从目录继续学习。
+            {fallback === 'asset' ? '地图模型加载失败' : 'WebGL 2 不可用或连接中断'}，{sites.length} 个位置已转入目录。
           </p>
           {list}
         </div>
