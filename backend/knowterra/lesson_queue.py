@@ -19,6 +19,7 @@ RETRY_DELAYS = {408: 10, 429: 45, 503: 10, 504: 10}
 class LessonJob:
     state: str = "queued"
     foreground: bool = False
+    reading: bool = False
     error: str | None = None
     error_status: int = 502
     retries: int = 0
@@ -81,12 +82,14 @@ class LessonQueue:
         if self.store:
             self.store.save_lesson_job(*key, job.foreground, job.error, job.error_status, job.retries, job.retry_at)
 
-    def enqueue(self, keys: list[LessonKey]):
+    def enqueue(self, keys: list[LessonKey], *, reading: bool = False):
         for key in keys:
             if key not in self.jobs:
                 job = LessonJob()
                 self._save(key, job)
                 self.jobs[key] = job
+            if reading:
+                self.jobs[key].reading = True
         self._dispatch()
 
     def enqueue_chapter(self, keys: list[LessonKey], chapter_id: str) -> list[LessonKey]:
@@ -149,7 +152,8 @@ class LessonQueue:
             if next_foreground:
                 self._start(*next_foreground)
         if not any(not foreground for foreground, _ in self.active.values()):
-            next_background = next(((key, job) for key, job in pending if not job.foreground), None)
+            next_background = max(((key, job) for key, job in pending if not job.foreground),
+                                  key=lambda item: item[1].reading, default=None)
             if next_background:
                 self._start(*next_background)
 

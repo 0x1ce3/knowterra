@@ -123,11 +123,15 @@ export interface PracticeFeedback {
   correct: boolean
   explanation: string
   hint?: string | null
+  basis?: string
+  evidence?: string
+  supplement?: string
+  prerequisite?: string
   review_page: string
 }
 
 interface PracticeSet {
-  questions: Array<{ question: string; options: string[]; review_page: string }>
+  questions: Array<{ question: string; options: string[]; review_page: string; skill?: string }>
   result: PracticeFeedback[] | null
 }
 
@@ -512,8 +516,8 @@ export const api = {
     post<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true&retry=${retry}`).then(jobFromApi),
   experimentJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
     request<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true`, { signal }).then(jobFromApi),
-  requestPractice: (projectId: string, nodeId: string, retry: boolean) =>
-    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?retry=${retry}`),
+  requestPractice: (projectId: string, nodeId: string, retry: boolean, background = false) =>
+    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?retry=${retry}&background=${background}`),
   practiceJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
     request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job`, { signal }),
   lessonReview: (projectId: string, nodeId: string) =>
@@ -522,9 +526,9 @@ export const api = {
     ),
   practice: (projectId: string, nodeId: string, set: number) =>
     request<PracticeSet>(`/projects/${projectId}/nodes/${nodeId}/practice/${set}`),
-  submitPractice: (projectId: string, nodeId: string, set: number, options: number[]) =>
+  submitPractice: (projectId: string, nodeId: string, set: number, options: number[], visitedPages: string[]) =>
     post<{ result: PracticeFeedback[]; progress: NodeProgress }>(
-      `/projects/${projectId}/nodes/${nodeId}/practice/${set}`, { options },
+      `/projects/${projectId}/nodes/${nodeId}/practice/${set}`, { options, visited_pages: visitedPages },
     ),
   status: () => request<ServiceStatus>('/status'),
   projects: () => request<ProjectSummary[]>('/projects'),

@@ -25,6 +25,10 @@ _WRONG = re.compile(r"错误(?:做法|示范|示例|解法|推导|答案|步骤)
 _ROOT = re.compile(r"(?:分母|除数)(?:为|是|等于)\s*(?:0|零)(?:时)?[，, ]*(?:也|仍|依然)?(?:可以|能|可)(?:直接)?(?:相除|除|约分|计算)")
 _NEGATIVE = re.compile(rf"(?<![\w+-])-(\d{{0,6}})([a-zA-Z])\s*([<>≤≥])\s*({_NUM})\s*(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\s*\2\s*([<>≤≥])\s*({_NUM})(?![.0-9/+*^-])", re.ASCII)
 _START = r"(?<![\w.²³)}\]α-ω+*/^-])"
+_SQUARED = re.compile(
+    rf"{_START}\((-?\d{{0,6}})([a-zA-Z])([+-]\d{{1,8}})\)(?:²|\^2|\^\{{2\}})"
+    rf"(?:([+-]\d{{0,6}})\2)?([+-]\d{{1,8}})?=({_NUM})"
+    rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\2=({_NUM})(?![\w.²³+*/^-])", re.ASCII)
 _POLYNOMIAL = re.compile(
     rf"{_START}(-?\d{{0,6}})([a-zA-Z])(?:(²|\^2|\^\{{2\}})(?:([+-]\d{{0,6}})\2)?)?([+-]\d{{1,8}})?=({_NUM})"
     rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\2=({_NUM})(?![\w.²³+*/^-])", re.ASCII)
@@ -128,9 +132,21 @@ def _count(raw):
     return _DIGITS.index(raw.replace("两", "二"))
 
 
+_PAIR = re.compile(r"(?:比较|对比|依次考察|分别记为)([一-鿿A-Za-z]{1,12}?)(?:和|与|、)([一-鿿A-Za-z]{1,12})[。；，,]\s*$")
+_PRONOUN = re.compile(rf"(前者|后者)(?:足足有|相当于|等于|是|为)(前者|后者)的({_COUNT})倍")
+
+
+def resolve_ratios(text):
+    def resolve(match):
+        pair = _PAIR.search(text[max(0, match.start()-40):match.start()])
+        names = {"前者": pair[1], "后者": pair[2]} if pair else {"前者": "前者", "后者": "后者"}
+        return f"{names[match[1]]}是{names[match[2]]}的{match[3]}倍"
+    return _PRONOUN.sub(resolve, text)
+
+
 def ratios(text):
     """Compare only the same two explicitly named quantities, in the same direction."""
-    for clause in re.split(r"[。；，,\n]", text):
+    for clause in re.split(r"[。；，,\n]", resolve_ratios(text)):
         match = _RATIO.fullmatch(clause.strip())
         if match:
             yield (match[1], match[2]), _count(match[3]), match[0]
@@ -168,6 +184,14 @@ def arithmetic(text):
     def coefficient(raw):
         return -1 if raw == "-" else 1 if raw in ("", "+") else int(raw)
 
+    for match in _SQUARED.finditer(text.replace(" ", "")):
+        inner, name, offset, linear, constant, rhs, result = match.groups()
+        value = Fraction(result)
+        lhs = (coefficient(inner) * value + int(offset)) ** 2 + int(constant or 0)
+        if linear:
+            lhs += coefficient(linear) * value
+        if lhs != Fraction(rhs):
+            return "代回原式", f"把 {name}={result} 代入括号平方，左边为 {lhs}，右边为 {rhs}。"
     for match in _AFFINE.finditer(text.replace(" ", "")):
         outer, inner, name, offset, divisor, extra, rhs, answer = match.groups()
         lhs = coefficient(outer) * (coefficient(inner) * Fraction(answer) + int(offset)) / int(divisor or 1) + int(extra or 0)
@@ -206,6 +230,30 @@ def arithmetic(text):
                     continue
             return "等式复算", "等号两侧逐项复算为 " + "、".join(map(str, values)) + "。"
     return None
+
+
+def equation_answers(stem, options):
+    """Evaluate direct numeric root choices only, never optimize or select a branch."""
+    if re.search(r"最|不是|不满足|不可能|正根|负根|取值范围|大于|小于|[<>≥≤]|之和|之积|的和|平方和|相加|倒数|相反数", stem):
+        return None
+    text = re.sub(r"\s+", "", stem).replace("−", "-").replace("＝", "=")
+    found = re.search(r"(?:方程|满足|^)([a-zA-Z0-9^{}²().+\-=/]+=[+\-]?\d+(?:\.\d+)?)(?![a-zA-Z0-9.*/+-])", text)
+    if not found or not re.search(r"解|满足|根|成立", text):
+        return None
+    equation = found[1]
+    names = set(re.findall("[a-zA-Z]", equation))
+    if len(names) != 1:
+        return None
+    name = names.pop()
+    solutions = []
+    for i, option in enumerate(options):
+        value = option.replace(" ", "").replace("−", "-").removeprefix(name + "=")
+        statement = f"{equation}⇒{name}={value}"
+        if not any(pattern.fullmatch(statement) for pattern in (_SQUARED, _POLYNOMIAL, _AFFINE)):
+            return None
+        if not arithmetic(statement):
+            solutions.append(i)
+    return solutions
 
 
 def _tree_issue(tree, text):
@@ -350,13 +398,15 @@ def inspect_page(page, snippets):
             part = (block.steps if block.type == "steps" else block.items)[int(field.split(".")[3])]
             if _WRONG.search(part.title):
                 continue
-        for sentence in re.split(r"[。；\n]", text):
+        for sentence, resolved in zip(re.split(r"[。；\n]", text), re.split(r"[。；\n]", resolve_ratios(text))):
             if (not sentence or _WRONG.search(sentence) or sentence.endswith(("？", "?"))
                     or re.search(r"无定义|没有意义|不可计算|不能除以|(?:是|为)错误|不成立|(?:结果)?不存在$", sentence)):
                 continue
             args = field, sentence
             if "倍" in sentence or "相当于" in sentence:
-                for pair, multiplier, _ in ratios(sentence):
+                for pair, multiplier, _ in ratios(resolved):
+                    if set(pair) & {"前者", "后者"}:
+                        continue
                     for source in sources:
                         for names, value, excerpt in ratios(source):
                             if names == pair and value != multiplier:

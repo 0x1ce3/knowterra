@@ -28,6 +28,7 @@ from .ponder import resolve_node_ponder
 from .lab_generation import generate_lab, lab_kind
 from .lesson_generation import EvidencePlan, generate_lesson, generate_lesson_practice
 from .lesson_queue import LessonQueue
+from .lesson_practice import feedback_for
 from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
 from .quality import has_current_score, regenerate_page, score_lesson
 from .schema import (
@@ -620,6 +621,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if node.lesson is None or not node.lesson.practice_pending:
             return
         operation = operation_for(node.title, f"{definition.title} {region.title}")
+        prepared = None
         if operation is not None:
             review_page = next(page.id for page in node.lesson.pages if page.stage == "interact")
             try:
@@ -640,6 +642,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             target, _ = get_node(updated, node_id)
             if target.lesson is None or not target.lesson.practice_pending:
                 return
+            if target.lesson.pages != node.lesson.pages or target.lesson.goal != node.lesson.goal:
+                raise HTTPException(409, "讲解已更新，需按当前页面重新生成测验。")
+            if prepared is not None:
+                target.lesson.generation_stats = prepared.generation_stats
+                target.lesson.review_flags = list(dict.fromkeys(target.lesson.review_flags + prepared.review_flags))
             target.lesson.practice = groups
             target.lesson.practice_pending = False
             checked = ProjectDefinition.model_validate(updated.model_dump())
@@ -987,14 +994,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state = "passed" if latest or (progress and progress["explored"]) else "learning" if progress else "unseen"
         return {"state": state, "page": None, "hint": None}
 
-    def lesson_questions(project_id, node_id, set_index):
-        node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
+    def lesson_questions(definition, node_id, set_index):
+        node, _ = get_node(definition, node_id)
         if node.lesson is None or not 0 <= set_index < len(node.lesson.practice):
             raise HTTPException(404, "找不到这组练习。")
         revision = node.lesson.first_practice_revision if set_index == 0 else 0
-        return node.lesson.practice[set_index], revision
+        return node.lesson, node.lesson.practice[set_index], revision
 
-    def practice_job_status(project_id: str, node_id: str, *, request: bool = False, retry: bool = False):
+    def practice_job_status(project_id: str, node_id: str, *, request: bool = False, retry: bool = False, background: bool = False):
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         if node.lesson is None:
@@ -1007,6 +1014,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request:
             if not settings.configured:
                 raise HTTPException(503, "请先配置模型，再生成测验。")
+            if background:
+                lesson_queue.enqueue([key], reading=True)
+                return lesson_queue.jobs[key].payload()
             return lesson_queue.request(key, retry=retry).payload()
         job = lesson_queue.jobs.get(key)
         return job.payload() if job else {"state": "idle", "error": None}
@@ -1016,34 +1026,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return practice_job_status(project_id, node_id)
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/practice-job", status_code=202)
-    async def request_practice_job(project_id: str, node_id: str, retry: bool = False):
-        return practice_job_status(project_id, node_id, request=True, retry=retry)
+    async def request_practice_job(project_id: str, node_id: str, retry: bool = False, background: bool = False):
+        return practice_job_status(project_id, node_id, request=True, retry=retry, background=background)
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
     def get_practice(project_id: str, node_id: str, set_index: int, learner_id: str = Depends(_request_learner)):
-        questions, revision = lesson_questions(project_id, node_id, set_index)
+        _, questions, revision = lesson_questions(definition_of(get_project_row(project_id)), node_id, set_index)
         return {
-            "questions": [question.model_dump(exclude={"answer_index", "explanation", "feedback"}) for question in questions],
+            "questions": [question.model_dump(include={"question", "options", "review_page", "skill"}, exclude_none=True)
+                          for question in questions],
             "result": store.lesson_attempt(project_id, node_id, set_index, revision, learner_id),
         }
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
     def submit_practice(project_id: str, node_id: str, set_index: int, request: LessonAnswers,
                         learner_id: str = Depends(_request_learner)):
-        questions, revision = lesson_questions(project_id, node_id, set_index)
+        definition = definition_of(get_project_row(project_id))
+        lesson, questions, revision = lesson_questions(definition, node_id, set_index)
         if len(request.options) != len(questions) or any(
             option >= len(question.options) for question, option in zip(questions, request.options)
         ):
             raise HTTPException(422, "请完成这组练习的所有题目。")
-        result = [
-            {
-                "selected_option": option, "correct": option == question.answer_index,
-                "answer_index": question.answer_index, "explanation": question.explanation,
-                "review_page": question.review_page,
-                "hint": question.feedback[option] if question.feedback else None,
-            }
-            for question, option in zip(questions, request.options)
-        ]
+        progress = store.progress(project_id, learner_id)
+        nodes = definition._nodes_by_id()
+        prerequisites = [nodes[edge.source] for edge in definition.edges if edge.target == node_id
+                         and not progress.get(edge.source, {}).get("mastered")]
+        result = feedback_for(lesson, questions, request.options, set(request.visited_pages), prerequisites)
         progress = store.save_lesson_attempt(project_id, node_id, set_index, result, revision, learner_id)
         return {"result": result, "progress": progress}
 

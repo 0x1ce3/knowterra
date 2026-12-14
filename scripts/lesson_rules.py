@@ -36,7 +36,7 @@ def register_rules(entries):
 def verify_rule_sites(rules, root):
     directory = root / "backend" / "knowterra"
     observed = set()
-    for name in ("lesson_quality.py", "lesson_content.py", "lesson_generation.py"):
+    for name in ("lesson_quality.py", "lesson_content.py", "lesson_generation.py", "lesson_practice.py"):
         tree = ast.parse((directory / name).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Raise) and node.exc is not None:

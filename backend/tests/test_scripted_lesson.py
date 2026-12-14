@@ -48,9 +48,10 @@ class ScriptedLessonTests(unittest.TestCase):
             prompt = messages[0]["content"]
             if prompt == generation.EXTRACTION:
                 return json.dumps(self.evidence)
-            if prompt == generation._QUIZ_AUDIT:
+            if prompt in (generation._QUIZ_AUDIT, generation._PRACTICE_AUDIT):
                 self.assertNotIn("answer_index", messages[1]["content"])
-                return json.dumps({"verdicts": [
+                body = json.loads(messages[1]["content"]).get("本页讲解")
+                return json.dumps({**(dict(skill="概念辨析", in_scope=True, evidence=body[:20]) if body else {}), "verdicts": [
                     {"correct": True, "basis": "左引用保存左侧结点。"},
                     {"correct": False, "basis": "右引用保存另一侧结点。"},
                 ]})

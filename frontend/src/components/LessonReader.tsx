@@ -266,8 +266,9 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
   </p>
 }
 
-function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk, onResult }: {
+function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk, onResult, visited, pages, onRelated }: {
   projectId: string; nodeId: string; count: number
+  visited: ReadonlySet<string>; pages: LessonPage[]; onRelated: (id: string) => void
   onReview: (id: string, hint: string) => void; onProgress: UpdateProgress
   onAsk?: (question: string, reviewPage: string) => void
   onResult: (result: NonNullable<Awaited<ReturnType<typeof api.practice>>["result"]>) => void
@@ -275,6 +276,7 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
   const [set, setSet] = useState(0)
   const [data, setData] = useState<Awaited<ReturnType<typeof api.practice>> | null>(null)
   const [choices, setChoices] = useState<number[]>([])
+  const [retryOnly, setRetryOnly] = useState<number[] | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const submitPending = useRef(false)
@@ -282,6 +284,7 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
   useEffect(() => {
     let active = true
     setData(null)
+    setRetryOnly(null)
     setError('')
     api.practice(projectId, nodeId, set).then(next => {
       if (!active) return
@@ -297,7 +300,8 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
     setBusy(true)
     setError('')
     try {
-      const response = await api.submitPractice(projectId, nodeId, set, choices)
+      const response = await api.submitPractice(projectId, nodeId, set, choices, [...visited])
+      setRetryOnly(null)
       setData({ ...data, result: response.result })
       onProgress(projectId, nodeId, response.progress)
       onResult(response.result)
@@ -319,10 +323,13 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
       {!data && !error && <p role="status" className="text-sm text-muted-foreground">正在载入题目…</p>}
       {data && <>
         {data.questions.map((item, index) => {
+          if (retryOnly && !retryOnly.includes(index)) return null
           const result = data.result?.[index]
+          const source = pages.find(page => page.id === item.review_page)
           return (
             <Card key={`${set}-${index}`} className="py-4">
               <CardContent className="space-y-3">
+                {item.skill && <Badge variant="outline">{item.skill}</Badge>}
                 <LessonText id={`prompt-${index}`} className="font-medium" text={`${index + 1}. ${item.question}`} />
                 <RadioGroup aria-labelledby={`prompt-${index}`} disabled={busy || Boolean(data.result)}
                   value={choices[index] >= 0 ? String(choices[index]) : ''}
@@ -350,9 +357,15 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
                     : 'border-amber-200 bg-amber-50 text-amber-950')}>
                   <p><strong>{result.correct ? '答对了' : '答错了'}</strong> · 正确答案为「{item.options[result.answer_index]}」</p>
                   <LessonText text={result.explanation} />
+                  {result.evidence && <div className="space-y-1 border-l-2 pl-3">
+                    <p className="font-medium">依据 · {source?.title}</p>
+                    <LessonText text={result.evidence} />
+                  </div>}
                   {!result.correct && <>
-                    {result.hint && <p className="font-medium">{result.hint}</p>}
+                    {result.hint && <LessonText className="font-medium" text={result.hint} />}
+                    {result.supplement && <LessonText text={result.supplement} />}
                     <div className="flex flex-wrap gap-2">
+                      {result.prerequisite && <Button variant="outline" size="sm" onClick={() => onRelated(result.prerequisite!)}>回顾先修课</Button>}
                       <Button variant="outline" size="sm" onClick={() => onReview(result.review_page, result.hint || result.explanation)}>回到对应讲解</Button>
                       {onAsk && <Button variant="outline" size="sm" onClick={() => onAsk(
                         `这道题是：${item.question} 我选了「${item.options[result.selected_option]}」。请结合课件，从我混淆的那一步讲起。`, result.review_page
@@ -364,10 +377,16 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
             </Card>
           )
         })}
-        {!data.result ? <Button disabled={busy || choices.some(choice => choice < 0)} onClick={() => void submit()}>提交这组测验</Button> : (
+        {!data.result ? <Button disabled={busy || choices.some(choice => choice < 0)} onClick={() => void submit()}>{retryOnly ? '提交错题' : '提交这组测验'}</Button> : (
           <div className="flex flex-wrap items-center gap-2">
             <p role="status" className="text-sm font-medium">答对 {data.result.filter(item => item.correct).length}/{data.questions.length} 题</p>
             {set + 1 < count && <Button onClick={() => setSet(set + 1)}>再来几道</Button>}
+            {data.result.some(item => !item.correct) && <Button variant="outline" onClick={() => {
+              const results = data.result!
+              setRetryOnly(results.flatMap((item, i) => item.correct ? [] : [i]))
+              setChoices(results.map(item => item.correct ? item.selected_option : -1))
+              setData({ ...data, result: null })
+            }}>重练错题</Button>}
             <Button variant="outline" onClick={() => {
               setChoices(data.questions.map(() => -1))
               setData({ ...data, result: null })
@@ -408,6 +427,11 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   const [generatedPracticeCount, setGeneratedPracticeCount] = useState(0)
   const practiceCount = lesson.practice_count || generatedPracticeCount
   const hasPractice = !preview && (practiceCount > 0 || Boolean(lesson.practice_pending))
+  useEffect(() => {
+    if (preview || !lesson.practice_pending || lesson.source !== 'scripted' || practiceCount || practiceOpened) return
+    // Only the opened lesson warms its exercises. Explicit practice requests promote the same job.
+    void api.requestPractice(project.id, node.id, false, true).catch(() => {})
+  }, [lesson.practice_pending, lesson.source, node.id, practiceCount, practiceOpened, preview, project.id])
   const experimentPages = lesson.pages.filter(hasExperiment)
   const canGenerateLab = !preview && Boolean(node.can_generate_lab)
   const hasLab = experimentPages.length > 0 || canGenerateLab
@@ -624,6 +648,7 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
           {practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
             onReady={setGeneratedPracticeCount} />}
           {practiceOpened && practiceCount > 0 && <PracticeReader projectId={project.id} nodeId={node.id} count={practiceCount} onProgress={onProgress}
+            visited={visited} pages={lesson.pages} onRelated={onRelated}
             onAsk={onAsk && ((question, reviewPage) => {
               const target = lesson.pages[reviewIndex(lesson.pages, reviewPage)]
               onAsk(question, target ? { id: target.id, claim: target.claim } : null)

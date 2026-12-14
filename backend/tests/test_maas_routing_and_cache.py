@@ -91,7 +91,13 @@ def _make_mock_responder(material_id: str, page: int, seen_models: list[str]):
         if "独立解答一道选择题" in system:
             user = json.loads(messages[1]["content"])
             options = user["选项"]
+            scope = {}
+            if "本页讲解" in user:
+                skill = next((name for token, name in (("车道", "情境迁移"), ("误判", "错误诊断"),
+                                                       ("动作", "条件变化")) if token in user["题面"]), "基础运算")
+                scope = dict(skill=skill, in_scope=True, evidence=user["本页讲解"][:24])
             return json.dumps({
+                **scope,
                 "verdicts": [
                     {"correct": idx == 0, "basis": "符合当前门限与增长规则。" if idx == 0 else "违背当前阶段增长规则。"}
                     for idx in range(len(options))
@@ -116,7 +122,9 @@ def _make_mock_responder(material_id: str, page: int, seen_models: list[str]):
                 "review_page": "demo-3",
                 "feedback": ["达到门限执行拥塞避免，加一得 9。", "达到门限后不能再翻倍。", "未超时不会重置为 1。"],
             }
-            return json.dumps({"practice": [[q1, q2], [q1, q2]]}, ensure_ascii=False)
+            q3 = {**q2, "question": "有人误判拥塞窗口在达到门限 8 后仍翻倍。下一轮应执行什么动作？"}
+            q4 = {**q1, "question": "模拟车道照搬拥塞窗口规则，每轮无拥堵时按门限调整。门限为 8，当前放行 4 辆，下一轮放行几辆？"}
+            return json.dumps({"practice": [[q1, q2], [q3, q4]]}, ensure_ascii=False)
         # Page writing
         user = json.loads(messages[1]["content"])
         purpose = user["本拍目标"]

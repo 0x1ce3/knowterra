@@ -265,9 +265,15 @@ class LessonPage(BaseModel):
         return self
 
 
+PracticeSkill = Literal["概念辨析", "基础运算", "过程预测", "错误诊断", "条件变化", "情境迁移"]
+
+
 class LessonQuestion(Quiz):
     review_page: Identifier
     feedback: list[BodyText | None] = Field(default_factory=list)
+    skill: PracticeSkill | None = None
+    evidence: BodyText | None = None
+    option_basis: list[BodyText] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def valid_feedback(self):
@@ -310,6 +316,8 @@ class GenerationStats(BaseModel):
     fast_model_calls: int = Field(default=0, ge=0)
     cache_hit: bool = False
     verification_calls: int = Field(default=0, ge=0)
+    practice_ms: int = Field(default=0, ge=0)
+    practice_calls: int = Field(default=0, ge=0)
     verified_repairs: int = Field(default=0, ge=0)
     withheld_pages: int = Field(default=0, ge=0)
 
@@ -403,6 +411,7 @@ class Lesson(BaseModel):
 
 class LessonAnswers(BaseModel):
     options: Annotated[list[Annotated[int, Field(ge=0, le=4)]], Field(min_length=1, max_length=20)]
+    visited_pages: list[Identifier] = Field(default_factory=list, max_length=12)
 
 
 from .ponder import PonderScene

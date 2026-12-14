@@ -95,6 +95,9 @@ class Verification:
                     if "倍" not in text and "相当于" not in text:
                         continue
                     for pair, multiplier, excerpt in ratios(text):
+                        if set(pair) & {"前者", "后者"}:
+                            self.flags.append(f"{page.id}：正文复核 · 倍率待核 · {field} · 「{excerpt}」比较对象不明。")
+                            continue
                         if not any(names == pair and value == multiplier
                                    for ref in page.sources
                                    for names, value, _ in ratios(snippets.get((ref.material_id, ref.page), ""))) and not any(
