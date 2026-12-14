@@ -108,7 +108,9 @@ class LessonQueue:
             for row in self.store.load_lesson_jobs():
                 job = LessonJob(
                     state="failed" if row["error"] else "queued",
-                    foreground=bool(row["foreground"]),
+                    foreground=bool(row["foreground"]), reading=bool(row["reading"]),
+                    chapter_id=row["chapter_id"],
+                    after=(row["project_id"], row["after_node"]) if row["after_node"] else None,
                     error=row["error"],
                     error_status=row["error_status"],
                     retries=row["retries"],
@@ -121,16 +123,19 @@ class LessonQueue:
 
     def _save(self, key: LessonKey, job: LessonJob):
         if self.store:
-            self.store.save_lesson_job(*key, job.foreground, job.error, job.error_status, job.retries, job.retry_at)
+            self.store.save_lesson_job(*key, job.foreground, job.error, job.error_status, job.retries, job.retry_at,
+                                       chapter_id=job.chapter_id, after_node=job.after[1] if job.after else None,
+                                       reading=job.reading)
 
     def enqueue(self, keys: list[LessonKey], *, reading: bool = False):
         for key in keys:
             if key not in self.jobs:
-                job = LessonJob()
+                job = LessonJob(reading=reading)
                 self._save(key, job)
                 self.jobs[key] = job
-            if reading:
+            elif reading and self.jobs[key].state == "queued" and not self.jobs[key].reading:
                 self.jobs[key].reading = True
+                self._save(key, self.jobs[key])
         self._dispatch()
 
     def enqueue_chapter(self, keys: list[LessonKey], chapter_id: str) -> list[LessonKey]:

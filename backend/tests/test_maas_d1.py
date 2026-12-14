@@ -78,3 +78,83 @@ class AcceptancePaths(TestCase):
             with self.assertRaisesRegex(model.ModelError, "上限"):
                 model.complete(cfg, [])
         self.assertEqual(send.call_count, 2)
+
+    def test_compare_explicit_populations(self):
+        from backend.knowterra.lesson_checks import inspect_page
+        from backend.knowterra.schema import LessonPage
+
+        def issues(amount, claim):
+            page = LessonPage(id="pair", title="比较树", kind="counter", introduction=(
+                "两棵树高度都是 3（层 0 到层 2）。"
+                "树甲：层 0、层 1 全满，层 2 只有最右边的位置有结点。"
+                f"树乙：层 0、层 1 全满，层 2 只有最左边的{amount}个位置有结点。"
+                f"两棵树的结点数{claim}。"))
+            return [i.reason for i in inspect_page(page, {}) if i.rule == "媒体冲突"]
+
+        self.assertIn("5个结点", issues("两", "相同")[0])
+        self.assertFalse(issues("一", "相同"))
+        self.assertFalse(issues("两", "不同"))
+
+    def test_preorder_solver_skips_no_right_child_and_declines_ambiguity(self):
+        from backend.knowterra.lesson_practice import explicit_preorder
+        from backend.knowterra.lesson_quality import validate_quiz_verdicts
+        q = Quiz(question="在一棵目录树中，t是根结点；t的左孩子是p、右孩子是r；p的右孩子是q；"
+                          "其余为空。按先序遍历，第3个被访问的结点是哪个？",
+                 options=["p", "r", "q"], answer_index=2, explanation="依次访问 t、p、q、r。")
+        verdict = explicit_preorder(q)
+        validate_quiz_verdicts(q, verdict)
+        with self.assertRaisesRegex(ValueError, "不一致"):
+            validate_quiz_verdicts(q.model_copy(update={"answer_index": 1}), verdict)
+        for change in ["先序", "其余为空。", "右孩子是q"]:
+            self.assertIsNone(explicit_preorder(q.model_copy(update={"question": q.question.replace(change, "")})))
+
+    def test_chapter_only_patches_missing_source_and_rechecks_ownership(self):
+        import json
+        from test_semantic_outline import node as topic, draft
+        from backend.knowterra.schema import SourcePage
+        mat = replace(material(), pages=[SourcePage(number=i, text=f"窗口控制与流量第{i}步") for i in (1, 2)])
+        unit = model.teaching_units(model._build_material_source_index([mat])[0])[0]
+        initial = draft(topic("w", "窗口控制", [1]))
+        for source in (2, 1, 99):
+            correction = {"links": [{"id": "w", "source_pages": [source]}]}
+            with patch.object(model, "complete", side_effect=[json.dumps(initial), json.dumps(correction)]) as request:
+                def generate():
+                    return model._request_outline(model.Settings(), [], unit.pages, unit=unit, per_file=True)
+                if source == 2:
+                    result = generate()
+                    self.assertEqual(result._nodes_by_id()["w"].source_pages, [1, 2])
+                else:
+                    with self.assertRaises(model.ModelError):
+                        generate()
+                self.assertNotIn("第1步", request.call_args.args[1][-1]["content"])
+                self.assertIn("第2步", request.call_args.args[1][-1]["content"])
+
+    def test_chapter_reuse_rebinds_sources_and_rejects_ambiguous_summary(self):
+        from backend.knowterra.schema import SourcePage
+        from test_semantic_outline import draft, node as topic
+        from unittest.mock import Mock
+        import json
+
+        first, second = "5.1 Arrays", "5.2 Lists"
+        page = SourcePage(number=1, text=f"Chapter 5. Data types\n{first}\n{second}")
+        parent = topic("c", "数据类型", [1], level="chapter")
+        parent["headings"] = [first, second]
+        raw = draft(parent, topic("a", "数组", [1], parent="c", heading=first),
+                    topic("b", "链表", [1], parent="c", heading=second))
+        cfg = replace(SETTING, chapters=model.ChapterCache())
+        provider = Mock(return_value=json.dumps(raw))
+
+        def generate(mid, prompt):
+            m = replace(material(), id=mid, pages=[page])
+            unit = model.teaching_units(model._build_material_source_index([m])[0])[0]
+            with patch.object(model, "complete", provider):
+                return model._request_outline(cfg, [{"role": "user", "content": prompt}], unit.pages,
+                                              unit=unit, per_file=True)
+
+        self.assertFalse(generate("x", "same")._nodes_by_id()["c"].outline_headings)
+        self.assertEqual(generate("y", "same")._nodes_by_id()["a"].source_refs[0].material_id, "y")
+        self.assertEqual(provider.call_count, 1)
+        raw["regions"][0]["nodes"] = raw["regions"][0]["nodes"][:-1]
+        provider.return_value = json.dumps(raw)
+        with self.assertRaises(model.ModelError):
+            generate("z", "new")

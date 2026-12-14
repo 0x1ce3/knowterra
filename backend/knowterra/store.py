@@ -338,6 +338,9 @@ class Store:
                     error_status INTEGER NOT NULL DEFAULT 502,
                     retries INTEGER NOT NULL DEFAULT 0,
                     retry_at REAL NOT NULL DEFAULT 0,
+                    chapter_id TEXT,
+                    after_node TEXT,
+                    reading INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (project_id, node_id)
                 );
                 CREATE TABLE IF NOT EXISTS lesson_evidence (
@@ -396,8 +399,14 @@ class Store:
                     db.execute("ALTER TABLE lesson_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
                 if "retry_at" not in job_columns:
                     db.execute("ALTER TABLE lesson_jobs ADD COLUMN retry_at REAL NOT NULL DEFAULT 0")
+                for column, kind in (("chapter_id", "TEXT"), ("after_node", "TEXT"), ("reading", "INTEGER NOT NULL DEFAULT 0")):
+                    if column not in job_columns:
+                        db.execute(f"ALTER TABLE lesson_jobs ADD COLUMN {column} {kind}")
                 self._import_legacy_rows(db)
             else:
+                db.execute("ALTER TABLE lesson_jobs ADD COLUMN IF NOT EXISTS chapter_id TEXT")
+                db.execute("ALTER TABLE lesson_jobs ADD COLUMN IF NOT EXISTS after_node TEXT")
+                db.execute("ALTER TABLE lesson_jobs ADD COLUMN IF NOT EXISTS reading INTEGER NOT NULL DEFAULT 0")
                 db.execute("ALTER TABLE lesson_attempts ADD COLUMN IF NOT EXISTS learner_id TEXT NOT NULL DEFAULT 'default'")
             db.execute("""CREATE INDEX IF NOT EXISTS lesson_attempts_by_learner
                           ON lesson_attempts(project_id, learner_id, node_id, set_index)""")
@@ -563,16 +572,18 @@ class Store:
 
     def save_lesson_job(
         self, project_id: str, node_id: str, foreground: bool, error: str | None, error_status: int,
-        retries: int, retry_at: float,
+        retries: int, retry_at: float, *, chapter_id=None, after_node=None, reading=False,
     ):
         with self.connection() as db:
             db.execute("""
-                INSERT INTO lesson_jobs (project_id, node_id, foreground, error, error_status, retries, retry_at)
-                SELECT id, ?, ?, ?, ?, ?, ? FROM projects WHERE id = ?
+                INSERT INTO lesson_jobs (project_id, node_id, foreground, error, error_status, retries, retry_at,
+                                         chapter_id, after_node, reading)
+                SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM projects WHERE id = ?
                 ON CONFLICT(project_id, node_id) DO UPDATE SET
                     foreground = excluded.foreground, error = excluded.error, error_status = excluded.error_status,
-                    retries = excluded.retries, retry_at = excluded.retry_at
-            """, (node_id, foreground, error, error_status, retries, retry_at, project_id))
+                    retries = excluded.retries, retry_at = excluded.retry_at,
+                    chapter_id = excluded.chapter_id, after_node = excluded.after_node, reading = excluded.reading
+            """, (node_id, foreground, error, error_status, retries, retry_at, chapter_id, after_node, int(reading), project_id))
 
     def complete_lesson_job(self, project_id: str, node_id: str):
         with self.connection() as db:

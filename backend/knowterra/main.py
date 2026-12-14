@@ -707,7 +707,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         refs = {(ref.material_id, ref.page) for ref in node.source_refs}
         sources = [f"{material.filename} 第 {page.number} 页\n{source_window(page.text, node.title, 1200)}"
                    for material in store.list_material_records(project_id) for page in material.pages
-                   if (material.id, page.number) in refs]
+                   if (material.id, page.number) in refs and not page.visual_only]
+        sources.sort(key=lambda text: node.title not in text)
         try:
             experiment = generate_lab(project_settings(definition_of(row)), node.title, kind, sources[:6])
         except ModelError as error:
@@ -718,6 +719,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             target, _ = get_node(updated, node_id)
             if has_generated_experiment(target):
                 return
+            if not target.lesson or target.lesson.pages != node.lesson.pages:
+                raise HTTPException(409, "讲解已更新，请按当前页面重新生成实验。")
             page = next((page for page in target.lesson.pages if page.stage == "interact"), None) if target.lesson else None
             if page is None:
                 raise HTTPException(409, "没有可用的交互实验页。")

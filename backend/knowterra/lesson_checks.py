@@ -333,7 +333,46 @@ def _filled_binary_levels(tree):
     return True
 
 
+def _tree_count_conflict(page):
+    """Compare two explicit last-level populations under a shared, full upper tree."""
+    text = "\n".join(value for _, value in prose(page))
+    if not re.search(r"(?:两棵树|二者)(?:的)?[结节]点数(?:量)?(?:相同|一样|相等)(?:[。；，,\n]|$)", text):
+        return
+    # Only compare if both examples explicitly share the same height and level origin.
+    height = re.search(r"(?:两棵树|两树)高度(?:都是|均为|同为)\s*([2-9])\s*[（(]层\s*0\s*(?:到|至)\s*层\s*(\d)\s*[）)]", text)
+    if not height or int(height[1]) != int(height[2]) + 1:
+        return
+    level = int(height[2])
+    labels = r"树[甲乙丙丁A-Z]"
+    sizes = {}
+    for m in re.finditer(rf"({labels})[：:]\s*([^。\n]+)", text):
+        line = m[2]
+        upper = re.match(r"((?:层\s*\d\s*[、,，]?\s*)+)(?:全满|均满)[；;，,]\s*", line)
+        if not upper or [int(i) for i in re.findall(r"\d", upper[1])] != list(range(level)):
+            continue
+        last = line[upper.end():]
+        count = re.match(rf"层\s*{level}\s*(?:只有|仅有|共有)({_COUNT})个[结节]点[，,；;]?", last)
+        if count:
+            bottom = _count(count[1])
+        elif re.match(rf"层\s*{level}\s*只有最[左右](?:边)?的?位置有[结节]点", last):
+            bottom = 1
+        elif count := re.match(rf"层\s*{level}\s*只有最[左右](?:边)?的?({_COUNT})个位置有[结节]点", last):
+            bottom = _count(count[1])
+        else:
+            continue
+        if bottom > 2**level:
+            return
+        size = 2**level - 1 + bottom
+        if m[1] in sizes and sizes[m[1]] != size:
+            return
+        sizes[m[1]] = size
+    if len(sizes) == 2 and len(set(sizes.values())) == 2:
+        return "、".join(f"{label}有{size}个结点" for label, size in sizes.items()) + "，结点数不相同。"
+
+
 def _diagram_issue(page, trees, snippets):
+    if reason := _tree_count_conflict(page):
+        yield "示例计数", reason
     for block in page.blocks:
         if (block.type in {"tree-representation", "binary-traversal"}
                 and re.search(r"(?:^|[：:，, ])(?:最)?底层(?:结点|节点)?中间(?:留空|有空位|有缺口)$", block.title)

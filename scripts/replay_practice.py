@@ -19,7 +19,12 @@ def measure(gen, responder, settings, lesson, *, replace_fourth):
     drafts, audits = [], []
 
     def reply(config, messages):
-        raw = json.loads(responder(config, messages))
+        replacement = "仅补一道情境迁移题" in messages[0]["content"]
+        if replacement:
+            # The fixture contains the four original responses. Only return the requested one.
+            raw = json.loads(responder(config, [{"role": "system", "content": "生成 2 组迁移测验"}, *messages[1:]]))
+        else:
+            raw = json.loads(responder(config, messages))
         size = sum(len(m["content"]) for m in messages)
         if "practice" in raw:
             if replace_fourth and not drafts:
@@ -33,7 +38,7 @@ def measure(gen, responder, settings, lesson, *, replace_fourth):
                 raise AssertionError("Unexpected practice call")
             body = json.loads(messages[1]["content"]).get("本页讲解", "")
             audits.append((size, json.dumps(messages, sort_keys=True), len(body)))
-        return json.dumps(raw, ensure_ascii=False)
+        return json.dumps(raw["practice"][1][1] if replacement else raw, ensure_ascii=False)
 
     with patch.object(gen, "complete", side_effect=reply):
         result = gen.generate_lesson_practice(settings, lesson.model_copy(deep=True), lesson.goal)

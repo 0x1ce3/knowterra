@@ -5,7 +5,8 @@ import logging
 
 from .model import ModelError, Settings, complete, decode_object
 from .lesson_content import normalize_page_math, prose_advisories
-from .lesson_generation import _validate_page_action, _validate_practice
+from .lesson_generation import _validate_page_action, _validate_practice, verify_single_answer
+from .lesson_practice import practice_page_content
 from .lesson_quality import validate_page_quality
 from .lesson_reading import READING, clean_labels, refresh_reading
 from .lesson_verification import Verification
@@ -234,6 +235,15 @@ def regenerate_page(
         checked = Lesson.model_validate({**lesson.model_dump(), "pages": pages, "review_flags": flags, "quality": None})
         refresh_reading(checked)
         _validate_practice(checked)
+        if practice_page_content(original) != practice_page_content(replacement):
+            # Check the changed context even when the original quote is still present.
+            for group in checked.practice:
+                for question in group:
+                    if question.review_page == page_id and question.evidence:
+                        reviewed = question.model_copy(deep=True)
+                        verify_single_answer(settings, reviewed, body=practice_page_content(replacement))
+                        if reviewed.skill != question.skill:
+                            raise ValueError("重写改变了本题考查能力，请保留原页并重新核题。")
         if node:
             Node.model_validate({**node.model_dump(), "lesson": checked})
         originals = [page.model_dump_json() for page in lesson.pages if page.id != page_id]

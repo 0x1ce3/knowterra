@@ -46,6 +46,36 @@ class LessonQueueTests(IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(started.get(), 2), "b")
         self.assertEqual(queue.request(("course", "c"), retry=False).state, "ready")
 
+    async def test_chapter_priority_waits_for_predecessor_across_restart(self):
+        with TemporaryDirectory() as temp:
+            store = Store(Path(temp) / "chapter.db")
+            store.initialize()
+            project = store.create_project(example_project(), [])
+            started = asyncio.Event()
+
+            async def block(*args):
+                started.set()
+                await asyncio.Event().wait()
+
+            keys = [(project, name) for name in ("a", "b", "c")]
+            queue = LessonQueue(block, store)
+            queue.enqueue_chapter(keys, "chapter")
+            queue.request(keys[2], retry=False)
+            await asyncio.wait_for(started.wait(), 2)
+            await queue.close()
+            order = []
+
+            async def generate(_, name):
+                order.append(name)
+
+            restored = LessonQueue(generate, store)
+            self.addAsyncCleanup(restored.close)
+            restored.restore()
+            self.assertEqual(restored.jobs[keys[2]].after, keys[1])
+            self.assertEqual(restored.jobs[keys[2]].chapter_id, "chapter")
+            await asyncio.wait_for(restored.jobs[keys[2]].done.wait(), 2)
+            self.assertEqual(order, ["a", "b", "c"])
+
     async def test_failed_job_restarts_only_explicitly(self):
         attempts = 0
 

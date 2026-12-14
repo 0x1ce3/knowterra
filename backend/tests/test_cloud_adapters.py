@@ -54,8 +54,9 @@ class MockPostgres:
             return self.db.execute("BEGIN IMMEDIATE")
         if statement.startswith("SET TRANSACTION"):
             return self.db.execute("BEGIN")
-        if statement.startswith("ALTER TABLE lesson_attempts ADD COLUMN IF NOT EXISTS"):
-            if any(row["name"] == "learner_id" for row in self.db.execute("PRAGMA table_info(lesson_attempts)")):
+        if migration := re.match(r"ALTER TABLE (lesson_attempts|lesson_jobs) ADD COLUMN IF NOT EXISTS (\w+)", statement):
+            table, column = migration.groups()
+            if any(row["name"] == column for row in self.db.execute(f"PRAGMA table_info({table})")):
                 return self.db.execute("SELECT 1")
             statement = statement.replace(" IF NOT EXISTS", "")
         statement = statement.replace("kt_order BIGSERIAL NOT NULL,", "").replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY")

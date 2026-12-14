@@ -47,6 +47,51 @@ def plan_skills(pages):
     ]
 
 
+def explicit_preorder(question):
+    """Solve only a complete, unambiguous binary tree and a positive visit ordinal."""
+    text = re.sub(r"\s+", "", question.question)
+    if not re.search(r"(?:其余|其他)(?:孩子|孩子位置)?(?:均|都)?为空[。；]", text):
+        return None
+    spec, task = re.split(r"(?:其余|其他)(?:孩子|孩子位置)?(?:均|都)?为空[。；]", text, maxsplit=1)
+    order = re.fullmatch(r"按先序遍历(?:规则)?(?:（根→左子树→右子树，空子树跳过）)?[，,]第(\d{1,3})个被访问的(?:目录名|结点|节点|结点名|节点名)是(?:什么|哪个)[？?]", task)
+    if not order:
+        return None
+    name = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,30}"
+    statements = spec.rstrip("；。").split("；")
+    start = re.fullmatch(rf"(?:在一棵(?:目录|二叉)树中，)?({name})(?:是|为)根[结节]点", statements[0])
+    if not start:
+        return None
+    root = start[1]
+    children = {}
+    for statement in statements[1:]:
+        edge = re.fullmatch(rf"({name})的([左右])孩子[是为]({name})(?:[、，]([左右])孩子[是为]({name}))?", statement)
+        if not edge:
+            return None
+        sides = children.setdefault(edge[1], {})
+        for side, label in [(edge[2], edge[3]), (edge[4], edge[5])]:
+            if side:
+                if side in sides:
+                    return None
+                sides[side] = label
+    stack, visited = [root], []
+    while stack:
+        label = stack.pop()
+        if label in visited or len(visited) >= 60:
+            return None
+        visited.append(label)
+        sides = children.get(label, {})
+        stack.extend(sides[key] for key in ("右", "左") if key in sides)
+    k = int(order[1])
+    if set(children) - set(visited) or not 1 <= k <= len(visited):
+        return None
+    result = visited[k - 1]
+    if result not in question.options or not set(question.options) <= set(visited):
+        return None
+    return [{"correct": label == result,
+             "basis": f"先根、再左、后右。{label} 是第 {visited.index(label) + 1} 个访问的结点，题求第 {k} 个。"}
+            for label in question.options]
+
+
 def validate_solution(question, audit, body):
     """A solver sees a single teaching page and the options, never the proposed key."""
     if audit.get("in_scope") is not True or audit.get("skill") not in SKILLS:
