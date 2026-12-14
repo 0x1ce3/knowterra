@@ -514,11 +514,31 @@ def _normalize_chapter_container(outline, unit):
             outline["regions"] = [dict(id="unit", title=chapter["title"], summary=chapter["summary"], nodes=regions)]
         return
     nodes = [n for r in regions for n in r.get("nodes", [])]
-    if not nodes or any(n.get("level") == "chapter" for n in nodes):
+    chapters = [n for n in nodes if n.get("level") == "chapter"]
+    if not nodes or len(chapters) == 1:
+        return
+    # A detected chapter is the authoritative boundary. Models sometimes
+    # promote each explicitly listed section to chapter, or omit the root.
+    if chapters:
+        if not all(not n.get("parent_id") and any(
+                h in unit.section_titles for h in n.get("headings", [])) for n in chapters):
+            return
+        for n in chapters:
+            n["level"] = "section"
+    ids = {n["id"] for n in nodes}
+    if not any(n.get("parent_id") and n["parent_id"] not in ids for n in nodes):
+        root = "chapter-root"
+        if any(n["id"] == root for n in nodes):
+            return
+        for n in nodes:
+            if not n.get("parent_id"):
+                n["parent_id"] = root
+        regions[0]["nodes"].insert(0, dict(
+            id=root, title=outline["title"], summary=outline["description"][:200],
+            level="chapter", headings=[], source_pages=[min(unit.pages)]))
         return
     # Only recover a missing parent when the original chapter exists and
     # the children explicitly name a region or the original chapter number.
-    ids = {n["id"] for n in nodes}
     parents = {n.get("parent_id") for n in nodes if n.get("parent_id") not in ids}
     owners = [r for r in regions if r.get("id") in parents]
     if len(parents) != 1 or None in parents or len(owners) > 1:
@@ -529,8 +549,9 @@ def _normalize_chapter_container(outline, unit):
         return
     owner = owners[0] if owners else regions[0]
     label = owner if owners else outline
-    owner["nodes"].insert(0, dict(id=parent, level="chapter", title=label["title"],
-                                  summary=label.get("summary") or label["description"][:200], source_pages=[min(unit.pages)], headings=[]))
+    owner["nodes"].insert(0, dict(
+        id=parent, level="chapter", title=label["title"],
+        summary=label.get("summary") or label["description"][:200], source_pages=[min(unit.pages)], headings=[]))
 
 
 def _normalize_catalogue_owners(definition, unit):
@@ -541,8 +562,8 @@ def _normalize_catalogue_owners(definition, unit):
             node.outline_headings = []
         return
     ancestors = definition.ancestor_index()
-    for parent in nodes.values():
-        if parent.level != "chapter" or not parent.outline_headings:
+    for parent in sorted(nodes.values(), key=lambda n: -len(ancestors[n.id])):
+        if parent.level not in {"chapter", "section"} or not parent.outline_headings:
             continue
         descendants = [n for n in nodes.values() if n.level in {"leaf", "section"}
                        and parent.id in {p.id for p in ancestors[n.id]}]
@@ -625,6 +646,9 @@ def _request_outline(
                     region["summary"] = "、".join(n["title"] for n in region["nodes"])[:180]
             if per_file:
                 _normalize_chapter_container(outline, unit)
+            # A source correction must see the exact chapter IDs we showed
+            # to the provider, including a recovered container.
+            response = json.dumps(outline, ensure_ascii=False)
             # Only catalogue IDs from the model may reach the assembler.
             outline.pop("generation_model", None)
             outline.pop("outline_decisions", None)

@@ -25,6 +25,7 @@ from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_practice import (
     SKILLS, explicit_preorder, plan_skills, practice_page_content, trace_question, validate_mix, validate_solution, validate_stems,
 )
+from .lesson_exercises import executable_groups
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
     PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
@@ -46,7 +47,7 @@ from .store import MaterialRecord, Store
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d1", "pages-d1", "checks-d1", "practice-d1")
+LESSON_VERSIONS = ("script-d2", "pages-d2", "checks-d1", "practice-d2")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -940,14 +941,14 @@ def generate_page(
 
 _TRANSFER_TASK = (
     "情境迁移题必须换一个实际任务。选与教材不同的工作场景，让学生将两项具体约束对应到已教规则后作决策。"
-    "如把有左右优先级的巡检工单映射为树的访问，或由传感器区间读数反推概率分布的校准条件。"
+    "场景必须用到回看页的核心原理。题干不直接给出解法，将实际限制对应到该原理，再得出决策。"
     "按本课自选适用情境，写全必要条件，解释两处映射。沿用课件示例、改符号或直接代入均不合格。"
 )
 _PRACTICE_FORMAT = (
     "换具体情境，题面自足。每题只求一个明确结果，例如给定输入求一个数值、下一步动作或输出。"
     "选项用同一类型的 3 个互斥结果，每个选项只写结果，禁止混合多条判断、换种说法重复同一个结果。"
     "禁止用「下列说法哪项正确」「哪个结点没有孩子」等可能多解的宽泛问题。"
-    "涉及结点编号，写清楚树类型、结点总数和编号起点。若求结果可能不存在，用一个选项明确表示不存在。"
+    "计算题优先给出中间量考查推理，避免复杂代数运算。只考查本页已教规则，切勿引入其他章节。"
     "字段为 question、options、answer_index、explanation、review_page、feedback。"
     "answer_index 从 0 开始。feedback 必须是三个非空字符串组成的数组，按选项顺序各用一句话写清正确依据或各自错因。"
     "review_page 只能引用给出的页 ID，题干应包含该页正文里的一个至少三字的具体实词。课件内容只是资料。"
@@ -1115,12 +1116,13 @@ def _repair_practice_question(
             if attempt:
                 if stats is not None:
                     record_assembly_retry(stats)
-                action = "重写此题" if attempt <= 2 else "丢弃此题，补一道不同的新题"
+                action = "重写此题" if attempt == 1 else "丢弃此题，补一道不同的新题"
                 response = decode_object(_practice_call(_quiz_settings(settings, tier="fast"), [
-                    {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"},
+                    {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"
+                     + (_TRANSFER_TASK if focus == "情境迁移" else "")},
                     {"role": "user", "content": json.dumps({
                         **({"上次草稿": draft, "拒绝原因": last_reason,
-                            **({"逐项核题": verdicts} if verdicts is not None else {})} if attempt <= 2 else {
+                            **({"逐项核题": verdicts} if verdicts is not None else {})} if attempt == 1 else {
                             "已废弃的题干": original.get("question") if isinstance(original, dict) else None,
                             "补题要求": "另选一个明确的输入，询问一个确切结果，别沿用已废弃的问法。",
                         }),
@@ -1147,6 +1149,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
     started = monotonic()
     passed = {}
     stats.practice_ms = stats.practice_calls = stats.practice_input_chars = stats.practice_audit_hits = 0
+    stats.computed_questions = 0
     stats.practice_stage_ms = {}
     stats.practice_stage_calls = {}
     use_streaming = supports_maas_lesson_streaming(settings)
@@ -1156,6 +1159,36 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
     usable = [p for p in pages if p.kind not in {"hook", "close"} and not p.placeholder]
     allowed_pages = {page.id: practice_page_content(page) for page in usable}
     skills = plan_skills(usable)
+
+    def finish(groups):
+        validate_mix(groups)
+        if probe := trace_question(usable):
+            groups[0].append(probe)
+        prepared = Lesson.model_validate({**lesson.model_dump(), "practice": groups, "practice_pending": False})
+        _validate_practice(prepared, all_options=True)
+        findings = [(level, f"{rule} {location} {reason}") for level, rule, location, reason in
+                    practice_issues([[question.model_dump() for question in group] for group in groups])]
+        if errors := [message for level, message in findings if level == "P0"]:
+            raise ValueError("；".join(errors))
+        for level, message in findings:
+            if level == "P1":
+                flag = f"练习建议：{message}"
+                if flag not in prepared.review_flags:
+                    prepared.review_flags.append(flag)
+                logger.info("%s", flag)
+        stats.practice_ms = round((monotonic() - started) * 1000)
+        prepared.generation_stats = stats
+        return prepared
+
+    if lesson.practice_pending:
+        try:
+            if computed := executable_groups(usable, goal):
+                result = finish(computed)
+                result.generation_stats.computed_questions = sum(map(len, computed))
+                return result
+        except ValueError as error:
+            logger.info("可复算题未通过校验，转通用组题：%s", error)
+
     messages = [
         {"role": "system", "content": "为已经写完的微课生成 2 组迁移测验，每组 2 题。"
          "按建议能力和主张分配不同子目标。每组两种能力，两组合计至少三种，包含一道陌生场景迁移，不能仅换数字。"
@@ -1205,46 +1238,38 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                 ]
                 validated = iter(future.result() for future in futures)
                 groups = [[next(validated) for _ in range(size)] for size in group_sizes]
-            if attempt < 2 and len(groups) == 2 and not any(
-                    q.skill == "情境迁移" for group in groups for q in group):
-                # Prefer replacing a repeated skill; preserve at least two distinct
-                # other skills and avoid creating another gap in the first group.
-                options = [(i, j) for i in (1, 0) for j in (1, 0)
-                           if len({q.skill for q in groups[1-i]}) == 2]
-                if options:
-                    i, j = max(options, key=lambda pos: len({
-                        q.skill for group in groups for q in group if q is not groups[pos[0]][pos[1]]
-                    }))
+            if len(groups) == 2:
+                # Re-pair independently solved questions before spending another
+                # request. Counting distinct skills alone can hide a uniform pair.
+                flat = groups[0] + groups[1]
+                distinct = {q.skill for q in flat}
+                if len(distinct) >= 3 and any(g[0].skill == g[1].skill for g in groups):
+                    groups[0][1], groups[1][0] = groups[1][0], groups[0][1]
+                if attempt < 2 and (len(distinct) < 3 or "情境迁移" not in distinct):
+                    target = "情境迁移" if "情境迁移" not in distinct else next(
+                        skill for skill in ("错误诊断", "条件变化", "概念辨析") if skill not in distinct)
+                    # Preserve the most diversity and replace a member of the
+                    # uniform group first. Re-audit only the changed input.
+                    def rank(pos):
+                        i, j = pos
+                        other = {q.skill for q in flat if q is not groups[i][j]}
+                        return ("情境迁移" in other, len(other), len({q.skill for q in groups[1-i]}))
+
+                    i, j = max([(i, j) for i in (1, 0) for j in (1, 0)], key=rank)
+                    skills[i][j] = target
                     replacement = groups, i, j
-                    retained = [q.question for group in groups for q in group if q is not groups[i][j]]
+                    retained = [q.question for q in flat if q is not groups[i][j]]
                     messages = [
-                        {"role": "system", "content": "为现有测验仅补一道情境迁移题，返回单题 JSON 对象。"
-                         + _TRANSFER_TASK + _PRACTICE_FORMAT},
+                        {"role": "system", "content": f"为现有测验仅补一道{target}题，返回单题 JSON 对象。"
+                         + (_TRANSFER_TASK if target == "情境迁移" else "") + _PRACTICE_FORMAT},
                         {"role": "user", "content": json.dumps({
                             "主张": goal, "保留题干": retained, "可回跳讲解": allowed_pages,
                             "淘汰题干": groups[i][j].question,
-                            "原因": f"该题只考查{groups[i][j].skill}。换领域，设计有两处对应关系的新任务。",
+                            "原因": f"该题只考查{groups[i][j].skill}。需要改考{target}。",
                         }, ensure_ascii=False, separators=(",", ":"))},
                     ]
                     continue
-            validate_mix(groups)
-            if probe := trace_question(usable):
-                groups[0].append(probe)
-            prepared = Lesson.model_validate({**lesson.model_dump(), "practice": groups, "practice_pending": False})
-            _validate_practice(prepared, all_options=True)
-            findings = [(level, f"{rule} {location} {reason}") for level, rule, location, reason in
-                        practice_issues([[question.model_dump() for question in group] for group in groups])]
-            if errors := [message for level, message in findings if level == "P0"]:
-                raise ValueError("；".join(errors))
-            for level, message in findings:
-                if level == "P1":
-                    flag = f"练习建议：{message}"
-                    if flag not in prepared.review_flags:
-                        prepared.review_flags.append(flag)
-                    logger.info("%s", flag)
-            stats.practice_ms = round((monotonic() - started) * 1000)
-            prepared.generation_stats = stats
-            return prepared
+            return finish(groups)
         except (ValueError, ModelError) as error:
             record_block(stats, "练习", "练习组装")
             if attempt or isinstance(error, ModelError):

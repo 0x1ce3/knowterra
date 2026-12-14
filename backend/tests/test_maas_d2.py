@@ -63,3 +63,62 @@ class LiveRegressions(TestCase):
                 else:
                     with self.assertRaises(model.ModelError):
                         generate()
+
+    def test_recovered_chapter_can_receive_a_patch(self):
+        unit = model.teaching_units(model._build_material_source_index(
+            [deck("Chapter 4 Encoding", "前缀码", "总体说明")])[0])[0]
+        raw = draft(node("prefix", "前缀码", [2], "section", "ch4"))
+        for target in ("ch4", "ch9"):
+            addition = dict(links=[dict(id=target, source_pages=[3])])
+            with patch.object(model, "complete", side_effect=[json.dumps(raw), json.dumps(addition)]):
+                def generate():
+                    return model._request_outline(model.Settings(), [], unit.pages, unit=unit, per_file=True)
+                if target == "ch4":
+                    self.assertEqual(generate()._nodes_by_id()["ch4"].source_pages, [1, 3])
+                else:
+                    with self.assertRaises(model.ModelError):
+                        generate()
+
+    def test_executable_traversal_and_missing_rule(self):
+        from backend.knowterra.lesson_exercises import executable_groups, _walk
+        from backend.knowterra.lesson_practice import validate_mix
+        from backend.knowterra.schema import BinaryTraversalBlock
+        from test_lesson_practice import course
+        page = course().pages[1]
+        children = {"X": ("A", "C"), "A": (None, "B"), "C": (None, None), "B": (None, None)}
+        for order, term, path, third in [
+            ("pre", "先序遍历", "XABC", "展柜"), ("in", "中序遍历", "ABXC", "总单"),
+            ("post", "后序遍历", "BACX", "冷柜"),
+        ]:
+            page.blocks = [BinaryTraversalBlock(type="binary-traversal", mode="orders", title="访问",
+                           root="X", default_order=order, children=children)]
+            self.assertEqual(_walk("X", children, ["pre", "in", "post"].index(order)), list(path))
+            page.introduction = term + "要区分根的访问时机，左子树先于右子树。"
+            groups = executable_groups([page], term)
+            validate_mix(groups)
+            question = groups[1][1]
+            self.assertEqual(question.options[question.answer_index], third)
+            self.assertIn(question.evidence, page.introduction + " 访问")
+            page.introduction = "这里只展示动画。"
+            self.assertIsNone(executable_groups([page], term))
+
+    def test_probability_transfer_uses_squared_amplitude_and_width(self):
+        import re
+        from fractions import Fraction
+        from backend.knowterra.lesson_generation import generate_lesson_practice
+        from backend.knowterra.lesson_exercises import executable_groups
+        from test_lesson_practice import course
+        lesson = course(practice_pending=True, goal="波函数归一化")
+        page = lesson.pages[0]
+        page.claim = None
+        page.introduction = "波函数归一化需要把模平方在全空间积分，结果为 1。"
+        ready = generate_lesson_practice(model.Settings(), lesson, lesson.goal)
+        self.assertEqual(ready.generation_stats.computed_questions, 4)
+        self.assertEqual(ready.generation_stats.practice_calls, 0)
+        transfer = ready.practice[1][1]
+        k = int(re.search(r"振幅是乙的 (\d+) 倍", transfer.question)[1])
+        self.assertEqual(Fraction(transfer.options[transfer.answer_index]), Fraction(k*k, k*k+k))
+        self.assertEqual(len(set(transfer.feedback)), 3)
+        self.assertTrue(lesson.practice_pending)
+        page.introduction = "波函数归一化。"
+        self.assertIsNone(executable_groups(lesson.pages, lesson.goal))

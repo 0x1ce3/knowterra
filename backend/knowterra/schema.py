@@ -320,6 +320,7 @@ class GenerationStats(BaseModel):
     practice_calls: int = Field(default=0, ge=0)
     practice_input_chars: int = Field(default=0, ge=0)
     practice_audit_hits: int = Field(default=0, ge=0)
+    computed_questions: int = Field(default=0, ge=0)
     # Aggregate request times overlap across workers. practice_ms is elapsed wall time.
     practice_stage_ms: dict[str, int] = Field(default_factory=dict)
     practice_stage_calls: dict[str, int] = Field(default_factory=dict)

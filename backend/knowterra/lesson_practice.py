@@ -96,7 +96,11 @@ def validate_solution(question, audit, body):
     """A solver sees a single teaching page and the options, never the proposed key."""
     if audit.get("in_scope") is not True or audit.get("skill") not in SKILLS:
         raise ValueError("核题未能确认本页足以解题或考查能力不明。")
-    quote = audit.get("evidence")
+    bind_solution(question, body, audit.get("evidence"), audit["skill"], audit["verdicts"])
+
+
+def bind_solution(question, body, quote, skill, verdicts):
+    """Attach a verified solution regardless of whether a model or an algorithm solved it."""
     if not isinstance(quote, str) or not 4 <= len(quote.strip()) <= 160 or quote.strip() not in body:
         raise ValueError("核题证据必须逐字来自回看页正文。")
     hints = [re.sub(r"[\W_]+", "", text or "") for text in question.feedback]
@@ -105,7 +109,7 @@ def validate_solution(question, audit, body):
     roots = equation_answers(question.question, question.options)
     if roots is not None and roots != [question.answer_index]:
         raise ValueError("逐项代入原方程后，满足条件的选项不唯一或与答案不符。")
-    basis = [row["basis"] for row in audit["verdicts"]]
+    basis = [row["basis"] for row in verdicts]
     for text in (question.question, *question.options, question.explanation, *question.feedback, *basis):
         if any(set(names) & {"前者", "后者"} for names, _, _ in ratios(text)) or (
                 re.search(r"(?:前者|后者).{0,16}倍", text) and not list(ratios(text))):
@@ -117,7 +121,7 @@ def validate_solution(question, audit, body):
         for pair, value, _ in ratios(text):
             if any(names == pair and verified != value for names, verified, _ in ratios(quote)):
                 raise ValueError("正确项或解析中的倍数与引用的原句冲突。")
-    question.skill = audit["skill"]
+    question.skill = skill
     question.evidence = quote.strip()
     question.option_basis = basis
 
