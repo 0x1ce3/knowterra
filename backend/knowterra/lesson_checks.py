@@ -7,6 +7,8 @@ from fractions import Fraction
 import operator
 import re
 
+from .lesson_derivations import derivation_error
+
 _NUM = r"[+-]?\d{1,12}(?:\.\d{1,8})?"
 _UNITS = {
     "mm": ("长度", 1), "cm": ("长度", 10), "m": ("长度", 1000), "km": ("长度", 1000000),
@@ -539,6 +541,8 @@ def inspect_page(page, snippets, prior=()):
                     or re.search(r"无定义|没有意义|不可计算|不能除以|(?:是|为)错误|不成立|(?:结果)?不存在$", sentence)):
                 continue
             args = field, sentence
+            if reason := derivation_error(sentence):
+                issues.append(Concern(*args, "学科推导", reason))
             if "倍" in sentence or "相当于" in sentence:
                 for pair, multiplier, _ in ratios(resolved):
                     if set(pair) & {"前者", "后者"}:

@@ -4,6 +4,7 @@ import re
 import unicodedata
 from typing import get_args
 
+from .lesson_derivations import derivation_error, topology_error
 from .lesson_checks import arithmetic, equation_answers, ratios
 from .lesson_reading import _defined
 from .schema import BinaryTraversalBlock, LessonQuestion, PracticeSkill
@@ -115,6 +116,8 @@ def bind_solution(question, body, quote, skill, verdicts):
                 re.search(r"(?:前者|后者).{0,16}倍", text) and not list(ratios(text))):
             raise ValueError("比较对象不明，请写出两个量的名称和方向。")
     for text in (question.explanation, question.feedback[question.answer_index], basis[question.answer_index]):
+        if reason := derivation_error(text) or topology_error(question.question, text):
+            raise ValueError(reason)
         if arithmetic(text):
             raise ValueError("正确项的解析或核题依据复算不符。")
     for text in (question.options[question.answer_index], question.explanation):

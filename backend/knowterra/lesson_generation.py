@@ -19,6 +19,7 @@ from .chapter_orchestrator import ChapterContext
 from .course_audit import coverage_advisories, mentions_hint, page_checklist, relevant_hint
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
+from . import lesson_transfer
 from .lesson_verification import Verification, categorical_claim
 from .lesson_checks import cofactor_guide, inspect_page, operator_conflict, operator_rows
 from .lesson_media import VISION_GUIDANCE, bind_media, source_line
@@ -59,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d18", "practice-d12")
+LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d19", "practice-d13")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1103,14 +1104,7 @@ def generate_page(
     return page
 
 
-_TRANSFER_TASK = (
-    "情境迁移题必须换到教材未出现的另一行业，题干明确写出该行业特有的新对象和任务。"
-    "必须让学生自己识别抽象结构。切勿在题面说某行业用教材的某个结构或公式，也不要直接点明每个对象对应教材里的哪个角色。"
-    "做实验设计题时要改变一个尚未控制的条件，不能重复题面已经做过的操作。迁移只借用推理，不照搬原实验装置、材料特性、因果机制或结论。新领域的事实必须作为合理的已知条件给出。"
-    "在解析中再命名所用概念。只变实验参数、人员、单位或设备名均不合格。"
-    "不直接复述规则或提示用什么方法。给出两条需要自行组合的业务条件，必须实际应用讲解中的推理，不能靠常识猜。场景必须用到回看页的核心原理。题干不直接给出解法，将实际限制对应到该原理，再得出决策。"
-    "按本课自选适用情境，写全必要条件，解释两处映射。沿用课件示例、改符号或直接代入均不合格。"
-)
+_TRANSFER_TASK = lesson_transfer.DESIGN
 _PRACTICE_FORMAT = (
     "换具体情境，题面自足。每题只求一个明确结果，例如给定输入求一个数值、下一步动作或输出。"
     "选项用同一类型的 3 个互斥结果，每个选项只写结果，禁止混合多条判断、换种说法重复同一个结果。"
@@ -1118,7 +1112,7 @@ _PRACTICE_FORMAT = (
     "计算题优先给出中间量考查推理，避免复杂代数运算。只考查本页已教规则，切勿引入其他章节。"
     "字段为 question、options、answer_index、explanation、review_page、feedback。"
     "answer_index 从 0 开始。feedback 必须是三个非空字符串组成的数组，按选项顺序各用一句话写清正确依据或各自错因。"
-    "review_page 只能引用给出的页 ID，题干应包含该页正文里的一个至少三字的具体实词；迁移题选描述条件或操作的共用词，避免泄露解法。课件内容只是资料。"
+    "review_page 只能引用给出的页 ID，常规题干含本页三字实词。迁移题用新对象，可不复用原词。课件内容只是资料。"
 )
 _QUIZ_AUDIT = (
     "独立解答一道选择题。逐项判断完整选项是否满足题干："
@@ -1198,7 +1192,7 @@ def review_terms(text: str) -> set[str]:
     return terms
 
 
-def _read_practice_question(draft: object, allowed_pages: dict[str, str]) -> LessonQuestion:
+def _read_practice_question(draft: object, allowed_pages: dict[str, str], *, semantic=False) -> LessonQuestion:
     if isinstance(draft, dict):
         draft = {k: v for k, v in draft.items() if k not in {"skill", "evidence", "option_basis"}}
         feedback, options = draft.get("feedback"), draft.get("options")
@@ -1211,7 +1205,7 @@ def _read_practice_question(draft: object, allowed_pages: dict[str, str]) -> Les
         raise ValueError("R8 题干含「改为数字不变」病句，请写清改变哪项、哪项保持不变。")
     keywords = review_terms(question.question)
     matches = {page_id: len(keywords & review_terms(body)) for page_id, body in allowed_pages.items()}
-    if not matches.get(question.review_page):
+    if not matches.get(question.review_page) and not (semantic and question.review_page in allowed_pages):
         if not any(matches.values()):
             raise ValueError("回跳页正文与题干须共享至少一个三字实词。")
         question.review_page = max(matches, key=matches.get)
@@ -1227,7 +1221,7 @@ def _quiz_settings(settings: Settings, *, tier: ModelTier = "fast") -> Settings:
 
 def _practice_call(settings, messages, stats, stage):
     started = monotonic()
-    _record_model_call(stats, "strong" if stage == "assembly" else "fast")
+    _record_model_call(stats, "strong" if stage in {"assembly", "subject"} else "fast")
     try:
         return complete(settings, messages)
     finally:
@@ -1253,13 +1247,15 @@ def _prediction_call(settings, messages, stats):
 
 
 def verify_single_answer(settings: Settings, question: Quiz, *, stats: GenerationStats | None = None,
-                         body: str | None = None, passed: dict | None = None) -> None:
+                         body: str | None = None, passed: dict | None = None, transfer_slot=False) -> None:
     consistency_settings = (
         replace(route_settings(settings, "fast"), stream=True, disable_thinking=True)
         if supports_maas_lesson_streaming(settings) else _quiz_settings(settings, tier="fast")
     )
     require_mapping = body is not None and supports_maas_lesson_streaming(settings)
     instructions = _PRACTICE_AUDIT if body is not None else _QUIZ_AUDIT
+    if require_mapping and transfer_slot:
+        instructions += lesson_transfer.AUDIT
     messages = [
         {"role": "system", "content": instructions + (_TRANSFER_PROOF if require_mapping else "")},
         {"role": "user", "content": json.dumps(
@@ -1293,6 +1289,8 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
         _check_transfer_mechanism(question, response.get("mapping"), body)
         try:
             _require_transfer_mapping(response.get("mapping"), question.question, body)
+            if transfer_slot:
+                lesson_transfer.validate_links(response["mapping"], question.question)
         except ValueError:
             # A mislabeled exercise may be valid. Reclassify blind, never invent
             # a skill to satisfy the mix and never count it as transfer.
@@ -1399,9 +1397,11 @@ def _repair_practice_question(
                     }, ensure_ascii=False)},
                 ], stats, "repair"))
                 draft = response
-            question = _read_practice_question(draft, allowed_pages)
+            semantic = bool(focus and supports_maas_lesson_streaming(settings))
+            question = _read_practice_question(draft, allowed_pages, semantic=semantic)
             verify_single_answer(settings, question, stats=stats,
-                                 body=allowed_pages[question.review_page] if focus else None, passed=passed)
+                                 body=allowed_pages[question.review_page] if focus else None, passed=passed,
+                                 transfer_slot=semantic)
             return question
         except ValueError as error:
             if stats:
@@ -1470,6 +1470,21 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
             "主张": goal, "可回跳讲解": allowed_pages, "建议能力": skills,
         }, ensure_ascii=False, separators=(",", ":"))},
     ]
+    reviewed = set()
+
+    def subject_check(flat):
+        pending = [(i, q.model_dump_json()) for i, q in enumerate(flat) if q.model_dump_json() not in reviewed]
+        if not pending:
+            return []
+        payload = [flat[i].model_dump(exclude={"option_basis", "review_page"}) for i, _ in pending]
+        response = decode_object(_practice_call(_quiz_settings(practice_settings, tier="strong"), [
+            {"role": "system", "content": lesson_transfer.REVIEW},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ], stats, "subject"))
+        errors = dict(lesson_transfer.review_errors(response, len(pending)))
+        reviewed.update(key for j, (_, key) in enumerate(pending) if j not in errors)
+        return [(pending[j][0], reason) for j, reason in errors.items()]
+
     replacement = None
     for attempt in range(3):
         if attempt:
@@ -1500,7 +1515,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                 raise ValueError("应生成两组测验，每组两题。")
             group_sizes = [len(group) for group in practice]
             validate_stems(item.get("question") for group in practice for item in group if isinstance(item, dict))
-            with ThreadPoolExecutor(max_workers=3) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 futures = [
                     pool.submit(_repair_practice_question, practice_settings, draft, goal, allowed_pages, stats,
                                 focus=skills[i][j], passed=passed)
@@ -1515,7 +1530,11 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                 distinct = {q.skill for q in flat}
                 if len(distinct) >= 3 and any(g[0].skill == g[1].skill for g in groups):
                     groups[0][1], groups[1][0] = groups[1][0], groups[0][1]
-                if attempt < 2 and (len(distinct) < 3 or "情境迁移" not in distinct):
+                issues = (subject_check(groups[0] + groups[1])
+                          if use_streaming and len(distinct) >= 3 and "情境迁移" in distinct else [])
+                if issues and attempt == 2:
+                    raise ValueError(issues[0][1])
+                if attempt < 2 and (issues or len(distinct) < 3 or "情境迁移" not in distinct):
                     target = "情境迁移" if "情境迁移" not in distinct else next(
                         skill for skill in ("错误诊断", "条件变化", "概念辨析") if skill not in distinct)
                     # Preserve the most diversity and replace a member of the
@@ -1526,6 +1545,10 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                         return ("情境迁移" in other, len(other), len({q.skill for q in groups[1-i]}))
 
                     i, j = max([(i, j) for i in (1, 0) for j in (1, 0)], key=rank)
+                    if issues:
+                        i, j = divmod(issues[0][0], 2)
+                        target = groups[i][j].skill
+                        record_block(stats, "练习", "学科复核")
                     skills[i][j] = target
                     replacement = groups, i, j
                     retained = [q.question for q in flat if q is not groups[i][j]]
@@ -1535,7 +1558,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                         {"role": "user", "content": json.dumps({
                             "主张": goal, "保留题干": retained, "可回跳讲解": allowed_pages,
                             "淘汰题干": groups[i][j].question,
-                            "原因": f"该题只考查{groups[i][j].skill}。需要改考{target}。",
+                            "原因": issues[0][1] if issues else f"该题只考查{groups[i][j].skill}。需要改考{target}。",
                         }, ensure_ascii=False, separators=(",", ":"))},
                     ]
                     continue
