@@ -198,6 +198,63 @@ def fallback_script(
         return None
 
 
+def joint_script_instruction(level: NodeLevel) -> str:
+    """Small units can carry an optional teaching proposal after all source facts."""
+    if level not in {"section", "leaf"}:
+        return ""
+    actions = "formal、demo、counter" + ("、transfer" if level == "section" else "")
+    return (
+        "\n完整列完所有事实后，在同一个 JSON 根对象追加 proposal，不可为缩短计划遗漏事实。"
+        '格式 {"claim":"学完能独立作出的准确判断","hook":"引发困难的具体情境",'
+        '"steps":[{"action":"formal","purpose":"具体教学动作","fact_ids":["实际ID"]}],'
+        '"exit_hook":"学完能独立解决的具体问题"}。'
+        f"steps 按 {actions} 各一项，不写首尾。每项至少引用一条事实 ID，可复用，合计覆盖全部。"
+        "原理先建立直觉，演示跟做，反例对比具体误区，迁移另换任务。"
+        "claim 含成立条件，不能只写标题。每段目标约25字，不重复原文。"
+        "若收束指向拓展或回学候选，在 proposal 增加 next_node_id，使用实际候选 ID，并在 exit_hook 提及相邻标题。"
+    )
+
+
+class _Action(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: LessonPageKind
+    purpose: BeatText
+    fact_ids: list[Identifier] = Field(min_length=1, max_length=60)
+
+
+class _Proposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    claim: BeatText
+    hook: BeatText
+    steps: list[_Action] = Field(min_length=3, max_length=4)
+    exit_hook: BeatText
+    next_node_id: Identifier | None = None
+
+
+def _expand_proposal(value, node, facts, prerequisites, confusions):
+    """Derive sources exclusively from verified facts. Reject incomplete proposals."""
+    proposal = _Proposal.model_validate(value)
+    actions = ["formal", "demo", "counter"] + (["transfer"] if node.level == "section" else [])
+    if [s.action for s in proposal.steps] != actions or not facts:
+        raise ValueError("联合计划缺少教学动作。")
+    if {key for step in proposal.steps for key in step.fact_ids} != set(facts):
+        raise ValueError("联合计划须恰好覆盖已核对的全部事实。")
+    if proposal.claim == node.title or len(proposal.claim) < 8:
+        raise ValueError("联合计划需写出教学判断。")
+    beats = []
+    for step in proposal.steps:
+        refs = {}
+        for key in step.fact_ids:
+            ref = facts[key][0]
+            refs[ref.material_id, ref.page] = ref.model_dump()
+        beats.append({**step.model_dump(), "source_refs": list(refs.values()),
+                      "misconception": confusions[0] if step.action == "counter" and confusions else None})
+    opening = dict(action="hook", purpose=proposal.hook, source_refs=beats[0]["source_refs"], fact_ids=[])
+    closing = dict(action="close", purpose=proposal.exit_hook, source_refs=beats[-1]["source_refs"], fact_ids=[])
+    return dict(claim=proposal.claim, prereq=list(prerequisites[:4]), beats=[opening, *beats, closing],
+                exit_hook=proposal.exit_hook, next_node_id=proposal.next_node_id)
+
+
 def generate_script(
     settings: Settings, node: Node, materials: list[MaterialRecord], neighbors: dict[str, str],
     *,
@@ -210,6 +267,9 @@ def generate_script(
     on_attempt: Callable[[], None] | None = None,
     hierarchy_context: HierarchyContext | None = None,
     teaching: TeachingPlan | None = None,
+    proposal: dict | None = None,
+    prerequisites: tuple[str, ...] = (),
+    confusions: tuple[str, ...] = (),
 ) -> LessonScript:
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     if not allowed and materials:
@@ -279,11 +339,15 @@ def generate_script(
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))},
     ]
     config = replace(settings, stream=True, disable_thinking=True) if supports_maas_lesson_streaming(settings) else settings
-    for attempt in range(3 if facts is not None else 2):
-        if on_attempt:
-            on_attempt()
+    joint = proposal and teaching and facts and node.level in {"leaf", "section"}
+    for attempt in range(-1 if joint else 0, 3 if facts is not None else 2):
         try:
-            draft = decode_object(complete(config, messages))
+            if attempt < 0:
+                draft = _expand_proposal(proposal, node, facts, prerequisites, confusions)
+            else:
+                if on_attempt:
+                    on_attempt()
+                draft = decode_object(complete(config, messages))
             raw_beats = draft.get("beats")
             if not isinstance(raw_beats, list) or len(raw_beats) > 16:
                 raise ValueError("beats 必须是最多 16 项的数组。")
@@ -363,6 +427,9 @@ def generate_script(
                 raise ValueError(f"脚本须有 {minimum}–{maximum} 拍，实际为 {len(script.beats)}。")
             return script
         except ValueError as error:
+            if attempt < 0:
+                # Keep the validated evidence and request only a new script.
+                continue
             if on_block:
                 on_block()
             if attempt == (2 if facts is not None else 1):

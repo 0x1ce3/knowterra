@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event, Lock, Thread
+from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic, sleep
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -279,7 +279,29 @@ def _authorization_error(response: httpx.Response, url: str) -> ModelError:
     return ModelError("模型服务鉴权失败，请检查 API Key 和模型权限。")
 
 
+# Course jobs can overlap with two prediction checks and a pool of quiz
+# reviewers. Bound actual simultaneous sends per MaaS model, not course jobs.
+_MAAS_SLOTS = {name: BoundedSemaphore(3) for name in MAAS_STREAMING_MODELS}
+
+
 def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) -> str:
+    if not supports_maas_lesson_streaming(settings):
+        return _send_completion(settings, messages)
+    slots = _MAAS_SLOTS[settings.model.casefold()]
+    timeout = settings.review_timeout or 240
+    started = monotonic()
+    if not slots.acquire(timeout=timeout):
+        raise ModelError("等待模型空位超时，请稍后重试。", 504)
+    try:
+        remaining = timeout - (monotonic() - started)
+        if remaining <= 0:
+            raise ModelError("等待模型空位超时，请稍后重试。", 504)
+        return _send_completion(settings, messages, remaining)
+    finally:
+        slots.release()
+
+
+def _send_completion(settings, messages, remaining=None):
     if not settings.configured:
         raise ModelError("请先在本地配置模型 URL 和模型名，再重启后端。", 503)
     url = completion_url(settings.url)
@@ -287,9 +309,10 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
     payload = {"model": settings.model, "messages": messages, "stream": settings.stream}
     if settings.disable_thinking and supports_maas_lesson_streaming(settings):
         payload["chat_template_kwargs"] = {"thinking": False}
-    deadline = monotonic() + (settings.review_timeout or 240)
+    deadline = monotonic() + (remaining or settings.review_timeout or 240)
     try:
-        with httpx.Client(timeout=httpx.Timeout(settings.review_timeout or 120, connect=12)) as client:
+        with httpx.Client(timeout=httpx.Timeout(min(settings.review_timeout or 120, remaining or 240),
+                                               connect=min(12, remaining or 12))) as client:
             ordinal = settings.budget.reserve() if settings.budget else None
             logger.info("model_send model=%s stream=%s thinking_disabled=%s timeout=%s ordinal=%s",
                         settings.model, settings.stream, settings.disable_thinking, settings.review_timeout, ordinal)

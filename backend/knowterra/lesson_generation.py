@@ -35,7 +35,7 @@ from .lesson_recovery import (
     record_assembly_retry, record_block, recover_page, require_page_content, split_page, split_text_blocks, unavailable_lesson,
 )
 from .lesson_script import (
-    LEVEL_GUIDANCE, Beat, HierarchyContext, LessonScript, fallback_script, generate_script, hierarchy_payload,
+    LEVEL_GUIDANCE, Beat, HierarchyContext, LessonScript, fallback_script, generate_script, hierarchy_payload, joint_script_instruction,
 )
 from .model import ModelError, ModelTier, Settings, StreamDeadlineError, complete, decode_object, route_settings, supports_maas_lesson_streaming
 from .schema import (
@@ -47,7 +47,7 @@ from .store import MaterialRecord, Store
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d3", "pages-d5", "checks-d3", "practice-d10")
+LESSON_VERSIONS = ("script-d4", "pages-d6", "checks-d4", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -184,6 +184,12 @@ class EvidencePlan(BaseModel):
     facts: list[EvidenceFact] = Field(min_length=1, max_length=60)
     prerequisites: list[ShortText] = Field(default_factory=list, max_length=12)
     likely_confusions: list[ShortText] = Field(default_factory=list, max_length=12)
+    proposal: dict | None = None
+
+    @field_validator("proposal", mode="before")
+    @classmethod
+    def optional_proposal(cls, value):
+        return value if isinstance(value, dict) and len(str(value)) <= 6000 else None
 
 
 def _decode_evidence(content: str) -> dict:
@@ -668,6 +674,17 @@ def repair_page_shape(
 
 
 
+def _check_demo_tree(page, snippets):
+    # Reject contradictory walkthroughs while the author still has a page
+    # retry available. Do this before paying for a prediction or splitting
+    # the prose away from its only tree. The final screen review still runs.
+    if page.kind != "demo" or sum(isinstance(b, BinaryTraversalBlock) for b in page.blocks) != 1:
+        return
+    errors = [f"「{i.quote[:80]}」{i.reason}" for i in inspect_page(page, snippets) if i.rule == "树结构"]
+    if errors:
+        raise ValueError("演示与树结构矛盾，请按原图逐项核对左右空位和回溯路径，重写本页：" + " ".join(errors[:5]))
+
+
 def prepare_page_screens(
     draft: dict, beat: Beat, number: int, next_node_id: str | None, snippets: dict[tuple[str, int], str],
     images: dict[tuple[str, int], str], *, node: Node, goal: str, prior: list[LessonPage],
@@ -679,6 +696,7 @@ def prepare_page_screens(
     if not page.blocks and "写页：预测块缺答案下标" not in (fixes or ()):
         _complete_opening(page, node, snippets)
     require_page_content(page)
+    _check_demo_tree(page, snippets)
     if audit_predictions is not None:
         audit_predictions(page)
     before = page_body_size(page)
@@ -842,6 +860,20 @@ def generate_page(
         "层级上下文": hierarchy_payload(node, hierarchy_context),
         "已用素材": [_used_page_material(page, beat.action) for page in prior],
     }
+    if beat.action == "demo":
+        for fact in facts:
+            diagram = fact.diagram or {}
+            if diagram.get("kind") != "tree":
+                continue
+            try:
+                tree = BinaryTraversalBlock(type="binary-traversal", mode="orders", title="原图",
+                                            root=diagram.get("root"), children=diagram.get("children"))
+            except ValueError:
+                continue
+            payload.setdefault("逐格核对原图", []).append({
+                "事实": fact.id, "根": tree.root, "左右孩子": tree.children,
+            })
+            prompt += "\n原图每项依次是左、右孩子，null 才是空位。回溯时区分孩子不存在与该子树已访问完。"
     if teaching is not None and (guide := teaching.page(beat, script)):
         payload["本页教法"] = guide
         prompt += "\n依教法逐项解释，按本页约定选组件。补讲先查原文，不猜测，不重复演算。"
@@ -995,7 +1027,7 @@ def generate_page(
 _TRANSFER_TASK = (
     "情境迁移题必须换到教材未出现的另一行业，题干明确写出该行业特有的新对象和任务。"
     "必须让学生自己识别抽象结构。切勿在题面说某行业用教材的某个结构或公式，也不要直接点明每个对象对应教材里的哪个角色。"
-    "迁移只借用推理，不照搬原实验装置、材料特性、因果机制或结论。新领域的事实必须作为合理的已知条件给出。"
+    "做实验设计题时要改变一个尚未控制的条件，不能重复题面已经做过的操作。迁移只借用推理，不照搬原实验装置、材料特性、因果机制或结论。新领域的事实必须作为合理的已知条件给出。"
     "在解析中再命名所用概念。只变实验参数、人员、单位或设备名均不合格。"
     "不直接复述规则或提示用什么方法。给出两条需要自行组合的业务条件，必须实际应用讲解中的推理，不能靠常识猜。场景必须用到回看页的核心原理。题干不直接给出解法，将实际限制对应到该原理，再得出决策。"
     "按本课自选适用情境，写全必要条件，解释两处映射。沿用课件示例、改符号或直接代入均不合格。"
@@ -1052,7 +1084,13 @@ def _check_transfer_mechanism(question, mapping, body):
     scene = mapping.get("scene")
     if not isinstance(scene, str) or _known_scene(scene, body):
         return
-    answer = question.options[question.answer_index] + question.explanation
+    correct = question.options[question.answer_index]
+    if (re.search("逐个通过|依次单个通过|不同时到达", question.question)
+            and re.search("检验|验证|排除", question.question)
+            and re.search("逐个|单个通过|不同时", correct)
+            and re.search("稀释|降低浓度", correct)):
+        raise ValueError("题面已经逐个通过，正确项却只要求再次逐个通过。请另设尚未控制的初始条件。")
+    answer = correct + question.explanation
     if re.search("双缝|干涉条纹|自身的?波动性", question.question + answer):
         raise ValueError("不可把电子双缝装置或波动性结论套给陌生对象。仅迁移多次独立记录与统计分布的推理，另选合理情境。")
 
@@ -1123,6 +1161,18 @@ def _practice_call(settings, messages, stats, stage):
                 stats.practice_stage_ms[stage] = stats.practice_stage_ms.get(stage, 0) + elapsed
 
 
+def _prediction_call(settings, messages, stats):
+    _record_model_call(stats, "fast")
+    try:
+        return complete(settings, messages)
+    except ModelError as error:
+        if error.status != 429 or not supports_maas_lesson_streaming(settings):
+            raise
+        sleep(5)
+        _record_model_call(stats, "fast")
+        return complete(settings, messages)
+
+
 def verify_single_answer(settings: Settings, question: Quiz, *, stats: GenerationStats | None = None,
                          body: str | None = None, passed: dict | None = None) -> None:
     consistency_settings = (
@@ -1141,8 +1191,7 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
     # Only reuse a successful independent solution within this assembly. Always check
     # the proposed key, explanation and feedback again, even on a solver hit.
     if body is None:
-        _record_model_call(stats, "fast")
-        response = decode_object(complete(consistency_settings, messages))
+        response = decode_object(_prediction_call(consistency_settings, messages, stats))
     else:
         key = (consistency_settings, question.review_page, messages[0]["content"], messages[1]["content"])
         with _CALL_STATS_LOCK:
@@ -1153,8 +1202,10 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
             try:
                 raw = _practice_call(consistency_settings, messages, stats, "audit")
             except ModelError as error:
-                if error.status not in (503, 504) or not require_mapping:
+                if error.status not in (429, 503, 504) or not require_mapping:
                     raise
+                if error.status == 429:
+                    sleep(5)
                 # Retry only this blind check, never regenerate its siblings.
                 raw = _practice_call(consistency_settings, messages, stats, "audit")
             response = decode_object(raw)
@@ -1203,12 +1254,11 @@ def _audit_prediction(settings: Settings, question: PredictionBlock, *, stats: G
 
 
 def _check_prediction_explanation(settings, question, stats):
-    _record_model_call(stats, "fast")
     consistency_settings = (
         replace(route_settings(settings, "fast"), stream=True, disable_thinking=True)
         if supports_maas_lesson_streaming(settings) else _quiz_settings(settings, tier="fast")
     )
-    response = decode_object(complete(consistency_settings, [
+    response = decode_object(_prediction_call(consistency_settings, [
         {"role": "system", "content": (
             "独立核对预测题解析是否推出所选答案。核查算式、计数口径和前后结论，不因末句正确而接受错误过程。"
             '只返回 JSON {"consistent":true,"basis":"一句核对依据"}，解析有错误或自相矛盾填 false。'
@@ -1217,7 +1267,7 @@ def _check_prediction_explanation(settings, question, stats):
             "题面": question.question, "选项": question.options,
             "选中项": question.options[question.answer_index], "解析": question.explanation,
         }, ensure_ascii=False)},
-    ]))
+    ], stats))
     if response.get("consistent") is not True or not isinstance(response.get("basis"), str) or not response["basis"].strip():
         raise ValueError("预测题解析未通过一致性核验：" + str(response.get("basis", ""))[:200])
 
@@ -1496,6 +1546,8 @@ def _generate_scripted_lesson(
                                         if fact.kind in {"code", "figure", "boundary"} or fact.detail in protected_details),
             on_block=lambda: record_block(stats, "脚本", "微课脚本结构"), on_attempt=script_attempt,
             hierarchy_context=hierarchy_context, teaching=teaching,
+            proposal=plan.proposal if supports_maas_lesson_streaming(settings) else None,
+            prerequisites=tuple(plan.prerequisites), confusions=tuple(plan.likely_confusions),
         )
     except ModelError as error:
         if error.status != 502:
@@ -1938,6 +1990,9 @@ def _generate_lesson(
         return [{"type": "text", "text": text}, *image_content] if image_content else text
 
     extraction_prompt = EXTRACTION + (VISION_GUIDANCE if images else "") + "".join(hook.extraction_guidance for hook in image_hooks.values())
+
+    if stats is not None and supports_maas_lesson_streaming(settings) and len(evidence) <= 3:
+        extraction_prompt += joint_script_instruction(node.level)
 
     def extract_plan():
         lines_by_source = {
