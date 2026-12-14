@@ -54,6 +54,7 @@ from .atlas_recipes import VERSION as ATLAS_VERSION, project_world
 from .traversal_course import TRAVERSAL_ID
 from .store import MaterialRecord, Store, tracks_transfer
 from .teaching import can_teach
+from .study_route import study_route, teaching_nodes
 MAX_FILES_PER_PROJECT = MAX_PROJECT_REGIONS - 1  # One region is reserved for the course overview.
 PRACTICE_JOB_SUFFIX = "#practice"
 EXPERIMENT_JOB_SUFFIX = "#experiment"
@@ -225,6 +226,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         materials = store.list_materials(row["id"])
         primary_material_id = materials[0]["id"] if materials else ""
         data = definition.model_dump(mode="json", exclude={"outline_decisions"})
+        if row["format"] == "custom":
+            data["study_route"] = study_route(definition)
         data["atlas_world"] = project_world(definition, row["id"], definition.atlas_world)
         progress = assessed_progress(row["id"], definition, learner_id)
         weak_counts = store.wrong_answer_counts(row["id"], learner_id)
@@ -827,8 +830,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.configured:
             lesson_queue.enqueue([
                 (project_id, node.id)
-                for region in definition.regions for node in region.nodes
-                if can_teach(node) and not node.lesson and not node.blocks
+                for node in teaching_nodes(definition)
+                if not node.lesson and not node.blocks
             ])
 
     @app.post("/api/projects/{project_id}/lesson-prefetch", status_code=202)
@@ -860,7 +863,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def resolve_chapter(project_id: str, chapter_id: str):
         definition = definition_of(get_project_row(project_id))
         try:
-            return [n for n in chapter_nodes(definition, chapter_id) if can_teach(n)]
+            selected = [n for n in chapter_nodes(definition, chapter_id) if can_teach(n)]
+            if not any(n.teaching_role for n in selected):
+                return selected
+            included = {n.id for n in selected}
+            return [n for n in teaching_nodes(definition) if n.id in included]
         except KeyError as error:
             raise HTTPException(404, "找不到这个章节或区域。") from error
 

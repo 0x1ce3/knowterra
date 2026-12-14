@@ -537,6 +537,7 @@ MAX_SPATIAL_DEPTH = 12
 
 
 class ProjectDefinition(BaseModel):
+    lecture_order: dict[str, int] = Field(default_factory=dict)
     reference_pages: list[SourceRef] = Field(default_factory=list)
     generation_model: str | None = Field(default=None, max_length=120)
     hierarchy_version: Literal[1, 2] = 1

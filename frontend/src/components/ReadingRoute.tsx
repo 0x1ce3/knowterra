@@ -8,8 +8,8 @@ import { cn } from '@/lib/utils'
 import { LessonText } from './LessonText'
 
 function Crystal({ mastered }: { mastered: boolean }) {
-  return <svg viewBox="0 0 64 72" aria-hidden="true" className={cn(
-    'size-9 shrink-0 @3xl/reader:size-14', mastered ? 'text-emerald-600' : 'text-indigo-600',
+  return <svg viewBox="0 0 64 72" aria-hidden="true" data-reader-crystal="" className={cn(
+    'size-9 shrink-0 @3xl/reader:size-14', mastered ? 'text-emerald-600' : 'text-[var(--bookmark,#4f46e5)]',
   )}>
     <ellipse cx="32" cy="61" rx="19" ry="4" fill="currentColor" opacity=".1" />
     <path fill="currentColor" d="M32 3 51 23 47 44 32 61 15 44 12 23Z" />

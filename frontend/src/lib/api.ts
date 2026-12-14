@@ -348,6 +348,13 @@ export interface AtlasWorld {
 }
 
 export interface Project {
+  study_route?: {
+    ids: string[]
+    reasons: Record<string,string>
+    conflicts: string[]
+    parallel: Record<string,string[]>
+    stages: Record<string,number>
+  }
   hierarchy_version?: 1 | 2
   map_fallback?: "depth" | "capacity" | null
   atlas_world?: AtlasWorld | null

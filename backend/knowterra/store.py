@@ -554,11 +554,11 @@ class Store:
                      if material.format == "pdf"],
                 )
             if schedule_lessons:
-                from .teaching import can_teach
+                from .study_route import teaching_nodes
                 db.executemany(
                     "INSERT INTO lesson_jobs (project_id, node_id) VALUES (?, ?)",
-                    [(project_id, node.id) for region in definition.regions for node in region.nodes
-                     if can_teach(node) and not node.lesson and not node.blocks],
+                    [(project_id, node.id) for node in teaching_nodes(definition)
+                     if not node.lesson and not node.blocks],
                 )
         return project_id
 

@@ -114,6 +114,17 @@ export function islandPosition(i: number, n: number, narrow: boolean, seed: numb
       x += z * 0.1
       z -= x * 0.12
     }
+    // Break the two straight banks into staggered silhouettes. Keep the
+    // navigation anchors, currents and picking on the same world positions.
+    if (n === 4 && i < 4) {
+      const offset = x < 0 ? -1 : 1
+      z += offset * (z < 0 ? 1.38 : .82)
+      y -= offset * (z < 0 ? .42 : .28)
+      x += z * .065
+    } else if (n === 3) {
+      z += (i - 1) * 1.1
+      y += (1 - i) * .42
+    }
   }
   return new T.Vector3(x, y, z).applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
 }

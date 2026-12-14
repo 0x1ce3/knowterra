@@ -202,14 +202,16 @@ def joint_script_instruction(level: NodeLevel) -> str:
     """Small units can carry an optional teaching proposal after all source facts."""
     if level not in {"section", "leaf"}:
         return ""
-    actions = "formal、demo、counter" + ("、transfer" if level == "section" else "")
+    actions = ("依次包含 formal、demo、counter、transfer，根据推导难度可多安排一次 formal 或 demo"
+               if level == "section" else
+               "必须有 formal 和 demo。根据事实自主决定是否加 counter 或第二个 demo，有边界事实时必须选 counter")
     return (
         "\n完整列完所有事实后，在同一个 JSON 根对象追加 proposal，不可为缩短计划遗漏事实。"
         '格式 {"claim":"学完能独立作出的准确判断","hook":"引发困难的具体情境",'
         '"steps":[{"action":"formal","purpose":"具体教学动作","fact_ids":["实际ID"]}],'
         '"exit_hook":"学完能独立解决的具体问题"}。'
-        f"steps 按 {actions} 各一项，不写首尾。每项至少引用一条事实 ID，可复用，合计覆盖全部。"
-        "原理先建立直觉，演示跟做，反例对比具体误区，迁移另换任务。"
+        f"steps {actions}。不写首尾。每项至少引用一条事实 ID，可复用，合计覆盖全部。"
+        "原理先建立直觉，演示跟做。如果有反例，指出具体误区。迁移只改一个重要条件，选择能够独立验算的新任务。"
         "claim 含成立条件，不能只写标题。每段目标约25字，不重复原文。"
         "若收束指向拓展或回学候选，在 proposal 增加 next_node_id，使用实际候选 ID，并在 exit_hook 提及相邻标题。"
     )
@@ -226,7 +228,7 @@ class _Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claim: BeatText
     hook: BeatText
-    steps: list[_Action] = Field(min_length=3, max_length=4)
+    steps: list[_Action] = Field(min_length=2, max_length=5)
     exit_hook: BeatText
     next_node_id: Identifier | None = None
 
@@ -234,8 +236,10 @@ class _Proposal(BaseModel):
 def _expand_proposal(value, node, facts, prerequisites, confusions):
     """Derive sources exclusively from verified facts. Reject incomplete proposals."""
     proposal = _Proposal.model_validate(value)
-    actions = ["formal", "demo", "counter"] + (["transfer"] if node.level == "section" else [])
-    if [s.action for s in proposal.steps] != actions or not facts:
+    actions = [s.action for s in proposal.steps]
+    required = {"formal", "demo"} | ({"counter", "transfer"} if node.level == "section" else set())
+    if (not required.issubset(actions) or set(actions) - required - {"counter"} or not facts
+            or (node.level == "leaf" and len(actions)>3)):
         raise ValueError("联合计划缺少教学动作。")
     if {key for step in proposal.steps for key in step.fact_ids} != set(facts):
         raise ValueError("联合计划须恰好覆盖已核对的全部事实。")

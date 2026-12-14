@@ -172,7 +172,9 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
           className="h-auto min-h-11 justify-start whitespace-normal text-left hover:bg-white/10"
           onClick={() => select(s.id)}
         >
+          {s.studyStep && <span className="font-mono text-sky-200">{String(s.studyStep).padStart(2,'0')}</span>}
           <span className="min-w-0 flex-1 wrap-anywhere">{s.title}</span>
+          {s.next && <Badge variant="outline">下一站</Badge>}
           <span className="text-xs text-sky-100">{s.terrain ? s.percent + '%' : states[s.status]}</span>
           {s.weakCount > 0 && <Badge variant="outline">历史错题 {s.weakCount}</Badge>}
           <ChevronRight />
@@ -229,6 +231,8 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               data-status={s.status}
               aria-label={[
                 s.title,
+                s.studyStep && '第'+s.studyStep+'站',
+                s.parallel && '并列分支',
                 s.gateway && (s.gateway === 'region' ? '进入地区' : '进入秘境'),
                 s.guide,
                 s.family && families[s.family],
@@ -244,7 +248,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                 else labels.current.delete(s.id)
               }}
               variant="ghost"
-              title={s.title + ' · ' + s.countText}
+              title={[s.title,s.reason,s.countText].filter(Boolean).join(' · ')}
               onClick={() => select(s.id)}
               onPointerEnter={() => highlight(s.id)}
               onPointerLeave={() => highlight(null)}
@@ -263,18 +267,20 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                   focus &&
                   focus !== s.id &&
                   (edges.some((e) => e.source === s.id && e.target === focus) ? (
-                    <span className="text-amber-200">先修</span>
+                    <span className="text-amber-200">关联</span>
                   ) : edges.some((e) => e.source === focus && e.target === s.id) ? (
-                    <span className="text-teal-200">后续</span>
+                    <span className="text-teal-200">关联</span>
                   ) : null)}
                 {s.id===located && <LocateFixed className="size-3 shrink-0 text-sky-100" />}
                 {s.next && (
                   <span className="text-amber-200" aria-label="推荐下一站">
-                    {s.district ? '下一站' : '◆'}
+                    {s.studyStep===1 ? '起点' : '下一站'}
                   </span>
                 )}
                 {s.gateway && <span className={s.gateway==='region'?'text-teal-200':'text-violet-200'}>{s.gateway==='region'?'地区':'秘境'}</span>}
+                {s.studyStep && <span className="shrink-0 font-mono text-sky-200">{String(s.studyStep).padStart(2,'0')}</span>}
                 <span className="truncate">{s.title}</span>
+                {s.parallel && <span className="shrink-0 text-teal-200">并列</span>}
                 {s.terrain ? (
                   <span className="text-[10px] text-sky-200">{s.percent}%</span>
                 ) : s.status === 'complete' ? (
@@ -304,7 +310,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
           )}
           {next && !directory && !destination && (
             <nav aria-label="推荐学习路径" className="terra-glass absolute bottom-3 right-3 z-[5] flex h-11 max-w-[calc(100%-12rem)] items-center gap-1 rounded-xl px-2 text-xs text-sky-100 md:left-1/2 md:right-auto md:max-w-[55%] md:-translate-x-1/2">
-              <span className="hidden shrink-0 px-2 text-amber-100 md:block">推荐路径</span>
+              <span className="hidden shrink-0 px-2 text-amber-100 md:block">{next.studyStep===1 ? '从这里开始' : '继续学习'}</span>
               {from && <>
                 <Button variant="ghost" size="sm" className="hidden min-w-0 max-w-36 text-xs text-emerald-200 md:flex" title={from.title} onClick={()=>select(from.id)}>
                   ✓ <span className="truncate">{from.title}</span>
@@ -312,7 +318,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                 <ChevronRight className="hidden size-3 shrink-0 md:block" />
               </>}
               <Button size="sm" className="min-w-0 max-w-48 bg-amber-200 text-xs text-amber-950 hover:bg-amber-100" title={next.title} onClick={()=>select(next.id)}>
-                <span className="shrink-0 md:hidden">下一站</span><span className="truncate">{next.title}</span>
+                <span className="shrink-0 md:hidden">{next.studyStep===1 ? '开始' : '下一站'}</span><span className="truncate">{next.title}</span>
               </Button>
               {next.terrain && goal && goal!==next.title && <>
                 <ChevronRight className="hidden size-3 shrink-0 text-sky-200/60 md:block" />
@@ -321,6 +327,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               {to && !next.terrain && <>
                 <ChevronRight className="hidden size-3 shrink-0 md:block" />
                 <Button variant="ghost" size="sm" className="hidden min-w-0 max-w-48 text-xs md:flex" title={to.title} onClick={()=>select(to.id)}>
+                  {to.studyStep && <span className="text-sky-200">{String(to.studyStep).padStart(2,'0')}</span>}
                   <span className="truncate">{to.title}</span>
                 </Button>
               </>}

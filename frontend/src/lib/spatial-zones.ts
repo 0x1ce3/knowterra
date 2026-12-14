@@ -1,4 +1,4 @@
-import type { ExplorationMap } from './api'
+import type { ExplorationMap, Project } from './api'
 import type { MapScope } from './study-route'
 
 type Zone = {
@@ -11,11 +11,15 @@ type Sheet = { zones: Zone[]; positions: Map<string, number>; total: number }
 
 // Only the view is partitioned. No artificial chapters, parent IDs or prerequisites.
 // Split into balanced basins, then local groups. Never leave a lone 13th crystal.
-export function spatialZones(root: ExplorationMap, scopes: ReadonlyMap<string, MapScope>, enabled=true) {
+export function spatialZones(root: ExplorationMap, scopes: ReadonlyMap<string, MapScope>, enabled=true, plan?:Project['study_route']) {
   const sheets = new Map<string, Sheet>()
+  const ranks=new Map(plan?.ids.map((id,i)=>[id,i]))
+  const rank=(id:string)=>ranks.get(id)??Infinity
+  const first=(map:ExplorationMap)=>Math.min(...scopes.get(map.id)!.targets.map(rank))
   function visit(map: ExplorationMap, depth: number) {
-    const children = map.children
-    const leaves = scopes.get(map.id)!.visibleIds
+    const children = plan ? [...map.children].sort((a,b)=>first(a)-first(b)) : map.children
+    const visible=scopes.get(map.id)!.visibleIds
+    const leaves = plan ? [...visible].sort((a,b)=>rank(a)-rank(b)) : visible
     const total = children.length + leaves.length
     const zones: Zone[] = []
     const positions = new Map<string, number>()
@@ -40,12 +44,39 @@ export function spatialZones(root: ExplorationMap, scopes: ReadonlyMap<string, M
       // Start a second archipelago at six, retaining the eight-coast GPU cap.
       // A regular eight-wide partition handles worlds needing three or more.
       const count = children.length
-      if (count >= 6 && count <= 16) {
+      const stages=children.map(child=>{
+        const values=new Set(scopes.get(child.id)!.targets.map(id=>plan?.stages[id]))
+        return values.size===1 ? [...values][0] : undefined
+      })
+      const standalone=plan && leaves.length ? rank(leaves[0]) : Infinity
+      const crossing=children.findIndex(child=>first(child)>standalone)
+      if (stages.every(Boolean) && new Set(stages).size>1) {
+        let start=0
+        for(let i=1;i<=count;i++)if(stages[i]!==stages[start]){
+          partition(start,i-start,8)
+          start=i
+        }
+      } else if (crossing>0) {
+        partition(0,crossing,8)
+        partition(crossing,count-crossing,8)
+      } else if (count >= 6 && count <= 16) {
         const split = Math.ceil(count / 2)
         partition(0, split, 8)
         partition(split, count - split, 8)
       } else partition(0, count, 8)
       if (leaves.length) partition(count, leaves.length, 8)
+      if(plan && leaves.length){
+        zones.sort((a,b)=>(a.children.length ? first(a.children[0]) : rank(a.leaves[0]))
+          -(b.children.length ? first(b.children[0]) : rank(b.leaves[0])))
+        let start=0
+        zones.forEach((zone,i)=>{
+          zone.start=start
+          start+=zone.children.length+zone.leaves.length
+          zone.end=start
+          zone.children.forEach(child=>positions.set('map:'+child.id,i))
+          zone.leaves.forEach(id=>positions.set(id,i))
+        })
+      }
     } else partition(0,total,!depth ? 8 : depth===1 && !children.length ? 12 : 4)
     sheets.set(map.id, {zones, positions, total})
     for (const child of children) visit(child,depth+1)

@@ -208,7 +208,9 @@ def local_candidates(doubts, pages):
         allowed = {key(r) for r in n.source_refs}
         nearby = {k for k in pages if any(k[0] == m and abs(k[1]-p) <= 1 for m, p in allowed)}
         result.append(dict(id=n.id, title=n.title, summary=n.summary, reason=n.teaching_reason,
-                           candidates=[dict(material_id=m, page=p, text=pages[m, p].text[:1800])
+                           candidates=[dict(material_id=m, page=p, lines=[
+                               [i, line] for i, line in enumerate(pages[m, p].text[:1800].splitlines(), 1)
+                               if line.strip()])
                                        for m, p in sorted(nearby) if not reference_only(pages[m, p])]))
     return result
 
@@ -228,17 +230,29 @@ def apply_review(doubts, pages, answers):
             continue
         verified = {}
         for item in refs:
-            if not isinstance(item, dict) or type(item.get("page")) is not int or not isinstance(item.get("quote"), str):
+            if not isinstance(item, dict) or type(item.get("page")) is not int:
                 break
             k = str(item.get("material_id")), item["page"]
-            quote = compact(str(item.get("quote", "")))
+            excerpt = item.get("quote")
+            if "line" in item and k in pages:
+                line = item["line"]
+                lines = pages[k].text[:1800].splitlines()
+                if type(line) is not int or not 1 <= line <= len(lines):
+                    break
+                actual = lines[line-1].strip()
+                if excerpt and (not isinstance(excerpt, str) or compact(excerpt) not in compact(actual)):
+                    break
+                excerpt = excerpt or actual
+            if not isinstance(excerpt, str):
+                break
+            quote = compact(excerpt)
             if (k not in pages or reference_only(pages[k]) or len(quote) < 4
                     or quote not in compact(pages[k].text)
                     or not any(r.material_id == k[0] and abs(r.page-k[1]) <= 1 for r in node.source_refs)):
                 break
             # One physical page can support a goal with several noncontiguous
             # excerpts. Validate all of them, but bind the page only once.
-            verified.setdefault(k, item["quote"])
+            verified.setdefault(k, excerpt)
         else:
             if len(node.source_refs) > 1 and not {key(r) for r in node.source_refs} <= verified.keys():
                 continue

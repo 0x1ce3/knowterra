@@ -48,7 +48,7 @@ from .teaching import REVISION, binding, can_teach, evidence_issue, source_index
 
 logger = logging.getLogger(__name__)
 
-EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v4-" + REVISION
+EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v5-" + REVISION
 
 
 class TeachingConflict(ModelError):
@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d4", "pages-d9", "checks-d6", "practice-d11")
+LESSON_VERSIONS = ("script-d5", "pages-d10", "checks-d7", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -339,7 +339,7 @@ PAGE_PLAYBOOKS: dict[LessonPageKind, str] = {
     "formal": "用连贯正文说明本节点的概念、它解决的实际卡点及成立范围。每块标题用具体知识点或可检验的判断，不要用栏目名。定义和解释写成完整段落；有一般公式时给 formula 块并说明每个符号的含义。可用 diagram 比较表示法，或用 tree-representation 给一个极简示意。",
     "demo": "给一个最小但非平凡的具体例子，逐步走完。每步写\"做了什么 + 为什么这一步可以这么做\"。必须可单步（`steps` / `binary-traversal` / `trace`），不要用散文。例子数据小到一屏能看完。树的形状用 tree-representation，实际二叉树遍历用 binary-traversal，流程可用 diagram。",
     "counter": "给出一个具体的错误做法（不是\"有人可能会……\"，要写出错误过程），指出错在第几步、为什么错、正确做法差在哪。禁止只写\"注意/小心/容易混淆\"。用 diagram 的 compare 并排对照正误。先列两侧的输入和条件，逐项复算总数及位置后再比较。树的空位按层逐格列出，不可用省略空位的一般树。",
-    "transfer": "换一个课件里没出现过的场景（不是换数字、不是换变量名），问这个机制在新场景还成立吗，成立/不成立的关键条件是什么。必须给答案与理由。",
+    "transfer": "仅给一个可独立验算的迁移任务。优先保留原题对象，改变一个关键条件，检验机制能否沿用，给答案与核对过程。若无原题，选最简单的明确对象，列清全部范围、边界和输入，再演算。不要额外加第二个类比。对象无法核实时只比较原条件改变前后的可用性，不编造新结论。最多320字。",
     "close": "用不同的措辞把本页判断落到一个条件或边界，另用一段引出尚未解决的问题。有下一节点时写出完整标题，不重复本节已经解决的内容。",
 }
 
@@ -818,6 +818,17 @@ def _source_checks(cues, snippets):
                 if len(checks) == 3:
                     return checks
     return checks
+
+
+def _writing_images(action, images, facts, snippets, image_hooks):
+    # Retain originals in extraction and worked steps. Only skip re-uploading
+    # on textual framing pages with no visual facts or image-specific rules.
+    if (action in {"hook", "close"} and images and not image_hooks
+            and all(len(snippets.get(k, "").strip()) >= 80 for k in images)
+            and facts and all(f.kind != "figure" and not f.diagram and (f.text_lines or f.excerpt)
+                              for f in facts)):
+        return {}
+    return images
 
 
 def generate_page(
@@ -1645,11 +1656,13 @@ def _generate_scripted_lesson(
             review_flags.extend(flag for flag in node.lesson.review_flags if flag.startswith(prefixes))
         else:
             refs = {(ref.material_id, ref.page) for ref in beat.source_refs}
+            page_images = _writing_images(beat.action, {key: value for key, value in images.items() if key in refs},
+                                          plan.facts, snippets, image_hooks)
             page = generate_page(
                 settings, node, script, beat, previous_summary, number=number,
                 sources=by_beat[number],
                 facts=[facts[fact_id] for fact_id in beat.fact_ids],
-                snippets={key: snippets[key] for key in refs}, images={key: value for key, value in images.items() if key in refs},
+                snippets={key: snippets[key] for key in refs}, images=page_images,
                 neighbors=neighbors, prior=pages, review_flags=review_flags, stats=stats, neighbor_claims=neighbor_claims,
                 split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context, teaching=teaching,
                 image_hooks=image_hooks,
@@ -1670,6 +1683,16 @@ def _generate_scripted_lesson(
             page = verification.screen(page, snippets, pages, script.claim, node, number)
             if overflow:
                 overflow[0] = verification.screen(overflow[0], snippets, [*pages, page], script.claim, node, number)
+            if (beat.action == "transfer" and node.teaching_role == "lesson"
+                    and supports_maas_lesson_streaming(settings)
+                    and (any(b.type == "formula" for s in [page, *(overflow or [])] for b in s.blocks)
+                         or any(set(modes) & {"formula", "proof", "physics", "engineering"}
+                                for modes in teaching.modes.values()))):
+                screens = [page, *(overflow or [])]
+                if not verification.verify_application(screens, snippets, script.claim):
+                    page = verification.withheld(page, node, number)
+                    if overflow:
+                        overflow.clear()
         pages.append(page)
         if overflow:
             pages.extend(overflow)

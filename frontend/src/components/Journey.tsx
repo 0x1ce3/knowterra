@@ -58,7 +58,7 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
   }
   return <Dialog open={open} onOpenChange={v=>{
     setOpen(v)
-    setOffset(0)
+    setOffset(Math.max(0,Math.floor(order.indexOf(next)/pageSize)*pageSize))
     setQuery('')
     setError(false)
   }}>
@@ -110,10 +110,14 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
               <span className="flex flex-wrap items-center gap-2 text-[15px] font-medium wrap-anywhere">
                 {title}
                 {id===next && <Badge className="bg-amber-200 text-amber-950">下一站</Badge>}
+                {project.study_route?.conflicts.includes(id) && <Badge variant="outline">顺序待核</Badge>}
+                {!!project.study_route?.parallel[id]?.length && <Badge variant="outline">并列可选</Badge>}
                 {done && <span className="text-xs text-emerald-300">{state.mastered?'已掌握':'已探索'}</span>}
                 {weak>0 && <span className="text-xs text-orange-200">待巩固 · {weak}</span>}
               </span>
               {!!prior.length && <span className="text-xs text-sky-200/80">先修 · {prior.join('、')}</span>}
+              {!project.study_route?.conflicts.includes(id) && project.study_route?.reasons[id] &&
+                <span className="text-xs text-teal-100/80">{project.study_route.reasons[id]}</span>}
             </span>
             <span className="flex shrink-0 items-center gap-1 text-xs text-sky-200 group-aria-[current=step]:text-amber-200"><Navigation className="size-3.5" />传送</span>
           </Button>

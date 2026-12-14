@@ -1,4 +1,4 @@
-import type { ExplorationMap, KnowledgeNode, NodeProgress } from './api'
+import type { ExplorationMap, KnowledgeNode, NodeProgress, Project } from './api'
 
 type Link = { source: string; target: string; label?: string; relation?: string | null }
 
@@ -37,15 +37,18 @@ export function reward(before: string, after: string) {
   return after === 'complete' && before !== 'complete' || !lit(before) && lit(after)
 }
 
-// Only draw real, local edges. No inferred connections between siblings.
-export function directions<T extends { id: string; status: string; next?: boolean }>(sites: T[], edges: Link[]) {
+// A suggested journey is separate from the graph's prerequisite edges.
+export function directions<T extends { id: string; status: string; next?: boolean; studyStep?:number }>(sites: T[], edges: Link[]) {
   const next = sites.find(s => s.next)
+  const ordered=sites.filter(s=>s.studyStep!==undefined).sort((a,b)=>a.studyStep!-b.studyStep!)
   const links = (incoming: boolean) => edges.flatMap(e => {
     if ((incoming ? e.target : e.source) !== next?.id) return []
     const node = sites.find(s => s.id === (incoming ? e.source : e.target))
     return node && node !== next && lit(node.status) === incoming ? [node] : []
   })
-  return { next, from: links(true).at(-1), to: links(false)[0] }
+  const pos=next ? ordered.indexOf(next) : -1
+  return { next, from: pos>0 && lit(ordered[pos-1].status) ? ordered[pos-1] : links(true).at(-1),
+    to: pos>=0 ? ordered.slice(pos+1).find(s=>!lit(s.status)) : links(false)[0] }
 }
 
 type AtlasNode = Pick<KnowledgeNode,'id'|'title'|'level'|'parent_id'|'teaching_role'>
@@ -116,14 +119,17 @@ export function progressFor(ids:string[], progress:Progress, wrong:ReadonlyMap<s
   return {explored,mastered,total,percent,masteredPercent,weakCount,status,progressIds:ids} as const
 }
 
-export function routeSteps(index:ReturnType<typeof courseIndex>,links:Link[],progress:Progress){
+export function routeSteps(index:ReturnType<typeof courseIndex>,links:Link[],progress:Progress, plan?:Project['study_route']){
   const done=(id:string)=>!!(progress[id]?.explored || progress[id]?.mastered)
-  const pending=studyOrder(index.ids,links,done)
-  const order=[...pending,...index.ids.filter(done)]
+  const order=plan ? [...new Set([...plan.ids.filter(id=>index.paths.has(id)),...index.ids])]
+    : studyOrder(index.ids,links,()=>false)
+  const pending=order.filter(id=>!done(id))
+  const number=new Map(order.map((id,i)=>[id,i+1]))
   const prerequisites=new Map<string,Set<string>>()
   for(const link of links){
     const {source,target} = link
     if(!prerequisite(link) || source===target || !index.paths.has(source) || !index.paths.has(target))continue
+    if(plan && number.get(source)! > number.get(target)!)continue
     if(!prerequisites.has(target))prerequisites.set(target,new Set())
     prerequisites.get(target)!.add(source)
   }
@@ -132,7 +138,16 @@ export function routeSteps(index:ReturnType<typeof courseIndex>,links:Link[],pro
   for(const id of pending){
     for(const map of index.paths.get(id)!)if(!nextByMap.has(map.id))nextByMap.set(map.id,id)
   }
-  return {order,pending,nextByMap,prerequisites}
+  return {order,pending,nextByMap,prerequisites,number}
+}
+
+export function continuation(project:Project, current:string, suggested?:string|null){
+  const nodes=project.regions.flatMap(region=>region.nodes)
+  const eligible=new Map(nodes.filter(isTeachingTarget).map(n=>[n.id,n]))
+  if(!project.study_route)return suggested && suggested!==current ? eligible.get(suggested) : undefined
+  const next=project.study_route.ids.find(id=>id!==current && eligible.has(id)
+    && !project.progress[id]?.explored && !project.progress[id]?.mastered)
+  return next ? eligible.get(next) : undefined
 }
 
 export function matchRoute(path:ExplorationMap[],title:string,query:string) {

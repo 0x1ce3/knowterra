@@ -68,6 +68,9 @@ import { Parts, seeded, tau } from '../asset-lab/parts'
 
 export type TravelAssets = { coast?: Island; theme?: RealmTheme; portals: Portal[]; count:number }
 export type Site = Atlas3DSiteInput & {
+  studyStep?: number
+  parallel?: boolean
+  reason?: string
   theme?: RealmTheme
   realm?: Realm
   gateway?: Realm
@@ -149,16 +152,16 @@ export function createWorld(
   controls.maxZoom = 7
   controls.zoomToCursor = true
   for (const [color, intensity, x, y, z] of [
-    [0xffebcc, 3, -5, 10, 7],
+    [0xffebcc, 2.88, -5, 10, 7],
     [0xffdb9e, 2.75, sunrise.x, sunrise.y, sunrise.z],
-    [0x87cfff, 1.62, -3, -6, 4],
-    [0xc8e8ff, 1.35, 7, 5, 4],
+    [0x87cfff, 1.25, -3, -6, 4],
+    [0xc8e8ff, 1.18, 7, 5, 4],
   ]) {
     const light = new T.DirectionalLight(color, intensity)
     light.position.set(x, y, z)
     scene.add(light)
   }
-  scene.add(new T.HemisphereLight(0xe1edff, 0xb3cef4, 1.16))
+  scene.add(new T.HemisphereLight(0xe1edff, 0x96add6, 1.12))
   const lib = catalogue()
   // UI-5.1 opt-in greybox. The regular atlas and its saved coordinates remain intact.
   const query = new URLSearchParams(window.location.search)
@@ -1052,7 +1055,7 @@ export function createWorld(
     }
     if (immersive() && !overview) {
       const target = new T.Vector3(0, 0.34, 0.65)
-      const zoom = Math.min(width / 28.8, height / 17.7) / scale
+      const zoom = Math.min(width / 30.2, height / 18.3) / scale
       return { target, eye: target.clone().add(new T.Vector3(15, 55, 85)), zoom }
     }
     if (clay) {
@@ -1447,12 +1450,13 @@ export function createWorld(
       const cluster = site.district?.island.clusterSizes && extent < 96
         ? clearingFor(site.district.island, site.district.index).slot : undefined
       if (cluster !== undefined && labelledClearings.has(cluster)) continue
+      const routeWidth = (site.studyStep ? 22 : 0) + (site.parallel ? 34 : 0)
       const w = clay
         ? Math.min(
             width - 12,
             Math.max(
               80,
-              site.title.length * 12 +
+              site.title.length * 12 + routeWidth +
                 (site.gateway ? 98 : site.terrain ? 62 : 28) +
                 (site.status === 'complete' ? 18 : 0) +
                 (site.next ? site.district ? 52 : 22 : 0) +
@@ -1461,14 +1465,14 @@ export function createWorld(
           )
         : Math.min(
             width - 12,
-            site.terrain ? 214 : 145,
+            site.terrain ? 238 : 176,
             Math.max(
               84,
               site.island
-                ? site.title.length * 12 +
-                    (site.next ? 72 : 55) +
+                ? site.title.length * 12 + routeWidth +
+                    (site.next ? 102 : 58) +
                     (selected && related.has(site.id) && !focus ? 38 : 0)
-                : extent * 1.08,
+                : Math.max(extent * 1.08,site.title.length*12+routeWidth+(site.next ? 72 : 28)),
             ),
           )
       const h = focus ? 50 : 34
@@ -1650,6 +1654,12 @@ export function createWorld(
     tween(original, 340, () => { horizon = 0 })
   }
   function escapeFlight(e: KeyboardEvent) {
+    if (locked && flight && !passage && !dialogOpen && e.key==='Enter') {
+      e.preventDefault()
+      flight.elapsed=flight.duration
+      request()
+      return
+    }
     if (e.key === 'Escape' && !dialogOpen && !e.defaultPrevented) cancelTravel()
   }
   function depart(source: string, title: string, target: CameraPose, urls: string[], done: () => void, direct?:string, destination?:TravelAssets, targetMap?:string) {

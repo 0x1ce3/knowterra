@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
+import { continuation } from '@/lib/study-route'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -532,8 +533,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
 
   const hasNext = safeIndex + 1 < lesson.pages.length
   const closePage = page && !page.placeholder && resolvePageKind(page) === 'close'
-  const nextNode = closePage ? project.regions.flatMap(region => region.nodes)
-    .find(item => item.id === page.next_node_id) : undefined
+  const nextNode = closePage ? continuation(project,node.id,page.next_node_id) : undefined
   const canMarkExplored = !preview && lesson.status !== 'failed' && !page?.placeholder
     && !hasPractice && !hasNext && !project.progress[node.id]?.explored
   const status = project.progress[node.id]?.mastered ? '已掌握' : review?.state === 'review' ? '待回学' : project.progress[node.id]?.explored ? '已探索' :
@@ -603,7 +603,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
                   : project.progress[node.id]?.explored && <Badge variant="outline" className="border-emerald-300 text-emerald-800">已探索</Badge>}
                 {nextNode && <Button variant="outline" className="h-auto max-w-full whitespace-normal text-start"
                   onClick={() => onRelated(nextNode.id)}>
-                  继续探索 · {nextNode.title}<ArrowRight aria-hidden="true" />
+                  下一站 · {nextNode.title}<ArrowRight aria-hidden="true" />
                 </Button>}
                 {!nextNode && <Button variant="outline" onClick={onClose}>返回地图</Button>}
               </div>

@@ -82,6 +82,7 @@ function KnowTerraShell() {
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
   const [openNodeId, setOpenNodeId] = useState<string | null>(null)
+  const [followNode,setFollowNode] = useState<string>()
   const [initialPageId, setInitialPageId] = useState<string | null>(null)
   const [readingPage, setReadingPage] = useState<ReadingPageContext | null>(null)
   const [teacherOpen, setTeacherOpen] = useState(false)
@@ -113,6 +114,7 @@ function KnowTerraShell() {
   const materialRequest = useRef(0)
 
   function showProject(next: Project) {
+    setFollowNode(undefined)
     setProject(next)
     setOpenNodeId(null)
     setInitialPageId(null)
@@ -390,6 +392,7 @@ function KnowTerraShell() {
           feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)}
           project={project}
           onOpenNode={openNodeCard}
+          followNode={followNode}
         />
       ) : (
         <OverviewAtlas project={project} activeNodeId={openNodeId} onOpenNode={openNodeCard} />
@@ -413,7 +416,10 @@ function KnowTerraShell() {
           onRelated={id => {
             const region = project.regions.find(item => item.nodes.some(node => node.id === id))
             const next = region?.nodes.find(node => node.id === id)
-            if (region && next) openNodeCard(next, region)
+            if (region && next) {
+              setFollowNode(next.id)
+              openNodeCard(next, region)
+            }
           }}
           onSource={(materialId, number) => void openSource(materialId, number)}
           onProgress={updateProgress}

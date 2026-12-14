@@ -149,6 +149,7 @@ function ChapterPreparation({ projectId, chapterId, needsLessons }: {
 }
 
 interface ExplorationAtlasProps {
+  followNode?: string
   root: ExplorationMap
   atlasVersion?: string
   project: Project
@@ -184,7 +185,7 @@ function hasWorld(map: ExplorationMap, atlas: NonNullable<Project['atlas_world']
   })
 }
 
-export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, atlasVersion }: ExplorationAtlasProps) {
+export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, atlasVersion, followNode }: ExplorationAtlasProps) {
   const rawAtlas = project.atlas_world
   const atlas = useMemo(() => rawAtlas?.version === 'atlas-1' && hasWorld(root, rawAtlas)
     ? rawAtlas : undefined, [rawAtlas, root])
@@ -272,9 +273,10 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   )), [project.regions])
   const index = useMemo(() => courseIndex(root, [...entries.values()].map(e=>e.node)), [root,entries])
   const {scopes} = index
-  const route = useMemo(() => routeSteps(index,project.edges,project.progress), [index,project.edges,project.progress])
+  const plan=project.study_route
+  const route = useMemo(() => routeSteps(index,project.edges,project.progress,plan), [index,project.edges,project.progress,plan])
   const scope = scopes.get(current.id)!
-  const sheets = useMemo(()=>spatialZones(root,scopes,!!world),[root,scopes,world])
+  const sheets = useMemo(()=>spatialZones(root,scopes,!!world,plan),[root,scopes,world,plan])
   const [positions,setPositions] = useState(new Map<string,number>())
   const sheet = sheets.get(current.id)!
   const selected = useCallback((map:ExplorationMap)=>{
@@ -440,7 +442,9 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
   const overviewOnHud = new Set(scope.overviewIds.filter(id => !scope.visibleIds.includes(id) && isTeachingTarget(entries.get(id)!.node)))
-  const nextId = route.nextByMap.get(current.id)
+  const destination=route.pending[0]
+  const nextId = plan ? destination && scope.targets.includes(destination) ? destination : undefined
+    : route.nextByMap.get(current.id)
   const [arrival,setArrival] = useState<string>()
   const goTo = useCallback((id:string)=>{
     const maps=index.paths.get(id)
@@ -472,6 +476,11 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     commit()
     return true
   },[sheets,world,index,entries,livingIslands,gatesAt,themeAt])
+  const followed=useRef<string|undefined>(undefined)
+  useEffect(()=>{
+    if(feedbackPaused || !followNode || followed.current===followNode)return
+    if(goTo(followNode))followed.current=followNode
+  },[feedbackPaused,followNode,goTo])
   const recommended=nextId ? locateZones(sheets,index.paths.get(nextId)!,nextId)[path.length-1] : undefined
   function hintZone(number:number) {
     const area=sheet.zones[number]
@@ -537,6 +546,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       nextSites.push({
         id,
         title: map.title,
+        studyStep: plan && leaves.length ? Math.min(...leaves.map(key=>route.number.get(key)!)) : undefined,
         kit: saved?.choices,
         island: current === root ? livingIslands.get(map.id) : undefined,
         district: island ? { island, region, index } : undefined,
@@ -592,6 +602,9 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         biome,
         status: leafStatus(id),
         next: id === nextId,
+        studyStep: plan ? route.number.get(id) : undefined,
+        parallel: Boolean(plan?.parallel[id]?.length),
+        reason: plan?.conflicts.includes(id) ? '顺序待核' : plan?.reasons[id],
         weakCount: weakCounts.get(id) ?? 0,
         percent: progress?.mastered ? 100 : progress?.explored ? 60 : 0,
         countText: studyLabel(progress),
@@ -605,6 +618,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     const recommendedSite = nextId ? owners.get(nextId) : undefined
     const edgeMap = new Map<string, Atlas3DEdgeInput>()
     for (const edge of project.edges) {
+      if(edge.relation==='parallel')continue
       if (!(current === root && islands?.size) && crossEdges.has(`${edge.source}->${edge.target}`)) continue
       const source = owners.get(edge.source)
       const target = owners.get(edge.target)
@@ -616,7 +630,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     }
 
     return { sites3D: nextSites, edges3D: [...edgeMap.values()], actions: nextActions }
-  }, [zone,gateOverrides,gatePlan,livingIslands, islands, island, region, realm, theme, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode])
+  }, [zone,gateOverrides,gatePlan,livingIslands, islands, island, region, realm, theme, world, atlas, current, root, biome, continentBiomes, scopes, scope, entries, project.progress, project.edges, crossEdges, weakCounts, nextId, mapMetrics, leafStatus, enterMaps, onOpenNode, plan,route])
 
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()
@@ -706,6 +720,12 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
             {recommended!==undefined && recommended!==zoneNumber && <Button variant="ghost" size="sm" className="h-7 text-xs text-amber-200"
               onPointerEnter={()=>hintZone(recommended)} onFocus={()=>hintZone(recommended)} onClick={()=>showZone(recommended)}><Compass/>推荐分区 {recommended+1}</Button>}
           </nav>}
+          {plan && destination && (!nextId || recommended!==zoneNumber) &&
+            <Button size="sm" variant="ghost" className="justify-start gap-2 text-xs text-amber-100"
+              onClick={()=>goTo(destination)}>
+              <Compass/>下一站 {route.number.get(destination)}<ArrowRight/>
+              <span className="truncate">{entries.get(destination)?.node.title}</span>
+            </Button>}
           {arrived && <div className="flex min-w-0 items-center gap-2 border-t border-sky-200/15 pt-2 text-xs text-sky-100">
             <span role="status" className="min-w-0 flex-1 truncate">已定位 · {arrived.node.title}</span>
             <Button size="sm" className="h-7 bg-sky-200 text-xs text-sky-950 hover:bg-sky-100 hover:!text-sky-950"
@@ -942,7 +962,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                         </div>
                         <p className="flex flex-wrap items-baseline gap-1 text-slate-300 wrap-anywhere">
                           <Badge variant="outline" className="border-sky-300/25 text-[10px] text-sky-100">
-                            {/延伸|拓展|扩展/.test(link.label) ? '延伸' : '先修'}
+                            {route.prerequisites.get(link.target)?.has(link.source) ? '先修' :
+                              plan?.parallel[link.source]?.includes(link.target) ? '并列' : '关联'}
                           </Badge>
                           {link.label}
                         </p>

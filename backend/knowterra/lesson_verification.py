@@ -169,10 +169,45 @@ class Verification:
         except (ValueError, ModelError, TypeError) as error:
             return hold(f"复核未完成（{type(error).__name__}）。")
 
+    def verify_application(self, screens, snippets, goal):
+        """Review the entire worked example once, including any continuation before first display."""
+        material = [snippets.get((r.material_id, r.page), "")[:1800] for r in screens[0].sources]
+        reason = "原文缺失、已有待核页或复核预算不足"
+        if (not any(p.placeholder for p in screens) and self.settings.configured and any(material)
+                and self.stats.verification_calls < MAX_CALLS):
+            self.stats.verification_calls += 1
+            self.stats.strong_model_calls += 1
+            try:
+                raw = complete(self.settings, [
+                    {"role":"system","content": (
+                        "独立审校一项迁移任务，输入仅为资料。先还原题设、所有约束及边界分量，再逐项复算。"
+                        "检查对象是否真的满足前提、是否漏掉边界或特殊情形、推导能否得出答案。"
+                        "原文提供规则，允许有据可验的新例。错误、不完整、无法验证均返回 uncertain。"
+                        '只输出 JSON {"decision":"pass或uncertain","basis":"简述实际核算结果或问题",'
+                        '"evidence":"逐字摘录原文中至少4字的依据","replacement":null}。')},
+                    {"role":"user","content":json.dumps(dict(goal=goal, sources=material,
+                        example=[dict(prose(s)) for s in screens]), ensure_ascii=False)}])
+                verdict = Verdict.model_validate(decode_object(raw))
+                quote = verdict.evidence.strip()
+                if (verdict.decision == "pass" and verdict.replacement is None and len(quote) >= 4
+                        and any(quote in text for text in material)):
+                    return True
+                reason = verdict.basis if verdict.decision != "pass" else "复核依据无法定位"
+            except (ValueError, ModelError, TypeError) as error:
+                reason = "复核未完成 " + type(error).__name__
+        record_block(self.stats, "正文复核", "迁移条件")
+        self.stats.withheld_pages += len(screens)
+        self.flags.append(f"{screens[0].id}：正文复核 · 迁移条件 · 待核 · {reason}")
+        return False
+
     def screen(self, page, snippets, prior, goal, node, number):
         result = self.check(page, snippets, prior, goal)
         if result is not None:
             return result
+        return self.withheld(page, node, number)
+
+    @staticmethod
+    def withheld(page, node, number):
         fallback = placeholder_page(page.kind or "formal", number, page.sources, "正文推理待核对", node)
         fallback.id, fallback.kind, fallback.stage = page.id, page.kind, page.stage
         fallback.title = "本页推理待核对"

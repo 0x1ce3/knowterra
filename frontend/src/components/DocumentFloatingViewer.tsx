@@ -1,5 +1,7 @@
 import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject, type CSSProperties } from 'react'
+import { assignAtlasBiomes, atlasBiomes } from '@/lib/atlas-biomes'
+import { courseIndex } from '@/lib/study-route'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -13,6 +15,12 @@ const generationStatus: Record<NonNullable<LessonJob['phase']>, string> = {
   evidence: '正在核对课件出处和关键知识。',
   composition: '正在编排这一节的讲解、实验和测验。',
   saving: '正在保存微课。',
+}
+
+function skipUnfold(view:HTMLElement){
+  for(const effect of view.getAnimations({subtree:true})){
+    if(effect instanceof CSSAnimation && effect.animationName.startsWith('terra-sanctum-')) effect.finish()
+  }
 }
 
 interface DocumentFloatingViewerProps {
@@ -184,6 +192,14 @@ function NodeDocumentViewer({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [canCloseOnEscape, fullscreen, onClose])
 
+  const bookmark = useMemo(()=>{
+    const root=project.exploration_map
+    if(!root)return undefined
+    const owner=courseIndex(root,project.regions.flatMap(r=>r.nodes)).paths.get(node.id)?.[1]
+    const keys=assignAtlasBiomes(project.id,root.children.map(m=>m.id))
+    const colors=atlasBiomes[owner && keys.get(owner.id) || 'astral']
+    return 'color-mix(in srgb, '+colors.glow+' 72%, '+colors.fog+')'
+  },[project.id,project.exploration_map,project.regions,node.id])
   const generationLabel = reconnecting ? '本地服务暂时断开，正在恢复连接。'
     : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
     : job.state === 'queued' ? '本节已优先排队。'
@@ -198,13 +214,15 @@ function NodeDocumentViewer({
       data-tutor-open={tutorVisible || undefined}
       data-fullscreen={fullscreen || undefined}
       aria-label={node.title}
+      onPointerDownCapture={event=>skipUnfold(event.currentTarget)}
+      onKeyDownCapture={event=>skipUnfold(event.currentTarget)}
       onPointerDown={event => {
         if (event.target === event.currentTarget && event.button === 0) onClose()
       }}
     >
       <Card
         className={`terra-sanctum @container/reader flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${hasContent ? 'h-full max-h-[62rem]' : ''}`}
-        style={{ maxWidth: fullscreen ? undefined : hasContent ? '94rem' : '48rem' }}
+        style={{ maxWidth: fullscreen ? undefined : hasContent ? '94rem' : '48rem', '--bookmark':bookmark } as CSSProperties}
       >
         <div className="terra-sanctum-header flex shrink-0 flex-wrap items-center justify-between gap-1 border-b px-2 py-2 @lg/reader:px-5">
           <div ref={setTabBar} className="min-w-0 empty:hidden" />
