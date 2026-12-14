@@ -10,6 +10,18 @@ from test_semantic_outline import deck, draft, node
 
 
 class LiveRegressions(TestCase):
+    def test_reject_unfounded_mechanism_even_with_new_object(self):
+        from types import SimpleNamespace
+        from backend.knowterra.lesson_generation import _check_transfer_mechanism
+        body = "电子逐个通过双缝，累计多次才看出整体分布。"
+        q = SimpleNamespace(question="如何判断奶粉颗粒的粒度分布？", answer_index=0,
+                            options=["累计多次取样", "放弃取样"], explanation="一次取样不足以反映总体。")
+        mapping = dict(scene="奶粉颗粒")
+        _check_transfer_mechanism(q, mapping, body)
+        q.explanation = "条纹说明奶粉颗粒自身的波动性。"
+        with self.assertRaises(ValueError):
+            _check_transfer_mechanism(q, mapping, body)
+
     def test_buffer_order_needs_both_explicit_sequences(self):
         from backend.knowterra.lesson_generation import generate_lesson_practice
         from backend.knowterra.lesson_exercises import executable_groups

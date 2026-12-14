@@ -47,7 +47,7 @@ from .store import MaterialRecord, Store
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d3", "pages-d5", "checks-d3", "practice-d9")
+LESSON_VERSIONS = ("script-d3", "pages-d5", "checks-d3", "practice-d10")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -995,6 +995,7 @@ def generate_page(
 _TRANSFER_TASK = (
     "情境迁移题必须换到教材未出现的另一行业，题干明确写出该行业特有的新对象和任务。"
     "必须让学生自己识别抽象结构。切勿在题面说某行业用教材的某个结构或公式，也不要直接点明每个对象对应教材里的哪个角色。"
+    "迁移只借用推理，不照搬原实验装置、材料特性、因果机制或结论。新领域的事实必须作为合理的已知条件给出。"
     "在解析中再命名所用概念。只变实验参数、人员、单位或设备名均不合格。"
     "不直接复述规则或提示用什么方法。给出两条需要自行组合的业务条件，必须实际应用讲解中的推理，不能靠常识猜。场景必须用到回看页的核心原理。题干不直接给出解法，将实际限制对应到该原理，再得出决策。"
     "按本课自选适用情境，写全必要条件，解释两处映射。沿用课件示例、改符号或直接代入均不合格。"
@@ -1040,6 +1041,20 @@ def _known_scene(scene, body):
     if scene.casefold() in text or len(subject) < 2 or subject in text:
         return True
     return any(subject[:i] in text and subject[i:] in text for i in range(2, len(subject) - 1))
+
+
+def _check_transfer_mechanism(question, mapping, body):
+    # Independent solving can reproduce the same category error as generation.
+    # A single-electron experiment supports a statistical analogy, not a
+    # deduction about how an unrelated material produces interference.
+    if not isinstance(mapping, dict) or "电子" not in body or "双缝" not in body:
+        return
+    scene = mapping.get("scene")
+    if not isinstance(scene, str) or _known_scene(scene, body):
+        return
+    answer = question.options[question.answer_index] + question.explanation
+    if re.search("双缝|干涉条纹|自身的?波动性", question.question + answer):
+        raise ValueError("不可把电子双缝装置或波动性结论套给陌生对象。仅迁移多次独立记录与统计分布的推理，另选合理情境。")
 
 
 def _require_transfer_mapping(mapping, stem, body):
@@ -1145,6 +1160,7 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
             response = decode_object(raw)
     expected = {"verdicts", "evidence", "in_scope", "skill"} if body is not None else {"verdicts"}
     if require_mapping and response.get("skill") == "情境迁移":
+        _check_transfer_mechanism(question, response.get("mapping"), body)
         try:
             _require_transfer_mapping(response.get("mapping"), question.question, body)
         except ValueError:
