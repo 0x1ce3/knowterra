@@ -100,6 +100,7 @@ function NodeDocumentViewer({
     const controller = new AbortController()
     let timer: number | undefined
     let connectionFailures = 0
+    let receivedPages = 0
 
     function recover(cause: unknown, again: () => Promise<void>) {
       if (controller.signal.aborted) return
@@ -115,7 +116,7 @@ function NodeDocumentViewer({
 
     async function poll() {
       try {
-        const next = await api.lessonJob(project.id, node.id, controller.signal)
+        const next = await api.lessonJob(project.id, node.id, controller.signal, receivedPages)
         if (controller.signal.aborted) return
         connectionFailures = 0
         setReconnecting(false)
@@ -131,7 +132,8 @@ function NodeDocumentViewer({
           return
         }
         setJob(next)
-        if (next.state !== 'failed') timer = window.setTimeout(() => void poll(), 1500)
+        receivedPages = next.preview_pages?.length ?? 0
+        if (next.state !== 'failed') timer = window.setTimeout(() => void poll(), next.supports_wait ? 0 : 1500)
       } catch (cause) {
         recover(cause, poll)
       }
@@ -144,6 +146,7 @@ function NodeDocumentViewer({
         connectionFailures = 0
         setReconnecting(false)
         setJob(next)
+        receivedPages = next.preview_pages?.length ?? 0
         if (next.state !== 'failed') await poll()
       } catch (cause) {
         recover(cause, () => submit(retryFailed))

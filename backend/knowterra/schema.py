@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, field_validator, model_validator
 
 from .lab import LabBlock
 
@@ -318,6 +318,12 @@ class GenerationStats(BaseModel):
     verification_calls: int = Field(default=0, ge=0)
     practice_ms: int = Field(default=0, ge=0)
     practice_calls: int = Field(default=0, ge=0)
+    practice_input_chars: int = Field(default=0, ge=0)
+    practice_audit_hits: int = Field(default=0, ge=0)
+    # Aggregate request times overlap across workers. practice_ms is elapsed wall time.
+    practice_stage_ms: dict[str, int] = Field(default_factory=dict)
+    practice_stage_calls: dict[str, int] = Field(default_factory=dict)
+    resumed_pages: int = Field(default=0, ge=0)
     verified_repairs: int = Field(default=0, ge=0)
     withheld_pages: int = Field(default=0, ge=0)
 
@@ -357,6 +363,8 @@ class LessonQuality(BaseModel):
 
 
 class Lesson(BaseModel):
+    # Commit recovery data with the matching project revision. Never expose it in payloads.
+    _pending_checkpoint: tuple[str, str] | None = PrivateAttr(default=None)
     pages: Annotated[list[LessonPage], Field(min_length=1, max_length=12)]
     status: LessonStatus = LessonStatus.ready
     source: LessonSource = "legacy"

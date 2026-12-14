@@ -8,6 +8,7 @@ from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
@@ -377,6 +378,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title: str | None = Form(None),
         model: str | None = Form(None),
     ):
+        started = monotonic()
         raw_files = await read_uploads(files)
         clean_title = title.strip()[:80] if title and title.strip() else None
         clean_model = model.strip()[:120] if model and model.strip() else None
@@ -396,7 +398,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await run_in_threadpool(
                 prepare_project_images, project_id, definition, material_records, raw_files
             )
-        return await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
+        created = await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
+        logger.info("map_ready project=%s elapsed_ms=%s", project_id, round((monotonic() - started) * 1000))
+        return created
 
     @app.post("/api/projects/stream")
     async def create_project_stream(
@@ -404,6 +408,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title: str | None = Form(None),
         model: str | None = Form(None),
     ):
+        started = monotonic()
         raw_files = await read_uploads(files)
         clean_title = title.strip()[:80] if title and title.strip() else None
         clean_model = model.strip()[:120] if model and model.strip() else None
@@ -445,6 +450,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     asset_tasks[project_id] = asyncio.create_task(prepare_assets())
                 created = await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
                 queue_project(project_id, definition)
+                logger.info("map_ready project=%s elapsed_ms=%s", project_id, round((monotonic() - started) * 1000))
                 yield event({"stage": "done", "percent": 100, "project": created})
             except (DocumentError, ModelError) as error:
                 yield event({"stage": "error", "detail": str(error)})
@@ -531,7 +537,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = get_project_row(project_id)
         definition = definition_of(row)
         node, region = get_node(definition, node_id)
-        if is_ready(node) or (node.lesson and not settings.scripted_lessons and chapter_id is None):
+        if is_ready(node) or (node.lesson and (node.lesson.published_at or node.lesson.reviewed_by_teacher
+                                            or (not settings.scripted_lessons and chapter_id is None))):
             return
         ancestors = definition.ancestors(node_id)
         scope = chapter_id or next((item.id for item in reversed(ancestors) if item.level == "chapter"), region.id)
@@ -598,6 +605,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             current_lesson = target.lesson.model_dump_json() if target.lesson else None
             if current_lesson != previous_lesson:
                 return
+            if target.lesson and target.lesson.generation_stats.withheld_pages:
+                # A legacy or invalidated checkpoint may have forced a fresh script.
+                # Never replace healthy or teacher-edited pages with that new draft.
+                proposed = {page.id: page for page in lesson.pages}
+                if any(proposed.get(page.id) != page for page in target.lesson.pages if not page.placeholder):
+                    store.record_generation(project_id, node_id, lesson)
+                    raise HTTPException(409, "原讲解已变化，未覆盖已通过的页面。")
             if target.lesson and lesson.status == LessonStatus.partial:
                 previous_pages = sum(not page.placeholder for page in target.lesson.pages)
                 candidate_pages = sum(not page.placeholder for page in lesson.pages)
@@ -612,7 +626,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(502, "微课未通过工程校验，请重试。") from error
             generation = (node_id, lesson) if settings.scripted_lessons else None
             if store.update_definition(project_id, latest["definition"], updated, generation=generation):
-                return
+                return lesson
         raise HTTPException(409, "工程正在被修改，请重试。")
 
     def prepare_practice(project_id: str, node_id: str):
@@ -642,7 +656,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             target, _ = get_node(updated, node_id)
             if target.lesson is None or not target.lesson.practice_pending:
                 return
-            if target.lesson.pages != node.lesson.pages or target.lesson.goal != node.lesson.goal:
+            if (target.lesson.pages != node.lesson.pages or target.lesson.goal != node.lesson.goal
+                    or target.lesson.first_practice_revision != node.lesson.first_practice_revision):
                 raise HTTPException(409, "讲解已更新，需按当前页面重新生成测验。")
             if prepared is not None:
                 target.lesson.generation_stats = prepared.generation_stats
@@ -754,7 +769,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             public_page = {**page.model_dump(mode="json"), "blocks": blocks_payload(page.blocks)}
             loop.call_soon_threadsafe(job.preview, public_page, completed, total)
 
-        await run_in_threadpool(prepare_lesson, project_id, node_id, report_phase, report_page, job.chapter_id)
+        completed = await run_in_threadpool(prepare_lesson, project_id, node_id, report_phase, report_page, job.chapter_id)
+        if completed is None:
+            job.outcome = "preserved"
+            return
+        job.cache_hit = completed.generation_stats.cache_hit
+        job.outcome = "degraded" if completed.generation_stats.degraded_pages else completed.status.value
         if settings.scripted_lessons:
             schedule_quality(project_id, node_id)
 
@@ -834,25 +854,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         partial = node.lesson is not None and node.lesson.status != LessonStatus.ready
-        if node.lesson and (not retry or not partial):
+        if node.lesson and (not retry or not partial or node.lesson.published_at or node.lesson.reviewed_by_teacher):
             return {"state": "ready", "error": None, "lesson_status": node.lesson.status}
         if not settings.configured:
             raise HTTPException(503, "请先配置模型，再生成微课。")
         return lesson_queue.request((project_id, node_id), retry=retry, partial=partial).payload()
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-job")
-    async def lesson_status(project_id: str, node_id: str, experiment: bool = False,
+    async def lesson_status(project_id: str, node_id: str, experiment: bool = False, after_pages: int | None = None,
                             learner_id: str = Depends(_request_learner)):
         if experiment:
             return experiment_job(project_id, node_id, learner_id=learner_id)
+        if after_pages is not None and (pending := lesson_queue.jobs.get((project_id, node_id))):
+            await pending.wait_for_change(after_pages)
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         job = lesson_queue.jobs.get((project_id, node_id))
         if job and job.state in {"queued", "running"}:
-            return job.payload()
+            return {**job.payload(), "supports_wait": True} if after_pages is not None else job.payload()
         if node.lesson:
-            return {"state": "ready", "error": None, "lesson_status": node.lesson.status,
-                    "project": project_payload(row, learner_id)}
+            return {"state": "ready", "error": job.error if job and job.state == "failed" else None,
+                    "lesson_status": node.lesson.status, "project": project_payload(row, learner_id)}
         return job.payload() if job else {"state": "idle", "error": None}
 
     def experiment_job(project_id: str, node_id: str, *, request: bool = False, retry: bool = False,
@@ -1022,8 +1044,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return job.payload() if job else {"state": "idle", "error": None}
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/practice-job")
-    async def get_practice_job(project_id: str, node_id: str):
-        return practice_job_status(project_id, node_id)
+    async def get_practice_job(project_id: str, node_id: str, wait: bool = False):
+        if wait and (pending := lesson_queue.jobs.get((project_id, node_id + PRACTICE_JOB_SUFFIX))):
+            await pending.wait_for_change(0)
+        state = practice_job_status(project_id, node_id)
+        return {**state, "supports_wait": True} if wait else state
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/practice-job", status_code=202)
     async def request_practice_job(project_id: str, node_id: str, retry: bool = False, background: bool = False):

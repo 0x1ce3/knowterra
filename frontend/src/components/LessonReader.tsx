@@ -231,20 +231,20 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
   useEffect(() => {
     const controller = new AbortController()
     let timer: number | undefined
-    function update(next: LessonJob) {
+    function update(next: LessonJob, submitted = false) {
       if (controller.signal.aborted) return
       setJob(next)
       if (next.state === 'ready' && next.count) onReady(next.count)
       if (next.state === 'queued' || next.state === 'running') {
         timer = window.setTimeout(() => {
           void api.practiceJob(projectId, nodeId, controller.signal).then(update).catch(fail)
-        }, 1500)
+        }, submitted || next.supports_wait ? 0 : 1500)
       }
     }
     function fail(cause: unknown) {
       if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
     }
-    void api.requestPractice(projectId, nodeId, retry > 0).then(update).catch(fail)
+    void api.requestPractice(projectId, nodeId, retry > 0).then(next => update(next, true)).catch(fail)
     return () => {
       controller.abort()
       window.clearTimeout(timer)

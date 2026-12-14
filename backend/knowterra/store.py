@@ -605,6 +605,13 @@ class Store:
             ).rowcount)
             if changed and generation:
                 self._record_generation(db, project_id, *generation)
+                node_id, lesson = generation
+                if lesson._pending_checkpoint:
+                    signature, payload = lesson._pending_checkpoint
+                    db.execute("""
+                        UPDATE lesson_evidence SET plan = ?
+                        WHERE project_id = ? AND node_id = ? AND input_signature = ?
+                    """, (payload, project_id, node_id, signature))
             return changed
 
     @staticmethod

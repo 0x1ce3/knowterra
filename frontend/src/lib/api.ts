@@ -353,6 +353,7 @@ export interface LessonJob {
   state: 'idle' | 'queued' | 'running' | 'ready' | 'failed'
   error: string | null
   retrying?: boolean
+  supports_wait?: boolean
   phase?: 'sources' | 'evidence' | 'composition' | 'saving'
   ready_pages?: number
   total_pages?: number
@@ -510,8 +511,8 @@ export const api = {
     request<Record<LessonJob['state'], number>>(`/projects/${projectId}/lesson-prefetch`, { signal }),
   requestLesson: (projectId: string, nodeId: string, retry: boolean, signal?: AbortSignal) =>
     post<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`, undefined, signal).then(jobFromApi),
-  lessonJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
-    request<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job`, { signal }).then(jobFromApi),
+  lessonJob: (projectId: string, nodeId: string, signal: AbortSignal, pages: number) =>
+    request<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?after_pages=${pages}`, { signal }).then(jobFromApi),
   requestExperiment: (projectId: string, nodeId: string, retry: boolean) =>
     post<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true&retry=${retry}`).then(jobFromApi),
   experimentJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
@@ -519,7 +520,7 @@ export const api = {
   requestPractice: (projectId: string, nodeId: string, retry: boolean, background = false) =>
     post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?retry=${retry}&background=${background}`),
   practiceJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
-    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job`, { signal }),
+    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?wait=true`, { signal }),
   lessonReview: (projectId: string, nodeId: string) =>
     request<{ state: 'unseen' | 'learning' | 'review' | 'passed'; page: string | null; hint: string | null }>(
       `/projects/${projectId}/nodes/${nodeId}/lesson-review`,
