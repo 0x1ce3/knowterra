@@ -9,7 +9,7 @@ import { groupAuditHints } from '@/lib/audit-groups'
 
 const labels: Record<string, string> = {
   uncovered: '未匹配', translation: '译名待核', conflict: '目录冲突', duplicate: '疑似重复', mention_only: '仅提及',
-  review: '待核对', decision: '重组记录', matched: '已关联',
+  review: '待核对', decision: '重组记录', matched: '已关联', taught: '正文补充',
 }
 const bodyLabels: Record<string, string> = {
   unassigned: '缺具体归属', ambiguous: '归属冲突', missing: '正文未检出', mention: '仅见词项',

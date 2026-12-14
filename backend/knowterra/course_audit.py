@@ -400,10 +400,15 @@ def _lesson_evidence(terms, pair, targets):
                 for sentence in re.split(r"[。！？\n]", passage):
                     content = heading_key(sentence)
                     for key in keys:
-                        offset = _position(key, content)
-                        if offset < 0:
-                            continue
-                        end = offset + len(key)
+                        # A verified alias in parentheses belongs to this term only.
+                        paired = re.match(rf"{re.escape(key)}\s*\(\s*([^()]+?)\s*\)", content) if len(keys) > 1 else None
+                        if paired and paired[1] in keys and paired[1] != key:
+                            end = paired.end()
+                        else:
+                            offset = _position(key, content)
+                            if offset < 0:
+                                continue
+                            end = offset + len(key)
                         found = dict(lesson_node=n.id, lesson_page=page.id,
                                      excerpt=sentence.strip()[:250])
                         if _has_explanation(content[end:]):
@@ -431,6 +436,40 @@ def _bilingual_target(term, node):
         return False
     title, label = re.escape(heading_key(node.title)), re.escape(heading_key(term))
     return bool(re.search(rf"(?:^|[\s,:;。]){title}\s*\(\s*{label}\s*\)", heading_key(node.summary)))
+
+
+def _taught_goal(item, pair, targets):
+    """Old maps may gain evidence as lessons arrive. Never turn that into a map alias."""
+    if not item.get("explicit") or item.get("inference"):
+        return None
+    term = heading_key(item["text"])
+    hits = {}
+    for n in targets:
+        if not n.lesson or n.lesson.status != "ready":
+            continue
+        title = heading_key(n.title)
+        if term.isascii():
+            # Require the original phrase with every qualifier, and an actual explanation.
+            if not re.search("[一-鿿]", title) or (item.get("alias") and not item["alias"].isascii()):
+                continue
+            start = rf"{re.escape(title)}\s*\(\s*{re.escape(term)}\s*\)"
+        elif len(title) >= 2 and title in term:
+            # A specific subtopic has to be taught verbatim, not inferred from its parent.
+            start = re.escape(term)
+        else:
+            continue
+        for page in n.lesson.pages:
+            if page.kind not in {"formal", "demo", None} or page.stage in {"why", "warning"} or not any(
+                    (s.material_id, s.page) == pair for s in page.sources):
+                continue
+            for text in _passages(page, pair):
+                for sentence in re.split(r"[。！？\n]", text):
+                    content = heading_key(sentence)
+                    match = re.match(start, content)
+                    if match and _has_explanation(content[match.end():]):
+                        hits[n.id] = dict(lesson_status="evidence", lesson_node=n.id,
+                                          lesson_page=page.id, excerpt=sentence.strip()[:250])
+    return next(iter(hits.values())) if len(hits) == 1 else None
 
 
 def course_audit(materials, definition, checklist=()):
@@ -468,6 +507,7 @@ def course_audit(materials, definition, checklist=()):
 
     findings = []
     for item in items:
+        taught = None
         pair = item["material_id"], item["page"]
         kind, text = item["kind"], item["text"]
         terms = [item.get("title", text)]
@@ -512,6 +552,11 @@ def course_audit(materials, definition, checklist=()):
                 status, reason, targets = "duplicate", "同一目标有多个候选归属", matches
             elif kind == "manual":
                 status, reason = "uncovered", "独立清单目标未在对应页命中"
+            elif pair not in directory and (taught := _taught_goal(item, pair, targets)):
+                status = "taught"
+                reason = ("同页正文有原词和译名的对照解释，译义仍需核对" if text.isascii()
+                          else "同页正文单独解释了这个细项，地图仍保留上位目标")
+                targets = [nodes[taught["lesson_node"]]]
             elif item.get("explicit"):
                 status, reason = "uncovered", "同页目标未直接匹配，请核对译名、上位概括或遗漏"
                 if (text.isascii() and not re.search("[一-鿿]", item.get("alias", ""))
@@ -531,7 +576,7 @@ def course_audit(materials, definition, checklist=()):
             elif status == "duplicate":
                 reason += "。确认主讲节点并保留关联"
         result = dict(**item, status=status, reason=reason, node_ids=[n.id for n in targets])
-        if kind in {"concept", "manual"} and status not in {"matched", "duplicate"}:
+        if kind in {"concept", "manual"} and status not in {"matched", "duplicate", "taught"}:
             # Retain the local context for grouping, never present a mere
             # citation as a responsible node or as a queued generation job.
             result["context_ids"] = result["node_ids"]
@@ -542,7 +587,7 @@ def course_audit(materials, definition, checklist=()):
             if status == "duplicate":
                 result["lesson_status"] = "ambiguous"
             else:
-                result.update(_lesson_evidence(terms, pair, targets))
+                result.update(taught or _lesson_evidence(terms, pair, targets))
         findings.append(result)
 
     conflicts = []

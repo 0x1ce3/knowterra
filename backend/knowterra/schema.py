@@ -338,6 +338,7 @@ class Lesson(BaseModel):
     goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
     first_practice_revision: Annotated[int, Field(ge=0)] = 0
     practice_pending: bool = False
+    reading_prerequisites: list[ShortText] = Field(default_factory=list, max_length=16)
     review_flags: list[str] = Field(default_factory=list)
     reviewed_by_teacher: bool = False
     published_at: str | None = None
