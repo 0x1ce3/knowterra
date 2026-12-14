@@ -266,6 +266,11 @@ class LiveRegressions(TestCase):
         body = "单次落点无法说明规律，多次试验呈现稳定分布。"
         rule = "多次试验呈现稳定分布"
         _require_transfer_mapping(dict(scene="产品缺陷", rule=rule), "抽检产品缺陷时应如何统计？", body)
+        original = body + "电子逐个通过双缝，记录每次落点。"
+        for scene in ("电子双缝实验", "电子双缝", "单次落点演示"):
+            with self.assertRaises(ValueError):
+                _require_transfer_mapping(dict(scene=scene, rule=rule), f"在{scene}中如何判断？", original)
+        _require_transfer_mapping(dict(scene="奶粉颗粒", rule=rule), "如何判定奶粉颗粒大小分布？", original)
         for scene in ("单次落点", "7个电子", "产品缺陷", None):
             with self.assertRaises(ValueError):
                 _require_transfer_mapping(dict(scene=scene, rule=rule), "7个电子的单次落点有何特点？", body)

@@ -47,7 +47,7 @@ from .store import MaterialRecord, Store
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d3", "pages-d5", "checks-d3", "practice-d8")
+LESSON_VERSIONS = ("script-d3", "pages-d5", "checks-d3", "practice-d9")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1028,8 +1028,18 @@ _TRANSFER_PROOF = (
     "只在跨领域映射时给情境迁移，另填mapping字段，例如"
     '{"scene":"从题干逐字摘录的新领域对象名词","rule":"本页规则原文"}。'
     "scene必须是本页未出现的具体事物，不含数字，2至16字；rule从本页连续摘4至80字。"
-    "仅改变本例参数、角色或实验条件时选条件变化、过程预测等原能力且不填mapping。"
+    "重新拼接原文中分开出现的对象与装置不算新情境。仅改变本例参数、角色或实验条件时选条件变化、过程预测等原能力且不填mapping。"
 )
+
+
+def _known_scene(scene, body):
+    # A name absent as one contiguous string can still describe the very
+    # same apparatus. Only use whole nouns (at least two characters each).
+    subject = re.sub(r"(?:实验|试验|演示|示例|场景)$", "", scene).casefold()
+    text = body.casefold()
+    if scene.casefold() in text or len(subject) < 2 or subject in text:
+        return True
+    return any(subject[:i] in text and subject[i:] in text for i in range(2, len(subject) - 1))
 
 
 def _require_transfer_mapping(mapping, stem, body):
@@ -1037,7 +1047,7 @@ def _require_transfer_mapping(mapping, stem, body):
         raise ValueError("情境迁移缺少新对象与原规则的映射。")
     scene, rule = mapping.get("scene"), mapping.get("rule")
     if not (isinstance(scene, str) and re.fullmatch(r"[a-zA-Z\u3400-\u9fff]{2,16}", scene)
-            and scene in stem and scene not in body and not re.search(r"[零一二三四五六七八九十百千万]+[个位次]", scene)
+            and scene in stem and not _known_scene(scene, body) and not re.search(r"[零一二三四五六七八九十百千万]+[个位次]", scene)
             and isinstance(rule, str) and 4 <= len(rule.strip()) <= 80 and rule in body):
         raise ValueError("请换成真正不同的工作任务，题面明确新对象，映射回讲解原句。")
 
