@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d13", "checks-d12", "practice-d11")
+LESSON_VERSIONS = ("script-d5", "pages-d14", "checks-d13", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -861,6 +861,7 @@ def generate_page(
         prompt += "\n" + _VISUAL_BLOCKS
         prompt += (
             "\n先尝试反例，再写结论。原文给出的可行做法或充分条件不能自动变成必要条件。"
+            "定理应用条件与个别输入的等式成立分开讲。两边本来都为零时，反号未必改变结果。"
             "试相等、重复、零值、等比缩放和不同做法，保留与本题相关的例外及理由。"
             "例子有差异不代表定义要求各项不同。反例必须真的违反原文中的条件。"
         )
@@ -904,6 +905,7 @@ def generate_page(
         prompt += (
             "\n必须返回两个 text 块：第一块用新的措辞收束，并给出至少一个适用条件或边界；"
             "先试零值、相等、退化和替代做法，保留与本题相关的反例。不要把可能写成必然，充分条件写成必要条件，"
+            "也不要把角色不同写成数值必然不同，"
             "或把本练习的建议顺序说成普遍规律。限定结论的范围，检查标题、引入、正文和结论一致。"
             "不要逐字复制 claim。有下一节点时，写它的 ID 或保留至少 60% 的标题关键词。"
         )

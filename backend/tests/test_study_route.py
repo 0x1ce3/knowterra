@@ -8,7 +8,7 @@ from unittest.mock import patch
 from knowterra.lesson_queue import LessonQueue
 from knowterra.lesson_generation import _writing_images, EvidenceFact
 from knowterra.lesson_script import _expand_proposal
-from knowterra.lesson_verification import Verification, categorical_claim, checked_verdict, conditions
+from knowterra.lesson_verification import Verification, categorical_claim, checked_verdict, conditions, proof_task
 from knowterra.model import Settings
 from knowterra.schema import Edge, GenerationStats, SourceRef
 from knowterra.store import Store
@@ -27,6 +27,24 @@ def graph():
 
 
 class RouteTests(TestCase):
+    def test_keep_scope_and_direction_and_exclude_refuted_claims(self):
+        statement = "同一正数作分子时，只有分母相同，两个商才相等。"
+        task = proof_task(statement)
+        self.assertEqual(task["固定条件"], "同一正数作分子时")
+        self.assertEqual((task["假设"], task["需推出"]), ("两个商相等","分母相同"))
+        self.assertEqual(proof_task("只有一条路。"), "只有一条路。")
+        for note in ("不能一律默认相同。", "不是必须不同。", "不能默认二者必然相等。"):
+            self.assertFalse(categorical_claim([screen(paragraph(note),kind="close")]))
+            self.assertTrue(categorical_claim([screen(paragraph(note+statement),kind="close")]))
+
+    def test_transfer_reserve_is_only_available_once(self):
+        gate = Verification(Settings(url="http://model.invalid",model="mock"), GenerationStats(verification_calls=2), [])
+        pages = [screen(paragraph("从三开始加二得到五。"),kind="transfer")]
+        with patch("knowterra.lesson_verification.complete",return_value=answer()) as call:
+            self.assertTrue(gate.verify_application(pages, SOURCES, "求和"))
+            self.assertFalse(gate.verify_application(pages, SOURCES, "求和"))
+            self.assertEqual(call.call_count,1)
+
     def test_every_assertion_needs_an_independent_check(self):
         page = screen(paragraph("只有分母相同才相等。只有分子不同才会改变。"), kind="formal")
         self.assertEqual(len(conditions([page])), 2)
