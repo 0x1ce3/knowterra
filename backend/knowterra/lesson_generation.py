@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d19", "practice-d16")
+LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d20", "practice-d17")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1497,7 +1497,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
 
         ordinary = (
             '出三道短小的单选题，返回 {"questions":[题1,题2,题3]}。题一概念辨析，'
-            "题二给一个具体错误步骤让学生诊断错因，题三改变一项条件让学生预测结果。"
+            "题二给一个具体错误步骤让学生诊断错因，题三改变一项条件让学生预测结果。正确项分散安排，不要全部放第一项。"
             "每题选一个不同的小目标。优先选择能按本页一步核实的问题，避免复杂积分或多项条件。"
             "检查每题三个选项不等价，严格只有一个正确项。"
         )
@@ -1531,7 +1531,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
         try:
             cfg = _quiz_settings(replace(practice_settings, review_timeout=min(settings.review_timeout or 90, 90)),
                                  tier="strong")
-            if use_streaming and replacement:
+            if use_streaming and replacement and attempt == 2:
                 cfg = replace(cfg, disable_thinking=False)
             reply = parallel_draft() if use_streaming and not replacement else decode_object(_practice_call(
                 cfg, messages, stats, "assembly",

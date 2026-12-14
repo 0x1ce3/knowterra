@@ -65,3 +65,17 @@ def topology_error(stem, answer):
             and not re.search(r"另有|还有|另挖|另一个|并且还有", stem)
             and re.search(r"(?:管道|管廊|隧道|通道|通孔).{0,16}(?:相当于|等同于|构成|形成|属于|就是).{0,8}(?:空洞|封闭内腔)|必须越过管道", answer)):
         return "贯通孔道不能直接当成封闭内腔。分清闭曲线绕孔与闭曲面包围内腔。"
+
+
+def application_error(stem, explanation):
+    """Reject explicit mismatches even if both a writer and a solver chose the same key."""
+    if (re.search(r"甲.{0,100}乙", stem) and re.search(r"(?:应当|应该|应|只能|应当只能)采用哪套方案", stem)
+            and re.search(r"数值相等|两者等价|结果相同|两者相等", explanation)):
+        return "方案等值却要求唯一选择，需补全排除另一方案的约束。"
+    if (re.search(r"无人机(?:的)?速度", stem) and re.search(r"气流|风场", stem)
+            and not re.search(r"等于风速|随风|风速传感器|测风|流速传感器", stem)):
+        return "无人机速度不能作为气流速度，需说明测量对象和两者的关系。"
+    if (re.search(r"降雨|排水|流量计", stem) and re.search(r"总水量|总共.{0,10}水量", stem)
+            and re.search(r"强度|排水能力|每秒|每分钟", stem)
+            and not re.search(r"累计|累积|每单位时间|每分钟排|持续了?\s*[一二三四五六七八九十两\d]+|时间积分", stem + explanation)):
+        return "每单位时间排水量与累计水量不同，核对时间区间与量纲。"

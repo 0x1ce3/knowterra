@@ -74,3 +74,12 @@ class SubjectReview(unittest.TestCase):
         audit["mapping"]["links"][0]["fact"]="根本没有的条件"
         with patch.object(gen, "complete", return_value=json.dumps(audit)), self.assertRaises(ValueError):
             gen.verify_single_answer(cfg,q,body=evidence,transfer_slot=True)
+
+    def test_scope_and_unit_conflicts(self):
+        from knowterra.lesson_derivations import application_error
+        self.assertTrue(application_error("甲、乙应该采用哪套方案？","满足条件时数值相等"))
+        self.assertFalse(application_error("甲、乙应该采用哪套方案？","甲缺少边界"))
+        self.assertTrue(application_error("由无人机速度推断气流。",""))
+        self.assertFalse(application_error("无人机速度由随风漂移决定，测风设备记录气流。",""))
+        self.assertTrue(application_error("每秒排水两升，求总水量。","由排水强度计算。"))
+        self.assertFalse(application_error("每秒排水两升，持续三秒，求总水量。","时间乘速率"))

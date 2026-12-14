@@ -260,7 +260,12 @@ class Verification:
         if claims and len(screens[0].sources) < 12:
             known = "".join(material)
             missing = {m for c in claims for m in re.findall(r"(?=([一-鿿]{3}))", c) if m not in known}
-            candidates = [(sum(t in text for t in missing), key, text) for key, text in snippets.items()
+            # A definition can reuse the same nouns as the worked example; score
+            # the relation too, even when the nouns are already on this page.
+            words = {m for c in claims for m in re.findall(r"(?=([一-鿿]{2}))", c)}
+            candidates = [(sum(t in text for t in missing) + (
+                           min(3, sum(t in text for t in words)) if re.search("等于|定义为|指的是", text) else 0),
+                           key, text) for key, text in snippets.items()
                           if key not in refs and any(key[0] == ref[0] for ref in refs)]
             for score, key, text in sorted(candidates, reverse=True)[:1]:
                 if score >= 2:
@@ -269,7 +274,7 @@ class Verification:
         challenge = (
             "只审查待证断言。先按定义证明，再尝试推翻。严格保留句内前提和量词，不把条件外的输入当反例。"
             "例如明确为正就不得取零。若命题是只有P才Q，必须尝试非P且Q，不能只验P且Q。"
-            "有固定条件的结构化题已转换为正向推理，按假设推出结论，优先代数证明。"
+            "有固定条件的结构化题已转换为正向推理，按假设推出结论，优先代数证明。只要定义加演算可证明就有支持，不要求原文另列该推论。证据引用定义原句。"
             "每项只检验该项给定的情形，其他要求都应满足。若称某种输入缺条件，须在原文中找出它违反的具体前提，否则拒绝。"
             "先固定断言给定的不变量。反例如果改变了共同量、正负、取值范围或比较对象，反例无效。"
             "分别具有某个性质不等于取值相同。可用一般推导证明，不能以单个支持例代替证明。"
