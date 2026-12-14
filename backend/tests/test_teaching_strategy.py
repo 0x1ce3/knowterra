@@ -209,6 +209,11 @@ class TeachingTests(TestCase):
         pages=[p for p in calls if "本拍课件" in p]
         self.assertEqual(pages[1]["本页教法"]["先备"],["往返时间 RTT"])
         self.assertIn("易混点",pages[2]["本页教法"])
+        for page in pages[1:]:
+            cues = page.get("全课易混点", page.get("本页教法", {}).get("易混点"))
+            self.assertEqual(cues, calls[1]["教学策略"]["易混点"][:3])
+        self.assertNotIn("全课易混点", pages[2])
+        self.assertNotIn("全课易混点", pages[0])
         self.assertNotIn("本页教法",pages[0])
         self.assertNotIn("本页教法",pages[-1])
         self.assertTrue(lesson.practice_pending)
