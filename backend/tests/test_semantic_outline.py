@@ -92,6 +92,28 @@ class SemanticOutlineTests(unittest.TestCase):
         self.assertIn("非弹性碰撞", calls.call_args.args[1][-1]["content"])
         self.assertEqual(len(result._nodes_by_id()), 2)
 
+    def test_title_only_cover_is_linked_without_swallowing_content(self):
+        good = draft(node("a", "相位差", [2]))
+        good["title"] = "波的叠加"
+        result, calls = generate([deck("3.2 波的叠加", "相位差")], good)
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(result._nodes_by_id()["a"].source_pages, [1, 2])
+        self.rejects(deck("3.2 波的叠加\n干涉条件", "相位差"), good, "来源未归属")
+
+    def test_channel_normalization_preserves_explicit_grouping(self):
+        unit = model.Unit(("1", "波动"), {10: (None, None)})
+        child = node("b", "相位", [11], parent="a")
+        raw = json.loads(json.dumps(draft(child)))
+        raw["regions"][0].update(id="a", title="波动")
+        model._normalize_chapter_container(raw, unit)
+        self.assertEqual(raw["regions"][0]["nodes"][0]["source_pages"], [10])
+        flat = {"regions": [node("a", "波动", [10], "chapter"), child]}
+        model._normalize_chapter_container(flat, unit)
+        self.assertEqual(flat["regions"][0]["nodes"][1], child)
+        other = draft(node("b", "相位", [11], parent="missing"))
+        model._normalize_chapter_container(other, unit)
+        self.assertEqual(len(other["regions"][0]["nodes"]), 1)
+
     def test_no_index_missing_last_page_requires_retry(self):
         m = deck("光电效应", "逸出功", "反向截止电压")
         a = node("a", "光电效应", [1, 2])

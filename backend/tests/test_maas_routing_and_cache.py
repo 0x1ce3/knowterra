@@ -201,6 +201,23 @@ def _make_mock_responder(material_id: str, page: int, seen_models: list[str]):
 
 
 class MaaSRoutingAndCacheTests(unittest.TestCase):
+    def test_multiline_formula_source_must_be_complete_and_bounded(self):
+        cfg = Settings(scripted_lessons=True)
+        for length, accepted in ((199, True), (200, False)):
+            mats = _sample_material("m")
+            mats[0].pages[0].text = "\n".join(["式" * length] * 9)
+            fact = dict(id="eq", kind="formula", detail="逐行推导", source=dict(material_id="m", page=1),
+                        text_lines=list(range(1, 10)))
+            with patch.object(lesson_generation, "complete", return_value=json.dumps(dict(facts=[fact]))), patch.object(
+                    lesson_generation, "_generate_scripted_lesson", return_value=lesson_generation.Lesson.model_construct(
+                        pages=[], practice=[], status=LessonStatus.ready)) as writer:
+                lesson_generation.generate_lesson(cfg, "x", _sample_node("m"), mats, {}, separate_practice=True)
+            self.assertEqual(writer.called, accepted)
+            if accepted:
+                item = writer.call_args.args[4].facts[0]
+                self.assertEqual((item.kind, item.method), ("concept", "formula"))
+                self.assertEqual(item.excerpt, mats[0].pages[0].text)
+
     def test_route_settings_falls_back_to_primary_when_fast_model_unset(self):
         base = Settings(url="https://api.modelarts-maas.com/v2", model="strong-pro", fast_model="")
         self.assertFalse(base.fast_model_configured)

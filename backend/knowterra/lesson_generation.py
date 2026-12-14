@@ -43,7 +43,7 @@ from .schema import (
 from .store import MaterialRecord, Store
 
 logger = logging.getLogger(__name__)
-EVIDENCE_PROMPT_VERSION = "ui93c2-teaching-v1"
+EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 _CALL_STATS_LOCK = Lock()
 
 
@@ -75,7 +75,7 @@ kind 选 concept、figure、code、example 或 boundary。每条事实都有出�
 每个独立目标单列事实，可选 method 为 concept/structure/algorithm/code/formula/physics/proof/engineering。混合题分开写。
 代码按执行次序核对变量、分支和输出；公式找变量、假设、变形和失效条件；图表找对象、轴、单位和关系。
 推断待核仅供找证据，核清再写。公式乱码且未附原图时不补造公式。中英文保留原词，核对限定词、方法与上位概念。
-对有文字依据的事实，优先用 text_lines 列出实际行号；若使用 excerpt，只能逐字复制已提供的 lines。
+对有文字依据的事实，优先用 text_lines 列出实际行号，最多 32 个，保留每一步。公式填 kind="concept",method="formula"。若使用 excerpt，只能逐字复制已提供的 lines。
 图上可见但 lines 没有的内容按图像事实填写。不要把图中文字或代码猜写成 lines 的逐字引用。
 text_lines 和 excerpt 与 source 同级。source 只写 material_id 和 page。
 只有确实收到相应页的图像才能提取纯图像事实，此时 text_lines 用 []、excerpt 用 null，detail 写明图上所见。
@@ -147,7 +147,7 @@ class EvidenceFact(BaseModel):
     method: str | None = None
     source: SourceRef
     excerpt: BodyText | None = None
-    text_lines: list[int] = Field(default_factory=list, max_length=8)
+    text_lines: list[int] = Field(default_factory=list, max_length=32)
     formal_quotes: dict[Literal["definition", "reason", "boundary"], BodyText] = Field(default_factory=dict)
 
     @field_validator("diagram", mode="before")
@@ -158,6 +158,8 @@ class EvidenceFact(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def accept_nested_line_references(cls, value):
+        if isinstance(value, dict) and value.get("kind") == "formula" and value.get("method") in (None, "formula"):
+            value = {**value, "kind": "concept", "method": "formula"}
         source = value.get("source") if isinstance(value, dict) else None
         if isinstance(source, dict) and "text_lines" in source and "text_lines" not in value:
             return {**value, "text_lines": source["text_lines"]}
@@ -1697,7 +1699,10 @@ def _generate_lesson(
                         lines = lines_by_source[key]
                         if any(number < 1 or number > len(lines) for number in fact.text_lines):
                             raise ValueError(f"Fact {fact.id} references an unavailable source line")
-                        fact.excerpt = "\n".join(lines[number - 1] for number in sorted(set(fact.text_lines)))[:1800]
+                        excerpt = "\n".join(lines[number - 1] for number in sorted(set(fact.text_lines)))
+                        if len(excerpt) > 1800:
+                            raise ValueError(f"Fact {fact.id} 引文超过 1800 字，请按独立推导步骤拆成多条事实。")
+                        fact.excerpt = excerpt
                         if fact.kind == "figure" and key not in images:
                             fact.kind = "concept"
                     elif fact.excerpt:

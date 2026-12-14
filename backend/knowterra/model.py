@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, sleep
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -312,7 +312,8 @@ _KNOWLEDGE_RULES = f"""
 节点字段为 id、title、summary、level、parent_id、source_pages、headings、icon。ID 是短英文 slug。
 headings 仅填输入明确列出的原目录项字符串数组，每项只给一个主节点，其他节点填空数组。
 按原分类建立父子关系。原目录子项需要单独节点，不可把全部 headings 塞进同一节点。
-source_pages 填 1–12 个本单元给出的 [来源 编号]，同页可对应多个目标，不得省略只在末页出现的内容。
+source_pages 填 1–12 个本单元给出的 [来源 编号]，同页可对应多个目标。返回前核对并集含全部编号，包括标题页、目录和末页。封面可与紧邻的首个相关知识点共用引用。
+regions 只做容器。每个节点（包括 chapter）都必须写在 regions[].nodes 里。chapter 仅引用章首及目录，不能列全章页码。不要把 region.id 当作 parent_id。
 仅需轻量 icon，预设为 {", ".join(PRESET_ICON_KEYS)}。不写正文、测验或绘图脚本。
 """
 WORLD_INSTRUCTIONS += _KNOWLEDGE_RULES
@@ -449,14 +450,48 @@ relation 只允许 shared_concept（同一上位概念）或 shared_problem（�
 REDUCE_OUTLINE_INSTRUCTIONS += CATALOGUE_PROMPT
 
 
+def _normalize_chapter_container(outline, unit):
+    """Recover unambiguous chapter containers before full source and hierarchy checks."""
+    regions = outline.get("regions")
+    if not unit.header or not isinstance(regions, list) or not regions:
+        return
+    if all(isinstance(r, dict) and "nodes" not in r and "level" in r and "source_pages" in r for r in regions):
+        chapters = [r for r in regions if r["level"] == "chapter"]
+        if len(chapters) == 1:
+            chapter = chapters[0]
+            outline["regions"] = [dict(id="unit", title=chapter["title"], summary=chapter["summary"], nodes=regions)]
+        return
+    nodes = [n for r in regions for n in r.get("nodes", [])]
+    if not nodes or any(n.get("level") == "chapter" for n in nodes):
+        return
+    # Only recover a missing parent when the original chapter exists and
+    # the children explicitly name one unique container as their parent.
+    ids = {n["id"] for n in nodes}
+    parents = {n.get("parent_id") for n in nodes if n.get("parent_id") not in ids}
+    owners = [r for r in regions if r.get("id") in parents]
+    if len(parents) != 1 or len(owners) != 1 or None in parents:
+        return
+    owner = owners[0]
+    owner["nodes"].insert(0, dict(id=owner["id"], level="chapter", title=owner["title"],
+                                  summary=owner["summary"], source_pages=[min(unit.pages)], headings=[]))
+
+
 def _request_outline(
     settings: Settings, messages: list[dict], index_map: dict[int, tuple[MaterialRecord, SourcePage]],
     *, unit: Unit, per_file: bool = False,
 ) -> ProjectDefinition:
     for attempt in range(2):
-        response = complete(settings, messages)
+        try:
+            response = complete(settings, messages)
+        except ModelError as error:
+            if attempt or error.status != 429:
+                raise
+            sleep(5)
+            continue
         try:
             outline = decode_object(response)
+            if per_file:
+                _normalize_chapter_container(outline, unit)
             # Only catalogue IDs from the model may reach the assembler.
             outline.pop("outline_decisions", None)
             outline["atlas_world"] = outline_art(outline.pop("atlas_choices", None))
@@ -464,6 +499,16 @@ def _request_outline(
             # Old offline snapshots can predate the heading protocol. A live
             # response cannot opt out of coverage checks by omitting a field.
             semantic = bool(unit.header) or any("headings" in item for item in nodes)
+            if not per_file and len(index_map) >= 2:
+                first, second = list(index_map)[:2]
+                cover = index_map[first][1]
+                label = re.sub(r"^\d+(?:\.\d+)*\s+", "", cover.text.strip())
+                owners = [n for n in nodes if second in n.get("source_pages", [])]
+                if (cover.number == 1 and not cover.visual_only and "\n" not in label and label
+                        and label == outline.get("title") and len(owners) == 1
+                        and not any(first in n.get("source_pages", []) for n in nodes)
+                        and len(owners[0]["source_pages"]) < 12):
+                    owners[0]["source_pages"].insert(0, first)
             for item in nodes:
                 item["outline_headings"] = item.pop("headings", [])
                 for content_key in ("blocks", "quiz", "lesson"):
@@ -707,7 +752,7 @@ def _generate_course_outline(
         return number, unit, _namespace_file(local, number)
 
     if settings.configured:
-        with ThreadPoolExecutor(max_workers=min(4, len(units))) as pool:
+        with ThreadPoolExecutor(max_workers=min(2, len(units))) as pool:
             mapped = list(pool.map(build_chapter, enumerate(units, 1)))
     else:
         mapped = list(map(build_chapter, enumerate(units, 1)))
