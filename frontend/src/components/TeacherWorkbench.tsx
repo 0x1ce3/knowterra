@@ -64,9 +64,10 @@ function Rate({ label, rate }: { label: string; rate: number }) {
   </div>
 }
 
-function Heatmap({ rows, generated, busy, onInspect, onPublish, onOpen }: {
+function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen }: {
   rows: NodeHeatmapItem[]
   generated: Set<string>
+  withheld: Set<string>
   busy: boolean
   onInspect: (nodeId: string) => void
   onPublish: (nodeId: string) => void
@@ -128,7 +129,7 @@ function Heatmap({ rows, generated, busy, onInspect, onPublish, onOpen }: {
             <TableCell className="col-span-2 whitespace-normal">
               <div className="flex flex-wrap gap-1">
                 <Button variant="ghost" size="sm" disabled={!available} onClick={() => onInspect(row.node_id)}>质检</Button>
-                <Button variant="ghost" size="sm" disabled={!available || row.reviewed_by_teacher || busy}
+                <Button variant="ghost" size="sm" disabled={!available || withheld.has(row.node_id) || row.reviewed_by_teacher || busy}
                   onClick={() => onPublish(row.node_id)}>发布</Button>
                 <Button variant="outline" size="sm" disabled={!available} onClick={() => onOpen(row.node_id)}>查看微课</Button>
               </div>
@@ -310,6 +311,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
     (node): node is KnowledgeNode & { lesson: NonNullable<KnowledgeNode['lesson']> } => Boolean(node.lesson),
   )
   const generated = new Set(lessons.map(node => node.id))
+  const withheld = new Set(lessons.filter(node => node.lesson.generation_stats?.withheld_pages).map(node => node.id))
   const selected = lessons.find(node => node.id === selection?.nodeId) ?? lessons[0]
 
   useEffect(() => {
@@ -412,7 +414,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
             <KnowledgeAuditPanel project={project}/>
           </TabsContent>}
           <TabsContent value="heatmap" className="min-w-0">
-            {analytics ? <Heatmap rows={rows} generated={generated} busy={Boolean(busy)} onInspect={inspect}
+            {analytics ? <Heatmap rows={rows} generated={generated} withheld={withheld} busy={Boolean(busy)} onInspect={inspect}
               onPublish={nodeId => void mutate(nodeId)} onOpen={onOpenLesson} />
               : !analyticsError && <p role="status" className="text-sm text-muted-foreground">正在加载班级学情…</p>}
           </TabsContent>
