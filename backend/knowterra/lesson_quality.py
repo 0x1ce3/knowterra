@@ -5,12 +5,13 @@ import re
 import unicodedata
 from collections import defaultdict
 from fractions import Fraction
+from typing import Annotated
 from hashlib import sha256
 
-from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter
+from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints, TypeAdapter
 
 from .lesson_recovery import validate_recovery_page
-from .schema import FormulaBlock, LessonPage, Quiz, ShortText, TextBlock
+from .schema import FormulaBlock, LessonPage, Quiz, TextBlock
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,8 @@ def log_page_advisories(pages: list[LessonPage]) -> None:
 class OptionVerdict(BaseModel):
     model_config = ConfigDict(extra="forbid")
     correct: StrictBool
-    basis: ShortText
+    # A counterexample can need more space than a button label.
+    basis: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 
 
 _OPTION_VERDICTS = TypeAdapter(list[OptionVerdict])

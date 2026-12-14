@@ -20,7 +20,7 @@ from .course_audit import coverage_advisories, mentions_hint, page_checklist, re
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
 from . import lesson_transfer
-from .lesson_verification import Verification, categorical_claim
+from .lesson_verification import MAX_CALLS as VERIFICATION_LIMIT, Verification, categorical_claim
 from .lesson_checks import cofactor_guide, inspect_page, operator_conflict, operator_rows
 from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_practice import (
@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d22", "practice-d19")
+LESSON_VERSIONS = ("script-d5", "pages-d17", "checks-d23", "practice-d20")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -851,6 +851,7 @@ def generate_page(
     image_hooks: dict[tuple[str, int], CourseImageHook] | None = None,
     teaching: TeachingPlan | None = None,
     throttled: Event | None = None,
+    revision_reason: str = "",
 ) -> LessonPage:
     if throttled is not None and throttled.is_set():
         return placeholder_page(beat.action, number, beat.source_refs, "服务限流，等待续写", node, goal=script.claim)
@@ -862,6 +863,7 @@ def generate_page(
         prompt += "\n" + _VISUAL_BLOCKS
         prompt += (
             "\n先尝试反例，再写结论。原文给出的可行做法或充分条件不能自动变成必要条件。"
+            "有符号或方向约定时，先陈述按约定可直接使用的公式。勿用“只有…才符号一致”之类逆向断言。"
             "定理应用条件与个别输入的等式成立分开讲。两边本来都为零时，反号未必改变结果。"
             "试相等、重复、零值、等比缩放和不同做法，保留与本题相关的例外及理由。"
             "例子有差异不代表定义要求各项不同。反例必须真的违反原文中的条件。"
@@ -964,6 +966,9 @@ def generate_page(
         payload["下一节点已有主张"] = neighbor_claims.get(script.next_node_id)
     if beat.action in _SHORT_PAGE_RULES:
         prompt += "\n" + _SHORT_PAGE_RULES[beat.action]
+    if revision_reason:
+        payload["待修订的问题（不是事实依据）"] = revision_reason[:400]
+        prompt += "\n上一稿存在推断风险。重新从事实出发写本页，保留事实、条件、图文和出处，按原定理的方向叙述，禁止倒推。"
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     content = [{"type": "text", "text": text}]
     for (material_id, page_number), data in images.items():
@@ -1042,7 +1047,7 @@ def generate_page(
         return page
 
     budget_rewrite_used = False
-    for attempt in range(3):
+    for attempt in range(1 if revision_reason else 3):
         stats.page_retries += int(attempt > 0)
         draft = None
         try:
@@ -1757,45 +1762,64 @@ def _generate_scripted_lesson(
             refs = {(ref.material_id, ref.page) for ref in beat.source_refs}
             page_images = _writing_images(beat.action, {key: value for key, value in images.items() if key in refs},
                                           plan.facts, snippets, image_hooks)
-            page = generate_page(
-                settings, node, script, beat, previous_summary, number=number,
-                sources=by_beat[number],
-                facts=[facts[fact_id] for fact_id in beat.fact_ids],
-                snippets={key: snippets[key] for key in refs}, images=page_images,
-                neighbors=neighbors, prior=pages, review_flags=review_flags, stats=stats, neighbor_claims=neighbor_claims,
-                split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context, teaching=teaching,
-                throttled=throttled,
-                image_hooks=image_hooks,
-            )
-            # Review the complete beat before preview, including any continuation.
-            assigned = [facts[fid] for fid in beat.fact_ids]
-            if page.kind == "demo" and not overflow and not page.placeholder:
-                _restore_tree_walk(page, node.title, plan.facts)
-            for screen in (page, *(overflow or ())):
-                traversal = any(b.type == "binary-traversal" for b in screen.blocks)
-                visual = [f for f in plan.facts if f.source in screen.sources and f.diagram and (
-                    f.id in beat.fact_ids or any(image.source == f.source for image in screen.images)
-                    or (traversal and f.diagram.get("kind") == "tree"))]
-                bind_media(screen, visual, images, review_flags)
-                if not screen.placeholder and traversal:
-                    _attach_evidence_code({screen.id: screen}, dict.fromkeys(beat.fact_ids, screen.id),
-                                          plan.model_copy(update={"facts": assigned}), snippets, image_hooks)
-            page = verification.screen(page, snippets, pages, script.claim, node, number)
-            if overflow:
-                overflow[0] = verification.screen(overflow[0], snippets, [*pages, page], script.claim, node, number)
-            screens = [page, *(overflow or [])]
-            check_example = beat.action == "transfer" and (
-                any(b.type == "formula" for s in screens for b in s.blocks)
-                or any(set(modes) & {"formula", "proof", "physics", "engineering"}
-                       for modes in teaching.modes.values()))
-            if (node.teaching_role == "lesson" and supports_maas_lesson_streaming(settings)
-                    and beat.action in {"formal", "demo", "counter", "transfer", "close"}
-                    and not any(s.placeholder for s in screens)
-                    and (check_example or categorical_claim(screens))):
-                if not verification.verify_application(screens, snippets, script.claim):
-                    page = verification.withheld(page, node, number)
-                    if overflow:
-                        overflow.clear()
+            # A rejected definition can make every later example unreadable.
+            # Rebuild once from the same sources, then require an independent
+            # decision even if the rewrite no longer contains a trigger word.
+            revision_reason = ""
+            flag_start = len(review_flags)
+            while True:
+                page = generate_page(
+                    settings, node, script, beat, previous_summary, number=number,
+                    sources=by_beat[number],
+                    facts=[facts[fact_id] for fact_id in beat.fact_ids],
+                    snippets={key: snippets[key] for key in refs}, images=page_images,
+                    neighbors=neighbors, prior=pages, review_flags=review_flags, stats=stats, neighbor_claims=neighbor_claims,
+                    split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context, teaching=teaching,
+                    throttled=throttled,
+                    image_hooks=image_hooks, revision_reason=revision_reason,
+                )
+                # Review the complete beat before preview, including any continuation.
+                assigned = [facts[fid] for fid in beat.fact_ids]
+                if page.kind == "demo" and not overflow and not page.placeholder:
+                    _restore_tree_walk(page, node.title, plan.facts)
+                for screen in (page, *(overflow or ())):
+                    traversal = any(b.type == "binary-traversal" for b in screen.blocks)
+                    visual = [f for f in plan.facts if f.source in screen.sources and f.diagram and (
+                        f.id in beat.fact_ids or any(image.source == f.source for image in screen.images)
+                        or (traversal and f.diagram.get("kind") == "tree"))]
+                    bind_media(screen, visual, images, review_flags)
+                    if not screen.placeholder and traversal:
+                        _attach_evidence_code({screen.id: screen}, dict.fromkeys(beat.fact_ids, screen.id),
+                                              plan.model_copy(update={"facts": assigned}), snippets, image_hooks)
+                page = verification.screen(page, snippets, pages, script.claim, node, number)
+                if overflow:
+                    overflow[0] = verification.screen(overflow[0], snippets, [*pages, page], script.claim, node, number)
+                screens = [page, *(overflow or [])]
+                check_example = beat.action == "transfer" and (
+                    any(b.type == "formula" for s in screens for b in s.blocks)
+                    or any(set(modes) & {"formula", "proof", "physics", "engineering"}
+                           for modes in teaching.modes.values()))
+                if (node.teaching_role == "lesson" and supports_maas_lesson_streaming(settings)
+                        and beat.action in {"formal", "demo", "counter", "transfer", "close"}
+                        and not any(s.placeholder for s in screens)
+                        and (revision_reason or check_example or categorical_claim(screens))):
+                    if not verification.verify_application(screens, snippets, script.claim):
+                        reason = review_flags[-1]
+                        if (not revision_reason and beat.action == "formal" and not throttled.is_set()
+                                and stats.verification_calls < VERIFICATION_LIMIT and "复核未完成" not in reason
+                                and "预算不足" not in reason):
+                            revision_reason = reason
+                            stats.page_retries += 1
+                            stats.withheld_pages -= len(screens)
+                            del review_flags[flag_start:]
+                            review_flags.append(f"{pid}：首稿已隔离并启动重写 · {reason.split('待核 · ')[-1]}")
+                            if overflow:
+                                overflow.clear()
+                            continue
+                        page = verification.withheld(page, node, number)
+                        if overflow:
+                            overflow.clear()
+                break
         pages.append(page)
         if overflow:
             pages.extend(overflow)

@@ -69,6 +69,18 @@ def topology_error(stem, answer):
 
 def application_error(stem, explanation):
     """Reject explicit mismatches even if both a writer and a solver chose the same key."""
+    if (re.search(r"(?:轮廓|边界|周界|沿线)", stem)
+            and re.search(r"(?:增加|改变|改为|减[少小]|提高|降低)", stem)
+            and re.search(r"(?:每单位长度|每米|各处|每一点).{0,12}(?:变为|是多少|为多少|应为)", stem)
+            and re.search(r"总长|周长|总量|总读数", explanation)
+            and not re.search(r"平均|均值|变化后.{0,14}(?:恒定|相同|不变|均匀)|仍.{0,10}(?:恒定|相同|均匀)|始终.{0,10}(?:均匀|相同|恒定)", stem)
+            and not re.search(r"无法确定|不能确定|仅能求|只能确定|不能推出|信息不足", explanation)):
+        return "总量除以总长仅得到平均值。问变化后的平均读数，或明确变化后沿线仍均匀。"
+    if (re.search(r"平滑|光滑", stem) and re.search("闭合路线|闭合路径|闭路|闭曲线", stem)
+            and re.search(r"(?:旋度|局部旋转量)(?:处处)?为零", explanation)
+            and not re.search(r"旋度|旋转|无旋|小圈|小环|局部环|涡量|微小|转动", stem)
+            and not re.search("未给|未说明|没有给|未必|不能保证|即使|假如|若|假设", explanation.split("旋度")[0])):
+        return "平滑不能代替无旋条件。不能默认现场已经满足该前提。"
     if (re.search("闭曲面|封口|封闭曲面|包住|罩住", stem)
             and re.search("地面到天花板|贯穿两端|贯穿整个|两端通向外部", stem)
             and re.search("不能收|无法收|封闭内腔|空洞|不能缩|无法缩", explanation)

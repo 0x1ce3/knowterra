@@ -123,3 +123,30 @@ class SubjectReview(unittest.TestCase):
             self.assertTrue(application_error(stem, explanation), stem)
         for stem, explanation in good:
             self.assertFalse(application_error(stem, explanation), stem)
+
+    def test_average_and_point_values_and_curl_assumptions(self):
+        from knowterra.lesson_derivations import application_error
+        question = "轮廓各处每米读数原为4，总量增加6，每米读数变为多少？"
+        reason = "总量除以周长20，得到4.3。"
+        self.assertTrue(application_error(question, reason))
+        self.assertFalse(application_error(question.replace("每米读数变为", "每米平均读数变为"), reason))
+        self.assertFalse(application_error(question.replace("增加6", "增加6，变化后仍均匀"), reason))
+        self.assertFalse(application_error(question, "总量除以周长只能确定平均值。"))
+        field = "箭头平滑，沿任意闭合路线累加是否为零？"
+        self.assertTrue(application_error(field, "旋度为零，但区域有洞。"))
+        self.assertFalse(application_error(field, "未给出旋度为零，平滑不能保证无旋。"))
+        self.assertFalse(application_error(field.replace("平滑", "平滑且无旋"), "旋度为零，但区域有洞。"))
+
+    def test_verdict_preserves_full_counterexample_and_rejects_two_keys(self):
+        from knowterra.lesson_quality import validate_quiz_verdicts, OptionVerdict
+        from knowterra.schema import Quiz
+        q = Quiz(question="选哪项？", options=["原样方", "拆分样方"], answer_index=0, explanation="需保持等面积。")
+        basis = "拆分后出现样方数确为7、总数为14，但题干要求按分布普遍程度验收，频度定义要求各样方面积相同；拆分后小片区面积是其余片区的一半，面积不一致，不能直接用7÷14作为频度，需先调整样方面积。"
+        self.assertEqual(OptionVerdict(correct=False, basis=basis).basis, basis)
+        rows = [dict(correct=True, basis="面积一致"), dict(correct=False, basis=basis)]
+        validate_quiz_verdicts(q, rows)
+        rows[1]["correct"] = True
+        with self.assertRaises(ValueError):
+            validate_quiz_verdicts(q, rows)
+        with self.assertRaises(ValueError):
+            OptionVerdict(correct=False, basis="甲"*241)

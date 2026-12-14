@@ -935,11 +935,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return experiment_job(project_id, node_id, learner_id=learner_id)
         if after_pages is not None and (pending := lesson_queue.jobs.get((project_id, node_id))):
             await pending.wait_for_change(after_pages)
-        row = get_project_row(project_id)
-        node, _ = get_node(definition_of(row), node_id)
+        # The queue already validated the node. Re-read the live job after a
+        # wait because deletion discards it. Only terminal responses need a
+        # fresh definition and the individual learner's progress.
         job = lesson_queue.jobs.get((project_id, node_id))
         if job and job.state in {"queued", "running"}:
             return {**job.payload(), "supports_wait": True} if after_pages is not None else job.payload()
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
         if node.lesson:
             return {"state": "ready", "error": job.error if job and job.state == "failed" else None,
                     "lesson_status": node.lesson.status, "project": project_payload(row, learner_id)}
