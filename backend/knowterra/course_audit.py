@@ -297,6 +297,8 @@ def mark_mentions(materials, definition):
         if (n.outline_headings and n.id not in body and n.source_refs
                 and all((r.material_id, r.page) in directory for r in n.source_refs)):
             prior = n.summary
+            n.teaching_role = "reference"
+            n.teaching_reason = "仅目录提及，缺少独立正文"
             if not re.match(r"仅(?:目录)?提及", n.summary):
                 n.summary = "仅目录提及 · " + n.outline_headings[0] + "。本项没有单独引用正文，需核对原课件。"
             definition.outline_decisions.append(dict(action="mention_only", target_id=n.id,

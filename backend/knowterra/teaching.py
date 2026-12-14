@@ -1,0 +1,220 @@
+"""Source identity, teaching roles and pre-writing checks shared by import and repair."""
+from __future__ import annotations
+
+from collections import defaultdict
+from difflib import SequenceMatcher
+import re
+import unicodedata
+
+from .schema import SourceRef
+
+REVISION = "teaching-1"
+_FOOTER = re.compile(r"(?:^|\n)[^\n]{0,65}?\s+(\d{1,5})\s*/\s*\d{1,5}\s*$")
+_META = re.compile(r"课程(导览|封面|基本信息|信息)|封面(信息|四要素|署名)|授课教师|课件年份|目录导览|致谢")
+_CONTENT = re.compile(r"[=∫∑→≤≥？?]|定义|定理|证明|例[题子]|设计|方法|原理|如何|条件|求解|计算[：:]|(?:def|class)\s+\w+")
+_CONFLICT = re.compile(r"(?:本页|该页|此页|原文|课件|材料|出处|当前页).{0,90}?"
+                       r"(?:未(?:出现|提供|涉及|给出)|不(?:含|对应|属于|涉及|是)|而非|并非|错配|错位|无法支持)")
+
+
+def compact(text):
+    return re.sub(r"[\s，。、,:：;；“”‘’\\{}]", "", unicodedata.normalize("NFKC", text).casefold()).replace("−", "-")
+
+
+def annotate_pages(materials):
+    for material in materials:
+        for page in material.pages:
+            if match := _FOOTER.search(page.text):
+                page.printed_number = int(match[1])
+
+
+def reference_only(page):
+    """Conservative positive evidence. Never infer a cover just from page number."""
+    if page.visual_only or any(k in page.media for k in ("formula", "table")):
+        return False
+    text = _FOOTER.sub("", page.text).strip()
+    lines = [s.strip() for s in text.splitlines() if s.strip()]
+    if not lines or _CONTENT.search(text):
+        return False
+    if re.fullmatch(r"(?:感谢(?:聆听|观看|大家)|谢谢(?:大家|聆听)?|致谢|thank you|thanks|目录|课程安排)[！!。. ]*", text, re.I):
+        return True
+    if re.fullmatch(r"(?:本章|课程)?目录|提纲|contents", lines[0], re.I):
+        return all(len(s) <= 35 and not re.search(r"[。；]", s) for s in lines[1:])
+    signature = re.search(r"授课(?:教师|老师|人)|主讲|任课教师|讲师|教授|大学|学院|学校|讲授人", text)
+    stamp = re.search(r"(?:19|20)\d\d\s*(?:年|[./-]\d+|$)|学年|学期", text)
+    return bool(len(lines) <= 7 and len(text) < 165 and signature and
+                (stamp or re.search(r"授课教师|主讲|任课教师", text)) and
+                not re.search(r"[。；]", text))
+
+
+def key(ref):
+    return ref.material_id, ref.page
+
+
+def source_index(materials):
+    return {(m.id, p.number): p for m in materials for p in m.pages}
+
+
+def can_teach(node):
+    return node.teaching_role in (None, "lesson")
+
+
+def set_refs(node, refs):
+    node.source_refs = refs
+    node.source_pages = list(dict.fromkeys(r.page for r in refs))
+
+
+def _support(text, claim):
+    # Only use long contiguous matches as *candidates*, not semantic proof.
+    if not text or not claim:
+        return 0
+    return SequenceMatcher(None, text[:6000], claim, autojunk=False).find_longest_match().size
+
+
+def binding(node, pages):
+    """Return (preferred key, problem). Only an unambiguous quotation can move a page."""
+    bound = {key(r) for r in node.source_refs}
+    if not bound:
+        return None, ""
+    if not bound <= pages.keys():
+        return None, "引用页不存在"
+    if all(reference_only(pages[k]) for k in bound):
+        return None, "只有课程资料"
+    quote = compact(node.anchor)
+    if len(quote) >= 4:
+        if any(quote in compact(pages[k].text) for k in bound):
+            return None, ""
+        if all(pages[k].visual_only for k in bound):
+            return None, ""
+        mids = {k[0] for k in bound}
+        matches = [k for k, p in pages.items() if k[0] in mids and quote in compact(p.text) and not reference_only(p)]
+        if len(matches) == len(bound) == 1 and len(quote) >= 6:
+            return matches[0], "引文唯一匹配其他物理页"
+        return None, "原文短引与出处不一致"
+    if len(bound) != 1:
+        return None, ""
+    current = next(iter(bound))
+    page = pages[current]
+    if page.visual_only:
+        return None, ""
+    summary = compact(node.summary)[:400]
+    body = compact(_FOOTER.sub("", page.text))
+    here = _support(body, summary)
+    # Legacy nodes without quotes: ambiguous matches need corroboration.
+    for k, other in pages.items():
+        if k[0] != current[0] or abs(k[1] - current[1]) != 1 or reference_only(other):
+            continue
+        there = _support(compact(_FOOTER.sub("", other.text)), summary)
+        if there >= max(7, here + max(4, here // 3)):
+            return None, "相邻页更符合教学目标"
+    return None, ""
+
+
+def evidence_issue(node, details, claim=""):
+    if re.search(r"辨析|对比|区别|辨别|比较|区分", node.title):
+        return ""
+    if any(_CONFLICT.search(s) and compact(node.title) in compact(s) for s in [*details, claim]):
+        return "证据明确否认当前教学目标"
+    if _META.search(node.title + node.summary) and _META.search(claim) and not _CONTENT.search(node.title):
+        return "目标仅要求记忆课程资料"
+    return ""
+
+
+def classify(definition, pages):
+    """Assign roles without changing containment. Keep material references recoverable."""
+    nodes = definition._nodes_by_id()
+    parents = {n.parent_id for n in nodes.values()}
+    references = {k for k, page in pages.items() if reference_only(page)}
+    definition.reference_pages = [SourceRef(material_id=m, page=p) for m, p in sorted(references)]
+    doubts = {}
+    for n in nodes.values():
+        refs = [r for r in n.source_refs if key(r) not in references]
+        if not refs and n.source_refs:
+            n.teaching_role = "container" if n.id in parents else "reference"
+            n.teaching_reason = "仅含资料，保留原文"
+            continue
+        if refs and len(refs) != len(n.source_refs):
+            set_refs(n, refs)
+        if n.teaching_role == "reference":
+            # A provider cannot discard real body text simply by assigning a role.
+            n.teaching_role = "review"
+        if n.teaching_role is None:
+            n.teaching_role = "container" if n.level in ("domain", "chapter") else "lesson"
+        if n.teaching_role == "container":
+            if n.id in parents:
+                continue
+            n.teaching_role = "lesson"
+        preferred, issue = binding(n, pages)
+        if preferred:
+            set_refs(n, [SourceRef(material_id=preferred[0], page=preferred[1])])
+            _, issue = binding(n, pages)
+        if issue or n.teaching_role == "review":
+            n.teaching_role = "review"
+            n.teaching_reason = issue or "请复核教学目标和来源"
+            doubts[n.id] = n
+    return doubts
+
+
+def local_candidates(doubts, pages):
+    result = []
+    for n in doubts.values():
+        allowed = {key(r) for r in n.source_refs}
+        nearby = {k for k in pages if any(k[0] == m and abs(k[1]-p) <= 1 for m, p in allowed)}
+        result.append(dict(id=n.id, title=n.title, summary=n.summary, reason=n.teaching_reason,
+                           candidates=[dict(material_id=m, page=p, text=pages[m, p].text[:1800])
+                                       for m, p in sorted(nearby) if not reference_only(pages[m, p])]))
+    return result
+
+
+def apply_review(doubts, pages, answers):
+    """A second opinion can confirm or rebind, never change the target or file."""
+    if not isinstance(answers, list):
+        return
+    for answer in answers:
+        if not isinstance(answer, dict) or answer.get("decision") != "teach":
+            continue
+        node = doubts.get(str(answer.get("id")))
+        if not node or node.teaching_role != "review":
+            continue
+        refs = answer.get("sources")
+        if not isinstance(refs, list) or not 1 <= len(refs) <= 12:
+            continue
+        verified = {}
+        for item in refs:
+            if not isinstance(item, dict) or type(item.get("page")) is not int:
+                break
+            k = str(item.get("material_id")), item["page"]
+            quote = compact(str(item.get("quote", "")))
+            if (k not in pages or reference_only(pages[k]) or len(quote) < 4
+                    or quote not in compact(pages[k].text)
+                    or not any(r.material_id == k[0] and abs(r.page-k[1]) <= 1 for r in node.source_refs)):
+                break
+            verified[k] = item["quote"]
+        else:
+            if len(verified) != len(refs) or (len(node.source_refs) > 1 and
+                    not {key(r) for r in node.source_refs} <= verified.keys()):
+                continue
+            node.anchor = str(next(iter(verified.values())))[:180]
+            set_refs(node, [SourceRef(material_id=m, page=p) for m, p in verified])
+            node.teaching_reason = str(answer.get("reason", ""))[:240]
+            node.teaching_role = "lesson"
+
+
+def link_orphan_examples(definition):
+    """Recover only unique same-topic examples between siblings of one section."""
+    nodes = definition._nodes_by_id()
+    grouped = defaultdict(list)
+    for n in nodes.values():
+        if n.parent_id and can_teach(n):
+            for r in n.source_refs:
+                grouped[r.material_id].append((r.page, n))
+    for node in nodes.values():
+        if node.parent_id or node.level != "leaf" or not re.search(r"例题|练习|应用", node.title):
+            continue
+        for r in node.source_refs:
+            prior = [(p, n) for p, n in grouped[r.material_id] if 0 < r.page-p <= 2
+                     and _support(compact(node.title), compact(n.title)) >= 3]
+            after = {n.parent_id for p, n in grouped[r.material_id] if 0 < p-r.page <= 2}
+            owners = {n.parent_id for _, n in prior} & after
+            if len(owners) == 1:
+                node.parent_id = owners.pop()
+                break

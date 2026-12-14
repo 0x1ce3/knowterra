@@ -149,6 +149,8 @@ interface PracticeSet {
 }
 
 export interface KnowledgeNode {
+  teaching_role?: 'lesson' | 'container' | 'reference' | 'review' | null
+  teaching_reason?: string
   origin?: { project_id: string; node_id: string; revision: string }
   id: string
   title: string
@@ -363,7 +365,7 @@ export interface Project {
   cross_links?: CrossLink[]
   source_coverage?: { total: number; unmapped: SourceRef[] }
   regions: Region[]
-  edges: Array<{ source: string; target: string; label: string }>
+  edges: Array<{ source: string; target: string; label: string; relation?: string | null }>
   materials: MaterialSummary[]
   progress: Record<string, NodeProgress | undefined>
 }

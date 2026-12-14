@@ -430,6 +430,10 @@ class Node(BaseModel):
     id: Identifier
     title: ShortText
     summary: BodyText
+    # Containment and teachability are independent. None preserves legacy maps.
+    teaching_role: Literal["lesson", "container", "reference", "review"] | None = None
+    anchor: str = Field(default="", max_length=180)
+    teaching_reason: str = Field(default="", max_length=240)
     outline_headings: list[ShortText] = Field(default_factory=list, max_length=12)
     level: NodeLevel = "leaf"
     parent_id: Identifier | None = None
@@ -505,6 +509,7 @@ class Edge(BaseModel):
     source: Identifier
     target: Identifier
     label: ShortText
+    relation: Literal["prerequisite", "application", "parallel", "sequence", "related"] | None = None
 
 
 class ExplorationMap(BaseModel):
@@ -520,6 +525,7 @@ MAX_SPATIAL_DEPTH = 12
 
 
 class ProjectDefinition(BaseModel):
+    reference_pages: list[SourceRef] = Field(default_factory=list)
     generation_model: str | None = Field(default=None, max_length=120)
     hierarchy_version: Literal[1, 2] = 1
     map_fallback: Literal["depth", "capacity"] | None = None
@@ -652,6 +658,7 @@ WorldDefinition = ProjectDefinition
 class SourcePage(BaseModel):
     number: PageNumber
     text: str
+    printed_number: int | None = None
     visual_only: bool = False
     media: list[Literal["figure", "table", "formula", "unknown"]] = Field(default_factory=list)
 

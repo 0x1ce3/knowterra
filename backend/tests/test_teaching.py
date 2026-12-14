@@ -1,0 +1,145 @@
+"""Local regression contracts; no network, user database or course IDs."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from knowterra import model, lesson_generation as generation
+from knowterra.main import create_app
+from knowterra.schema import ProjectDefinition, SourcePage
+from knowterra.store import MaterialRecord, Store
+from knowterra.teaching import (apply_review, binding, classify, evidence_issue, reference_only,
+                                source_index, link_orphan_examples)
+from knowterra.teaching_repair import repair, rollback
+
+COVER = "数学分析三\n张老师\n某大学 数学学院\n2026年"
+BOOK = ["高斯公式\n计算封闭球面外侧通量", "Stokes公式\n光滑曲面边界方向服从右手系\n数学分析 1 / 2"]
+
+
+def materials(*pages):
+    return [MaterialRecord("m", "lesson.pdf", "pdf", [SourcePage(number=i, text=text)
+                                                      for i, text in enumerate(pages, 1)])]
+
+
+def target(i, title, number, **kwargs):
+    return dict(id=i, title=title, summary=title + "的主要内容", source_pages=[number],
+                source_refs=[dict(page=number, material_id="m")], **kwargs)
+
+
+def project(*nodes):
+    return ProjectDefinition.model_validate(dict(title="课程", description="课程目标", hierarchy_version=2,
+        regions=[dict(id="unit", title="学习内容", summary="单元", nodes=nodes)]))
+
+
+class TeachingTests(unittest.TestCase):
+    def test_teaching_first_page_and_plain_credits(self):
+        for s in (COVER, "目录\n1.1 图论\n1.2 树", "谢谢大家！", "主讲教师：王教授\n统计学"):
+            self.assertTrue(reference_only(SourcePage(number=1, text=s)), s)
+        for s in ("封面设计\n如何组织标题与署名？", "定义：连通图", COVER + "\n求解 x=4",
+                  "表示关系\n图解", "某大学 2026年\n例题：给定一棵树"):
+            self.assertFalse(reference_only(SourcePage(number=1, text=s)), s)
+        self.assertFalse(reference_only(SourcePage(number=1, text=COVER, visual_only=True)))
+        with patch.object(model, "complete") as call:
+            with self.assertRaisesRegex(model.ModelError, "正文"):
+                model.generate_project(model.Settings(url="https://unused.invalid", model="test"), materials(COVER))
+            call.assert_not_called()
+
+    def test_archival_coverage_and_teachable_parent(self):
+        data = project(target("a", "原理", 2, level="section", teaching_role="lesson"),
+                       target("b", "应用", 3, parent_id="a")).model_dump()
+        ms = materials(COVER, "原理与定义\n课件 1 / 2", "应用案例")
+        with patch.object(model, "complete", return_value=json.dumps(data)) as call:
+            cfg = model.Settings(model="deepseek-v4.1-flash-1017", url="https://api.modelarts-maas.com/openai/v1")
+            built = model.generate_project(cfg, ms)
+        self.assertEqual(call.call_count, 1)
+        self.assertFalse(call.call_args.args[0].disable_thinking)
+        self.assertEqual([p.page for p in built.reference_pages], [1])
+        self.assertEqual(ms[0].pages[1].printed_number, 1)
+        self.assertEqual(built._nodes_by_id()["a"].teaching_role, "lesson")
+
+    def test_exact_anchor_file_scope_cross_page_and_ambiguity(self):
+        n = project(target("s", "曲面", 1, anchor="边界方向服从右手系"))._nodes_by_id()["s"]
+        pages = source_index(materials(*BOOK))
+        self.assertEqual(binding(n, pages)[0], ("m", 2))
+        self.assertTrue(binding(n, {("m", 1):pages["m", 1], ("other", 2):pages["m", 2]})[1])
+        self.assertIsNone(binding(n, {**pages, ("m", 3):pages["m", 2]})[0])
+        n.source_refs.append(n.source_refs[0].model_copy(update={"page": 2}))
+        self.assertEqual(binding(n, pages), (None, ""))
+
+    def test_policy_blocks_unrelated_plan_before_preview_or_cache(self):
+        n = project(target("s", "Stokes公式", 1))._nodes_by_id()["s"]
+        issue = "本页标题为高斯公式，未出现 Stokes 公式"
+        self.assertTrue(evidence_issue(n, [issue]))
+        self.assertFalse(evidence_issue(n, ["Stokes公式将边界曲线积分转为曲面积分"]))
+        self.assertFalse(evidence_issue(n.model_copy(update={"title":"高斯与Stokes公式比较"}), [issue]))
+        settings = model.Settings(scripted_lessons=True)
+        with patch.object(generation, "complete", return_value='{"decision":"review","reason":"目标错配"}') as call:
+            with self.assertRaises(generation.TeachingConflict):
+                generation.generate_lesson(settings, "p", n, materials(BOOK[0]), {}, on_page_ready=self.fail)
+            self.assertEqual(call.call_count, 1)
+            with self.assertRaises(generation.TeachingConflict):
+                generation.generate_lesson(settings, "p", n, materials(COVER), {})
+            self.assertEqual(call.call_count, 1)
+
+    def test_review_requires_source_and_keeps_siblings(self):
+        p = project(target("a", "高斯", 1), target("s", "曲面", 1, anchor="虚构引文待核验"))
+        pages = source_index(materials(*BOOK))
+        doubts = classify(p, pages)
+        self.assertEqual(list(doubts), ["s"])
+        source = dict(material_id="m", page=2, quote="无关虚构文字")
+        answer = dict(id="s", decision="teach", sources=[source])
+        apply_review(doubts, pages, [answer])
+        self.assertEqual(doubts["s"].teaching_role, "review")
+        source["quote"] = "光滑曲面边界方向"
+        apply_review(doubts, pages, [answer])
+        self.assertEqual(doubts["s"].source_pages, [2])
+        self.assertEqual(doubts["s"].teaching_role, "lesson")
+
+    def test_orphan_only_when_neighbors_agree(self):
+        p = project(target("a", "运算", 1, level="section"),
+                    target("b", "常数运算", 2, parent_id="a"),
+                    target("c", "常数运算例题", 3), target("d", "总结", 4, parent_id="a"),
+                    target("e", "其他例题", 3))
+        link_orphan_examples(p)
+        self.assertEqual(p._nodes_by_id()["c"].parent_id, "a")
+        self.assertIsNone(p._nodes_by_id()["e"].parent_id)
+
+    def test_repair_dry_run_reopen_and_rollback(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "course.db"
+            store = Store(path, database_url="")
+            store.initialize()
+            p = project(target("intro", "课程导览", 1), target("topic", "原理", 2))
+            ms = materials(COVER, "原理及其应用")
+            pid = store.create_project(p, ms)
+            before = store.get_project(pid)["definition"]
+            self.assertEqual(repair(store, pid)["invalidated"], ["intro"])
+            self.assertEqual(store.get_project(pid)["definition"], before)
+            with store.connection() as db:
+                db.execute("INSERT INTO progress(project_id,node_id,explored) VALUES (?,?,1)", (pid, "intro"))
+            change = repair(store, pid, apply=True)
+            self.assertFalse(repair(store, pid, apply=True)["changed"])
+            self.assertNotIn("intro", store.progress(pid))
+            self.assertEqual(store.progress(pid), {})
+            with TestClient(create_app(model.Settings(database=path))) as client:
+                api = f"/api/projects/{pid}"
+                self.assertEqual(client.get(api + "/lesson-prefetch").json()["idle"], 1)
+                self.assertEqual(client.post(api + "/nodes/intro/lesson-job").status_code, 422)
+                self.assertEqual(client.post(api + "/nodes/topic/lesson-job").status_code, 503)
+            rollback(store, pid, change["revision"])
+            self.assertEqual(store.get_project(pid)["definition"], before)
+            self.assertTrue(store.progress(pid)["intro"]["explored"])
+
+    def test_queue_and_restart_exclude_archives_and_containers(self):
+        with TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "test.db", database_url="")
+            store.initialize()
+            p = project(target("intro", "课程导览", 1, teaching_role="reference"),
+                        target("a", "课程内容", 2, teaching_role="container", level="section"),
+                        target("b", "知识点", 2, teaching_role="lesson", parent_id="a"),
+                        target("c", "待核题", 3, teaching_role="review"))
+            pid = store.create_project(p, materials(COVER, "定义", "例题"), schedule_lessons=True)
+            self.assertEqual([r["node_id"] for r in store.load_lesson_jobs() if r["project_id"] == pid], ["b"])

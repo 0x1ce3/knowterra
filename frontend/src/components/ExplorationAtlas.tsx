@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { courseIndex, progressFor, routeSteps, type MapScope } from '@/lib/study-route'
+import { courseIndex, isTeachingTarget, progressFor, routeSteps, type MapScope } from '@/lib/study-route'
 import { Journey } from './Journey'
 import { Progress } from '@/components/ui/progress'
 import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, type KnowledgeNode,
@@ -70,7 +70,7 @@ function chapterScope(
     const descendants: KnowledgeNode[] = []
     const pending = [...(children.get(chapter) ?? [])]
     for (const node of pending) {
-      descendants.push(node)
+      if (isTeachingTarget(node)) descendants.push(node)
       pending.push(...(children.get(node.id) ?? []))
     }
     if (descendants.length) return { id: chapter, nodes: descendants }
@@ -80,7 +80,7 @@ function chapterScope(
   if (regionIds.length !== 1) return null
   const region = project.regions.find(item => item.id === regionIds[0])
   if (!region || region.nodes.some(node => !scope.ids.includes(node.id))) return null
-  return { id: region.id, nodes: region.nodes }
+  return { id: region.id, nodes: region.nodes.filter(isTeachingTarget) }
 }
 
 function ChapterPreparation({ projectId, chapterId, needsLessons }: {
@@ -439,7 +439,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const theme=realm && island ? themeAt(path.at(-2)!.id,current,island) : undefined
   const climate = island?.climate ?? forcedClimate
   const metrics = mapMetrics(current)
-  const overviewOnHud = new Set(scope.overviewIds.filter(id => !scope.visibleIds.includes(id)))
+  const overviewOnHud = new Set(scope.overviewIds.filter(id => !scope.visibleIds.includes(id) && isTeachingTarget(entries.get(id)!.node)))
   const nextId = route.nextByMap.get(current.id)
   const [arrival,setArrival] = useState<string>()
   const goTo = useCallback((id:string)=>{
@@ -899,7 +899,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
               </p>}
               {overviewOnHud.size > 0 && (
                 <div className="flex flex-wrap gap-2" aria-label="本层导览">
-                  {scope.overviewIds.map(id => {
+                  {[...overviewOnHud].map(id => {
                     const { node, region } = entries.get(id)!
                     return <Button key={id} size="sm" variant="outline" className="h-auto max-w-full flex-wrap py-1"
                       title={node.title} onClick={() => onOpenNode(node, region)}>

@@ -146,7 +146,9 @@ def audit(definition, unit, *, require_all):
     nodes = definition._nodes_by_id()
     filenames = {m.filename.casefold() for m, _ in index.values()}
     stems = {name.rsplit(".", 1)[0] for name in filenames}
-    claimed = set()
+    from .teaching import reference_only
+    archived = {(m.id, p.number) for m, p in index.values() if reference_only(p)}
+    claimed = archived.copy()
     used = {}
     known = {heading_key(s): s for s in unit.section_titles}
     detailed = set()
@@ -220,7 +222,7 @@ def audit(definition, unit, *, require_all):
         # listing it in the course introduction.
         for k, (mat, page) in index.items():
             pair = (mat.id, page.number)
-            if pair in detailed or pair not in claimed:
+            if pair in detailed or pair in archived or pair not in claimed:
                 continue
             if page.visual_only or re.search(r"(?m)^\s*(?:def \w+\(|#include|class \w+\s*[:{]|"
                                              r"(?:int|void|bool) \w+\s*\()|\\(?:frac|sum)\b", page.text):

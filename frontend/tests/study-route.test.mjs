@@ -4,6 +4,21 @@ import { studyOrder, reward, directions, courseIndex, progressFor, routeSteps, m
 
 const edge = (source, target, label='先修') => ({source,target,label})
 const chain = [edge('a','b'),edge('b','c')]
+test('teachable sections survive, pure references and unresolved targets stay off the route', () => {
+  const nodes = [
+    {id:'cover',title:'封面',level:'leaf',teaching_role:'reference'},
+    {id:'group',title:'知识点',level:'section',teaching_role:'container'},
+    {id:'exercise',title:'例题',level:'leaf',teaching_role:'lesson'},
+    {id:'rule',title:'公式',level:'section',teaching_role:'lesson'},
+    {id:'review',title:'待核',level:'leaf',teaching_role:'review'},
+  ]
+  const root = {id:'root',title:'知识点',node_ids:nodes.map(n=>n.id),children:[]}
+  const index = courseIndex(root,nodes)
+  assert.deepEqual(index.ids,['exercise','rule'])
+  const links=[{source:'rule',target:'exercise',relation:'prerequisite',label:'使用公式'}]
+  assert.deepEqual(routeSteps(index,links,{}).pending,['rule','exercise'])
+  assert.deepEqual(routeSteps(index,[{...links[0],relation:'parallel',label:'无先修'}],{}).pending,index.ids)
+})
 test('honour prerequisites, preserve course order on ties and skip learned nodes', () => {
   assert.deepEqual(studyOrder(['c','b','a'],chain,()=>false),['a','b','c'])
   assert.deepEqual(studyOrder(['c','b','a'],chain,id=>id==='a'),['b','c'])

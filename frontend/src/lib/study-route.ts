@@ -1,14 +1,19 @@
 import type { ExplorationMap, KnowledgeNode, NodeProgress } from './api'
 
-type Link = { source: string; target: string; label?: string }
+type Link = { source: string; target: string; label?: string; relation?: string | null }
+
+function prerequisite(link: Link) {
+  return link.relation ? link.relation === 'prerequisite' : link.label?.includes('先修')
+}
 
 // Stable course order breaks ties. A cycle is never a lock on a lesson.
 export function studyOrder(ids: string[], links: Link[], done: (id: string) => boolean) {
   const remaining = new Set(ids.filter(id => !done(id)))
   const degree = new Map<string,number>()
   const targets = new Map<string,string[]>()
-  for (const {source,target,label} of links) {
-    if (!label?.includes('先修') || source === target || !remaining.has(source) || !remaining.has(target)) continue
+  for (const link of links) {
+    const {source,target} = link
+    if (!prerequisite(link) || source === target || !remaining.has(source) || !remaining.has(target)) continue
     degree.set(target,(degree.get(target) ?? 0) + 1)
     if (!targets.has(source)) targets.set(source,[])
     targets.get(source)!.push(target)
@@ -43,7 +48,11 @@ export function directions<T extends { id: string; status: string; next?: boolea
   return { next, from: links(true).at(-1), to: links(false)[0] }
 }
 
-type AtlasNode = Pick<KnowledgeNode,'id'|'title'|'level'|'parent_id'>
+type AtlasNode = Pick<KnowledgeNode,'id'|'title'|'level'|'parent_id'|'teaching_role'>
+
+export function isTeachingTarget(node: Pick<KnowledgeNode,'teaching_role'>) {
+  return !node.teaching_role || node.teaching_role === 'lesson'
+}
 export type MapScope = {
   ids: string[]
   overviewIds: string[]
@@ -65,6 +74,7 @@ export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]) {
     const parentsHere=new Set(ids.map(id=>entries.get(id)?.parent_id))
     const overviewIds=direct.filter(id=>{
       const node=entries.get(id)!
+      if(node.teaching_role) return node.teaching_role==='container'
       return (node.level && node.level!=='leaf') ||
         (map.children.length>0 && node.title.trim()===map.title.trim() && (parentsHere.has(id)||!node.parent_id))
     })
@@ -72,7 +82,7 @@ export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]) {
     const hasChildren=children.length>0 || direct.some(id=>!overviewIds.includes(id))
     // Keep the first real owner if a legacy map repeats a reference.
     const visibleIds=(hasChildren ? direct.filter(id=>!overviewIds.includes(id)) : direct)
-      .filter(id=>!paths.has(id))
+      .filter(id=>!paths.has(id) && isTeachingTarget(entries.get(id)!))
     for (const id of visibleIds) if (!paths.has(id)) paths.set(id,path)
     const targets=[...new Set([...visibleIds,...children.flatMap(c=>c.targets)])]
     const scope={ids,overviewIds,visibleIds,targets}
@@ -105,8 +115,9 @@ export function routeSteps(index:ReturnType<typeof courseIndex>,links:Link[],pro
   const pending=studyOrder(index.ids,links,done)
   const order=[...pending,...index.ids.filter(done)]
   const prerequisites=new Map<string,Set<string>>()
-  for(const {source,target,label} of links){
-    if(!label?.includes('先修') || source===target || !index.paths.has(source) || !index.paths.has(target))continue
+  for(const link of links){
+    const {source,target} = link
+    if(!prerequisite(link) || source===target || !index.paths.has(source) || !index.paths.has(target))continue
     if(!prerequisites.has(target))prerequisites.set(target,new Set())
     prerequisites.get(target)!.add(source)
   }

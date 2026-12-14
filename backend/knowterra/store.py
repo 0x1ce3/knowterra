@@ -554,10 +554,11 @@ class Store:
                      if material.format == "pdf"],
                 )
             if schedule_lessons:
+                from .teaching import can_teach
                 db.executemany(
                     "INSERT INTO lesson_jobs (project_id, node_id) VALUES (?, ?)",
                     [(project_id, node.id) for region in definition.regions for node in region.nodes
-                     if not node.lesson and not node.blocks],
+                     if can_teach(node) and not node.lesson and not node.blocks],
                 )
         return project_id
 
@@ -652,7 +653,13 @@ class Store:
             summaries = []
             for row in rows:
                 data = json.loads(row["definition"])
-                node_count = sum(len(region.get("nodes", [])) for region in data.get("regions", []))
+                targets = {n["id"] for region in data.get("regions", []) for n in region.get("nodes", [])
+                           if n.get("teaching_role") in (None, "lesson")}
+                node_count = len(targets)
+                explored = row["explored_count"]
+                if explored and any(n.get("teaching_role") for region in data["regions"] for n in region["nodes"]):
+                    explored = sum(r["node_id"] in targets for r in db.execute(
+                        "SELECT node_id FROM progress WHERE project_id=? AND explored=1", (row["id"],)))
                 summaries.append({
                     "id": row["id"],
                     "title": row["title"],
@@ -660,7 +667,7 @@ class Store:
                     "created_at": row["created_at"],
                     "material_count": row["material_count"],
                     "node_count": node_count,
-                    "explored_count": row["explored_count"],
+                    "explored_count": explored,
                 })
             return summaries
 

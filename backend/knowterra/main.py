@@ -27,7 +27,7 @@ from .icons import resolve_node_icon
 from .lab import LabBlock
 from .ponder import resolve_node_ponder
 from .lab_generation import generate_lab, lab_kind
-from .lesson_generation import EvidencePlan, generate_lesson, generate_lesson_practice
+from .lesson_generation import EvidencePlan, TeachingConflict, generate_lesson, generate_lesson_practice
 from .lesson_queue import LessonQueue
 from .lesson_practice import feedback_for
 from .model import ROOT, ModelError, Settings, generate_project, source_window, tutor_answer
@@ -53,6 +53,7 @@ from .storage import AssetStorageError, LocalAssetStorage, create_asset_storage
 from .atlas_recipes import VERSION as ATLAS_VERSION, project_world
 from .traversal_course import TRAVERSAL_ID
 from .store import MaterialRecord, Store, tracks_transfer
+from .teaching import can_teach
 MAX_FILES_PER_PROJECT = MAX_PROJECT_REGIONS - 1  # One region is reserved for the course overview.
 PRACTICE_JOB_SUFFIX = "#practice"
 EXPERIMENT_JOB_SUFFIX = "#experiment"
@@ -68,7 +69,8 @@ def _exploration_overview(definition: ProjectDefinition, progress: dict, weak_co
         for node in region.nodes:
             chain = ancestry[node.id]
             for ancestor in chain:
-                descendants[ancestor.id].append(node.id)
+                if can_teach(node):
+                    descendants[ancestor.id].append(node.id)
             by_level = {item.level: {"id": item.id, "title": item.title, "level": item.level}
                         for item in [*chain, node] if item.level in {"domain", "chapter"}}
             scopes[node.id] = {**by_level, "region": {"id": region.id, "title": region.title, "level": "region"}}
@@ -76,9 +78,10 @@ def _exploration_overview(definition: ProjectDefinition, progress: dict, weak_co
     def rate(ids, flag):
         return sum(bool(progress.get(key, {}).get(flag)) for key in ids) / len(ids) if ids else 0.0
 
+    targets = [k for k, n in nodes.items() if can_teach(n)]
     summary = {
-        "overall_explored_rate": rate(nodes, "explored"),
-        "overall_mastered_rate": rate(nodes, "mastered"),
+        "overall_explored_rate": rate(targets, "explored"),
+        "overall_mastered_rate": rate(targets, "mastered"),
         "by_node": {
             node_id: {"explored_rate": rate(ids, "explored"), "mastered_rate": rate(ids, "mastered"),
                       "weak_count": sum(weak_counts.get(key, 0) for key in ids), "descendant_count": len(ids)}
@@ -189,6 +192,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for region in definition.regions:
             for node in region.nodes:
                 if node.id == node_id:
+                    if not can_teach(node):
+                        raise HTTPException(422, node.teaching_reason or "此处为分组或资料，请查看原文。")
                     return node, region
         raise HTTPException(404, "找不到这个知识卡片。")
 
@@ -278,6 +283,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if row["format"] == "custom":
             attached = {(ref["material_id"], ref["page"]) for region in data["regions"]
                         for node in region["nodes"] for ref in node["source_refs"]}
+            attached.update((r.material_id, r.page) for r in definition.reference_pages)
             indexed = [(item.id, page.number) for item in store.list_material_records(row["id"]) for page in item.pages]
             data["source_coverage"] = {
                 "total": len(indexed),
@@ -611,6 +617,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                      for candidate in group.nodes if candidate.id in neighbors
                                      and candidate.lesson and candidate.lesson.goal},
                 )
+            except TeachingConflict as error:
+                # A rejected plan has no safe preview. Persist the stop across prefetch/restart.
+                latest = get_project_row(project_id)
+                checked = definition_of(latest)
+                target = checked._nodes_by_id().get(node_id)
+                if (target and not target.lesson and target.source_refs == node.source_refs
+                        and (target.title, target.summary) == (node.title, node.summary)):
+                    target.teaching_role = "review"
+                    target.teaching_reason = str(error)[:240]
+                    store.update_definition(project_id, latest["definition"], checked)
+                raise HTTPException(error.status, str(error)) from error
             except ModelError as error:
                 raise HTTPException(error.status, str(error)) from error
         if operation:
@@ -625,7 +642,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             updated = definition_of(latest)
             target, _ = get_node(updated, node_id)
             current_lesson = target.lesson.model_dump_json() if target.lesson else None
-            if current_lesson != previous_lesson:
+            if current_lesson != previous_lesson or (node.title, node.summary, node.anchor) != (target.title, target.summary, target.anchor) or (
+                    target.source_refs and node.source_refs != target.source_refs):
                 return
             if target.lesson and target.lesson.generation_stats.withheld_pages:
                 # A legacy or invalidated checkpoint may have forced a fresh script.
@@ -809,7 +827,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.configured:
             lesson_queue.enqueue([
                 (project_id, node.id)
-                for region in definition.regions for node in region.nodes if not node.lesson and not node.blocks
+                for region in definition.regions for node in region.nodes
+                if can_teach(node) and not node.lesson and not node.blocks
             ])
 
     @app.post("/api/projects/{project_id}/lesson-prefetch", status_code=202)
@@ -825,6 +844,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         counts = dict.fromkeys(("idle", "queued", "running", "ready", "partial", "failed"), 0)
         for region in definition.regions:
             for node in region.nodes:
+                if not can_teach(node):
+                    continue
                 job = lesson_queue.jobs.get((project_id, node.id))
                 if job and job.state in {"queued", "running"}:
                     counts[job.state] += 1
@@ -839,7 +860,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def resolve_chapter(project_id: str, chapter_id: str):
         definition = definition_of(get_project_row(project_id))
         try:
-            return chapter_nodes(definition, chapter_id)
+            return [n for n in chapter_nodes(definition, chapter_id) if can_teach(n)]
         except KeyError as error:
             raise HTTPException(404, "找不到这个章节或区域。") from error
 
@@ -936,7 +957,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}/analytics")
     def project_analytics(project_id: str):
         definition = definition_of(get_project_row(project_id))
-        nodes = {node.id: node for region in definition.regions for node in region.nodes}
+        nodes = {node.id: node for region in definition.regions for node in region.nodes if can_teach(node)}
         learner_count, progress_by_node, wrong_counts, mistakes = store.class_analytics(project_id)
         by_node = defaultdict(list)
         for (key, _), (summary, _) in store.assessments(project_id, {k: n.lesson for k, n in nodes.items()}).items():

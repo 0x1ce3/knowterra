@@ -44,8 +44,20 @@ from .schema import (
 )
 from .store import MaterialRecord, Store
 
+from .teaching import REVISION, binding, can_teach, evidence_issue, source_index
+
 logger = logging.getLogger(__name__)
-EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
+
+EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2-" + REVISION
+
+
+class TeachingConflict(ModelError):
+    """Never turn rejected teaching targets into a fallback or a preview."""
+
+    def __init__(self, reason):
+        super().__init__("教学目标待核：" + reason, 422)
+
+
 # Invalidate generated output independently of the much more expensive source extraction.
 LESSON_VERSIONS = ("script-d4", "pages-d6", "checks-d4", "practice-d11")
 _CALL_STATS_LOCK = Lock()
@@ -85,7 +97,9 @@ text_lines 和 excerpt 与 source 同级。source 只写 material_id 和 page。
 只有确实收到相应页的图像才能提取纯图像事实，此时 text_lines 用 []、excerpt 用 null，detail 写明图上所见。
 如果事实出自直接给出的定义、理由或边界，才可加可选 formal_quotes:{definition,reason,boundary}，
 只填这条事实原文中有对应片段的字段，值必须逐字来自同一课件页。定义不超过 40 字。
-先修知识和可能的误区可以为空，并且不要冒充课件原文。"""
+先修知识和可能的误区可以为空，并且不要冒充课件原文。
+先核实证据能否支撑指定目标。若只有课程元信息、错题错页或证据不足，只返回 {"decision":"review","reason":"简述冲突"}，
+不编造新目标，不把错配改成辨析课。真实比较、反例和多页综合任务按原目标处理。"""
 
 # Reviewed transcriptions apply only to these exact course images.
 _SIBLING_DIAGRAM = ("tree-representation-slides", 16)
@@ -1736,7 +1750,7 @@ def _lesson_content_fingerprint(
         node.title,
         node.summary,
         node.level,
-        node.outline_headings, hierarchy_payload(node, hierarchy_context), chapter_context,
+        node.outline_headings, node.teaching_role, node.anchor, hierarchy_payload(node, hierarchy_context), chapter_context,
         separate_practice,
         list(source_to_digest.values()),
     ]
@@ -1817,6 +1831,11 @@ def generate_lesson(
     chapter_context: ChapterContext | None = None,
     bypass_cache: bool = False,
 ) -> Lesson:
+    if not can_teach(node):
+        raise TeachingConflict(node.teaching_reason or "本节点仅用于组织资料")
+    _, issue = binding(node, source_index(materials))
+    if issue and materials:
+        raise TeachingConflict(issue)
     if not settings.scripted_lessons:
         return _generate_lesson(settings, project_id, node, materials, neighbors, evidence_store=evidence_store,
                                 report_phase=report_phase, separate_practice=separate_practice,
@@ -1864,6 +1883,8 @@ def generate_lesson(
                                   report_phase=report_phase, separate_practice=separate_practice, stats=stats,
                                   neighbor_claims=neighbor_claims, hierarchy_context=hierarchy_context,
                                   on_page_ready=on_page_ready, chapter_context=chapter_context)
+    except TeachingConflict:
+        raise
     except (ModelError, ValueError, OSError) as error:
         record_block(stats, "写页", "课件证据、脚本或整节组装")
         reason = str(error) if isinstance(error, ModelError) else "课件证据或讲解未能组装。"
@@ -2000,6 +2021,8 @@ def _generate_lesson(
 
     if stats is not None and supports_maas_lesson_streaming(settings) and len(evidence) <= 3:
         extraction_prompt += joint_script_instruction(node.level)
+    if node.anchor:
+        task["建图原文短引"] = node.anchor
 
     def extract_plan():
         lines_by_source = {
@@ -2020,7 +2043,10 @@ def _generate_lesson(
         ]
         for attempt in range(2):
             try:
-                plan = EvidencePlan.model_validate(_decode_evidence(_complete_tiered(extraction_settings, messages, tier="strong", stats=stats)))
+                raw = _decode_evidence(_complete_tiered(extraction_settings, messages, tier="strong", stats=stats))
+                if raw.get("decision") in ("review", "reference", "mismatch", "insufficient"):
+                    raise TeachingConflict(str(raw.get("reason") or "缺少对应正文")[:180])
+                plan = EvidencePlan.model_validate(raw)
                 if len({fact.id for fact in plan.facts}) != len(plan.facts):
                     raise ValueError("Fact IDs must be unique")
                 for hook in image_hooks.values():
@@ -2071,6 +2097,7 @@ def _generate_lesson(
             try:
                 plan = EvidencePlan.model_validate_json(cached)
             except ValidationError:
+                cached = None
                 logger.warning("Ignoring invalid stored evidence for lesson %s/%s", project_id, node.id)
         logger.info("lesson_evidence %s project=%s node=%s signature=%s",
                     "hit" if plan is not None else "miss", project_id, node.id, input_signature)
@@ -2091,9 +2118,12 @@ def _generate_lesson(
             formal.images = [LessonImage(source=ref, caption="课件原图") for ref in refs
                              if (ref.material_id, ref.page) in images]
             return fallback
-        if evidence_store is not None:
-            evidence_store.save_lesson_evidence(project_id, node.id, input_signature, plan.model_dump_json())
-            logger.info("lesson_evidence write project=%s node=%s signature=%s", project_id, node.id, input_signature)
+    issue = evidence_issue(node, [fact.detail for fact in plan.facts], str((plan.proposal or {}).get("claim", "")))
+    if issue:
+        raise TeachingConflict(issue)
+    if evidence_store is not None and not cached:
+        evidence_store.save_lesson_evidence(project_id, node.id, input_signature, plan.model_dump_json())
+        logger.info("lesson_evidence write project=%s node=%s signature=%s", project_id, node.id, input_signature)
     if report_phase:
         report_phase("composition")
     if stats is not None:

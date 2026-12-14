@@ -3,6 +3,7 @@ import {
   CircleHelp, FileText, FolderKanban, FolderPlus, Trash2,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { isTeachingTarget } from '@/lib/study-route'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
@@ -142,7 +143,9 @@ export function AppSidebar({
                 <SidebarMenu>
                   {project.regions.map((region, regionIndex) => {
                     const tone = regionTone(regionIndex)
-                    const done = region.nodes.filter(node => project.progress[node.id]?.explored).length
+                    const targets = region.nodes.filter(isTeachingTarget)
+                    if (!targets.length) return null
+                    const done = targets.filter(node => project.progress[node.id]?.explored).length
                     const isOpen = activeRegionId ? activeRegionId === region.id : regionIndex === 0
 
                     return (
@@ -158,14 +161,14 @@ export function AppSidebar({
                               <Badge className={cn('size-2 shrink-0 rounded-full p-0', tone.dot)} />
                               <span className="truncate font-medium">{region.title}</span>
                               <span className="ml-auto flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
-                                {done}/{region.nodes.length}
+                                {done}/{targets.length}
                                 <ChevronRight className="size-3.5 transition-transform duration-200 group-data-[state=open]/collapsible:rotate-90" />
                               </span>
                             </SidebarMenuButton>
                           </CollapsibleTrigger>
                           <CollapsibleContent>
                             <SidebarMenuSub>
-                              {region.nodes.map(node => {
+                              {targets.map(node => {
                                 const progress = project.progress[node.id]
                                 const isSelected = activeNodeId === node.id
                                 return (
@@ -203,7 +206,10 @@ export function AppSidebar({
           <TabsContent value="materials" className="mt-0 min-h-0 flex-1 overflow-y-auto">
             {project.source_coverage && (
               <div className="space-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
-                <p>地图出处 {project.source_coverage.total - project.source_coverage.unmapped.length}/{project.source_coverage.total} 页</p>
+                <p>已归档 {project.source_coverage.total - project.source_coverage.unmapped.length}/{project.source_coverage.total} 页</p>
+                {project.regions.flatMap(region => region.nodes).filter(n => n.teaching_role === 'review').map(n =>
+                  <p key={n.id}>待核 · {n.title} · {n.teaching_reason}</p>
+                )}
                 {project.source_coverage.unmapped.length > 0 && (
                   <Collapsible>
                     <CollapsibleTrigger asChild>
