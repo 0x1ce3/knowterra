@@ -273,8 +273,18 @@ class Verification:
                 if score >= 2:
                     extras[key] = text[:1200]
                     material.append(extras[key])
+        # Distinguish the conventions needed to invoke a named rule from
+        # necessary conditions for an individual example to happen to agree.
+        check_scope = (
+                "先依据原文建立模型，再验证每条断言。原文的定义、约定与公式都是可用前提。"
+                "说按原公式使用必须满足其符号/方向约定，是使用要求；不等于声称所有偶然相等的实例必须满足约定。"
+                "积分反向、法向取反或交换顺序须按定义逐项算符号；同时反向两次要区分是作用于同一项还是等号两边。"
+                "若原文允许两个量相同也允许不同，仅已知其一时，尝试固定它并取两个不同的另一量。"
+                "两种都满足原文就证明不能直接认定另一量。无需原文重复写出该推论。"
+                "若原文足以唯一确定则相反。不要为未给出的推论补造独立假设。"
+            )
         challenge = (
-            "只审查待证断言。先按定义证明，再尝试推翻。严格保留句内前提和量词，不把条件外的输入当反例。"
+            check_scope + "只审查待证断言。先按定义证明，再尝试推翻。严格保留句内前提和量词，不把条件外的输入当反例。"
             "例如明确为正就不得取零。若命题是只有P才Q，必须尝试非P且Q，不能只验P且Q。"
             "有固定条件的结构化题已转换为正向推理，按假设推出结论，优先代数证明。只要定义加演算可证明就有支持，不要求原文另列该推论。证据引用定义原句。"
             "每项只检验该项给定的情形，其他要求都应满足。若称某种输入缺条件，须在原文中找出它违反的具体前提，否则拒绝。"
@@ -297,7 +307,8 @@ class Verification:
                  "独立检验最小反例，核查每个中间等式、量纲、定义域、奇点、正则性和推理方向。检查对象是否真的满足前提、是否漏掉边界或特殊情形、推导能否得出答案。只复述规则而未完成任务也不通过。")
         reason = "原文缺失、已有待核页或复核预算不足"
         if (not any(p.placeholder for p in screens) and self.settings.configured and any(material)
-                and self.stats.verification_calls < MAX_CALLS + int(application)):
+                and self.stats.verification_calls < MAX_CALLS + int(application) + (
+                    2 if claims and screens[0].kind in {"counter", "close"} else 0)):
             self.stats.verification_calls += 1
             self.stats.strong_model_calls += 1
             try:
@@ -306,7 +317,7 @@ class Verification:
                     # Keep the problem data for references to an earlier example.
                     payload = {"sources": material, "教学目标（仅辅助理解任务，不作证明）": goal,
                                "断言条数": len(claims), "待证断言": [proof_task(s) for s in claims]}
-                    if any(re.search(r"上述|该例|材料|第.{1,3}[份组项]|例[子题]|判[错断]|作答", c) for c in claims):
+                    if any(re.search(r"方向|约定|同时|日期|上述|该例|材料|第.{1,3}[份组项]|例[子题]|判[错断]|作答", c) for c in claims):
                         payload["页内情境（待核，不可作证据）"] = [dict(prose(s)) for s in screens]
                         check += ("虚构例题可以提供新输入，不必在课件中出现同一例子。只用原文规则独立验证例题。"
                                   "把学生如何作答与客观结论分开。例如本题要求先标注再比较，是操作步骤。"

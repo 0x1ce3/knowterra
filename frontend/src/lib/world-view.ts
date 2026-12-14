@@ -141,6 +141,7 @@ export function createWorld(
   renderer.toneMappingExposure = 1.31
   const camera = new T.OrthographicCamera(-10, 10, 10, -10, 0.1, 600)
   const scene = new T.Scene()
+  const air = new T.Fog(0x859cd4, 0, 1)
   const wildlife = starRay(scene)
   const floats = new Map<T.Group, ReturnType<typeof placeCoast>>()
   const controls = new OrbitControls(camera, canvas)
@@ -152,9 +153,9 @@ export function createWorld(
   controls.maxZoom = 7
   controls.zoomToCursor = true
   for (const [color, intensity, x, y, z] of [
-    [0xffebcc, 2.88, -5, 10, 7],
-    [0xffdb9e, 2.75, sunrise.x, sunrise.y, sunrise.z],
-    [0x87cfff, 1.25, -3, -6, 4],
+    [0xffefd8, 2.45, -5, 10, 7],
+    [0xffe1b0, 2.91, sunrise.x, sunrise.y, sunrise.z],
+    [0x88baff, 1.06, -3, -6, 4],
     [0xc8e8ff, 1.18, 7, 5, 4],
   ]) {
     const light = new T.DirectionalLight(color, intensity)
@@ -251,6 +252,9 @@ export function createWorld(
       : (width < 640 ? 118 : 76) * Math.max(1, home(true).zoom / camera.zoom)
     // Flatten perspective gradually as the globe meets the local orthographic camera.
     const distance = T.MathUtils.lerp(baseDistance, 175, horizon)
+    // Start at the orbit pivot so whichever coast rotates away recedes into blue.
+    air.near = distance - 1
+    air.far = distance + (width < 640 ? 54 : 26) + horizon * 160
     lens.aspect = width / height
     lens.fov = T.MathUtils.radToDeg(2 * Math.atan(height / (2 * scale * camera.zoom * distance)))
     lens.position.copy(camera.position).sub(controls.target).setLength(distance).add(controls.target)
@@ -1055,8 +1059,8 @@ export function createWorld(
     }
     if (immersive() && !overview) {
       const target = new T.Vector3(0, 0.34, 0.65)
-      const zoom = Math.min(width / 30.2, height / 18.3) / scale
-      return { target, eye: target.clone().add(new T.Vector3(15, 55, 85)), zoom }
+      const zoom = Math.min(width / 31.2, height / 20.8) / scale
+      return { target, eye: target.clone().add(new T.Vector3(15, 58, 85)), zoom }
     }
     if (clay) {
       if (realm) {
@@ -1503,7 +1507,9 @@ export function createWorld(
               : center + (cluster !== undefined ? extent * .61 : Math.min(34, extent * 0.18))
             : clay
               ? center - h / 2
-              : center + extent * (site.island && immersive() ? 0.289 : site.terrain ? 0.399 : 0.322)
+              : center + extent * (site.island && width >= 800
+                  ? (immersive() ? .244 : .294) + .064 * T.MathUtils.smoothstep(center / height, .4, .65)
+                  : site.terrain ? .399 : .322)
       let top = Math.max(4, Math.min(height - h - (immersive() ? 25 : 6), y))
       // Reserve both controls even when a foreground coast extends out of frame.
       if (outer && top + h > height - 158) left = Math.max(6, Math.min(left, width - w - 74))
@@ -1978,6 +1984,7 @@ export function createWorld(
     renderer.toneMappingExposure = (meadow && clay) || outer ? 0.87 : 1.31
     controls.minPolarAngle = outer ? 0.25 : clay ? 0.001 : 0.53
     controls.maxPolarAngle = outer ? 1.31 : 1.15
+    scene.fog = outer && query.get('weather') !== 'off' ? air : null
     dial.visible = outer && query.get('weather') !== 'off'
     if (clouds) clouds.group.visible = false
     if ((outer || profile) && query.get('weather') !== 'off') {
@@ -2011,7 +2018,7 @@ export function createWorld(
       sky.style.transition = reduce.matches ? '' : 'opacity 680ms ease, filter 680ms ease, scale 680ms ease'
       sky.hidden = !outer && !profile
       sky.style.opacity = outer ? '1' : realm ? '.66' : '.37'
-      sky.style.filter = outer ? 'brightness(.73) saturate(1.15)' : realm==='sanctuary' ? 'hue-rotate(54deg)' : realm ? 'hue-rotate(-30deg)' : ''
+      sky.style.filter = outer ? 'brightness(.62) saturate(.86)' : realm==='sanctuary' ? 'hue-rotate(54deg)' : realm ? 'hue-rotate(-30deg)' : ''
     }
 
     if (clay) void loadGround(epoch)

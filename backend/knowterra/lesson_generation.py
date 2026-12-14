@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d21", "practice-d18")
+LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d22", "practice-d19")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1400,8 +1400,6 @@ def _repair_practice_question(
                 rewrite = attempt <= (1 if focus else 2)
                 action = "重写此题" if rewrite else "丢弃此题，补一道不同的新题"
                 cfg = _quiz_settings(settings, tier="fast")
-                if attempt == 2 and focus == "情境迁移" and supports_maas_lesson_streaming(settings):
-                    cfg = replace(cfg, disable_thinking=False)
                 response = decode_object(_practice_call(cfg, [
                     {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"
                      + (_TRANSFER_TASK if focus == "情境迁移" else "")},
@@ -1409,7 +1407,9 @@ def _repair_practice_question(
                         **({"上次草稿": draft, "拒绝原因": last_reason,
                             **({"逐项核题": verdicts} if verdicts is not None else {})} if rewrite else {
                             "已废弃的题干": original.get("question") if isinstance(original, dict) else None,
-                            "补题要求": "另选一个明确的输入，询问一个确切结果，别沿用已废弃的问法。",
+                            "拒绝原因": last_reason,
+                            "补题要求": "选择另一个职业任务，沿用课内核心约束，别重复已废弃的输入或问法。" if focus == "情境迁移" else
+                                        "另选一个明确的输入，询问一个确切结果，别沿用已废弃的问法。",
                         }),
                         "主张": goal, "可回跳讲解": allowed_pages, "建议能力": focus,
                     }, ensure_ascii=False)},
@@ -1542,8 +1542,6 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
         try:
             cfg = _quiz_settings(replace(practice_settings, review_timeout=min(settings.review_timeout or 90, 90)),
                                  tier="strong")
-            if use_streaming and replacement and attempt == 2:
-                cfg = replace(cfg, disable_thinking=False)
             reply = parallel_draft() if use_streaming and not replacement else decode_object(_practice_call(
                 cfg, messages, stats, "assembly",
             ))

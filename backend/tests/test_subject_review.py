@@ -105,3 +105,21 @@ class SubjectReview(unittest.TestCase):
             with self.assertRaises(gen.ModelError):
                 gen._author_call(cfg, [], stats)
             self.assertEqual(call.call_count, 1)
+
+    def test_transfer_checks_the_physical_object_and_quantifier(self):
+        from knowterra.lesson_derivations import application_error
+        bad = [
+            ("完整封口的检测膜罩住从地面到天花板的玻璃柜", "内部有空洞，所以无法收拢"),
+            ("测量厚度沿路线前进方向的分量", "方向分量可以累加"),
+            ("这条曲线的环流量是零", "环流量为0才可推断内部无旋涡"),
+        ]
+        good = [
+            ("完整封口的检测膜罩住悬浮在舱内的玻璃柜", "内部有空洞，所以无法收拢"),
+            ("测量厚度梯度沿路线前进方向的分量", "方向分量可以累加"),
+            ("这条曲线的环流量是零", "环流量为0不能说明内部无旋涡"),
+            ("区域内任意闭路环流量都为零", "环流量为零说明内部无旋"),
+        ]
+        for stem, explanation in bad:
+            self.assertTrue(application_error(stem, explanation), stem)
+        for stem, explanation in good:
+            self.assertFalse(application_error(stem, explanation), stem)

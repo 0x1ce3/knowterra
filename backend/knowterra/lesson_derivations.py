@@ -69,6 +69,18 @@ def topology_error(stem, answer):
 
 def application_error(stem, explanation):
     """Reject explicit mismatches even if both a writer and a solver chose the same key."""
+    if (re.search("闭曲面|封口|封闭曲面|包住|罩住", stem)
+            and re.search("地面到天花板|贯穿两端|贯穿整个|两端通向外部", stem)
+            and re.search("不能收|无法收|封闭内腔|空洞|不能缩|无法缩", explanation)
+            and not re.search("不能等同|并非|不能包|不可能包|不是封闭|无法包", explanation)):
+        return "先核对完整曲面能否包住接触外边界的障碍。不能将贯通障碍当成封闭内腔。"
+    if re.search(r"(?:厚度|温度|高度|浓度)(?:沿.{0,15}方向的)?(?:切向|法向|向量)?分量", stem):
+        return "标量没有方向分量。需要明确记录的是梯度、通量密度或另一个向量。"
+    if (re.search(r"环流量|环量|沿闭合.{0,8}累[加积]", stem)
+            and not re.search("每条|任意一?条|所有闭|任意闭|任意光滑", stem)
+            and re.search(r"(?:环流量|环量|环流积分)(?:为|等于|是|=)(?:0|零).{0,8}?(?:可推|就能|说明|可知|意味着|能断定|则必|则可).{0,10}(?:无旋|旋度为零|旋度处处为零)", explanation)
+            and not re.search(r"(?:不能|不足以|无法|不可|并不|不说明|不能仅).{0,18}(?:无旋|旋度)", explanation)):
+        return "单条闭路环流为零不能推出局部处处无旋。检查量词，正负贡献可能抵消。"
     if (re.search(r"甲.{0,100}乙", stem) and re.search(r"(?:应当|应该|应|只能|应当只能)采用哪套方案", stem)
             and re.search(r"数值相等|两者等价|结果相同|两者相等", explanation)):
         return "方案等值却要求唯一选择，需补全排除另一方案的约束。"

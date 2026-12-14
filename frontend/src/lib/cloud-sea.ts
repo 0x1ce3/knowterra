@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { skyReefs } from './sky-reefs'
 import { seeded, tau } from '../asset-lab/parts'
 
 // Keep the same amber key direction on the islands and the cloud tops.
@@ -7,6 +8,8 @@ export const sunrise = new T.Vector3(-2, 6, -5)
 export function cloudSea(seed: number) {
   const random = seeded(seed ^ 0x92ae1)
   const group = new T.Group()
+  const reefs=skyReefs(seed,sunrise)
+  group.add(reefs)
   const formations: T.InstancedMesh[] = []
   function batch(geometry: T.BufferGeometry) {
     const transforms: T.Matrix4[] = []
@@ -39,10 +42,10 @@ export function cloudSea(seed: number) {
             vec3 N=normalize(n);
             float light=dot(N,sun);
             float dawn=smoothstep(-.7,1.,dot(normalize(world.xz),normalize(sun.xz)));
-            vec3 shade=mix(vec3(.065,.09,.32),vec3(.24,.18,.50),dawn);
+            vec3 shade=mix(vec3(.12,.2,.39),vec3(.32,.32,.58),dawn);
             vec3 c=shade+vec3(.18,.21,.28)*max(0.,light);
             c=mix(c,vec3(.66,.73,1.),smoothstep(.9,3.8,world.y+N.y)*.54);
-            float veil=.46*smoothstep(-11.,0.,world.y);
+            float veil=.33*smoothstep(-11.,0.,world.y);
             gl_FragColor=vec4(c*veil,veil);
           }`,
       })
@@ -134,7 +137,7 @@ export function cloudSea(seed: number) {
         vec3 c=mix(vec3(.24,.19,.65),vec3(.16,.81,.88),pole);
         c=mix(c,vec3(.92,.65,1.),smoothstep(.43,.88,d)*.83);
         c+=rim*.37;
-        gl_FragColor=vec4(c,clamp((cloud*.96+rim*.4)*(.38+.62*drift),0.,.78));
+        gl_FragColor=vec4(c,clamp((cloud*.65+rim*.27)*(.38+.62*drift),0.,.78));
       }
     `,
   })
@@ -148,9 +151,9 @@ export function cloudSea(seed: number) {
     for (let k = -2; k <= 2; k++) {
       const h = 9 + random() * 6 - Math.abs(k) * 1.7
       peaks.add(
-        42 * Math.cos(a) - Math.sin(a) * k * 2.3,
+        32 * Math.cos(a) - Math.sin(a) * k * 2.3,
         -12 + h / 2,
-        42 * Math.sin(a) + Math.cos(a) * k * 2.3,
+        32 * Math.sin(a) + Math.cos(a) * k * 2.3,
         5.5,
         h,
         3,
@@ -166,6 +169,8 @@ export function cloudSea(seed: number) {
       time.value = now
     },
     dispose() {
+      reefs.geometry.dispose()
+      reefs.material.dispose()
       sheet.dispose()
       haze.dispose()
       noise.dispose()

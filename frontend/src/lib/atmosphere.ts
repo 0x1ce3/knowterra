@@ -196,12 +196,12 @@ export function atmosphere(
         style=5.;
         float fog=(1.-coverage)*(stage==0.?1.:.68);
         float arc=-a+.046*time+climate*1.35;
-        float radius=14.1-3.45*fog+2.7*(b-.5);
-        p=vec3(radius*cos(arc),.65+1.18*fog+1.2*c+.38*sin(time*.51-a),.84*radius*sin(arc));
+        float radius=14.65-1.15*fog+2.7*(b-.5);
+        p=vec3(radius*cos(arc),-.84+.6*fog+1.35*c+.45*sin(time*.51-a),.84*radius*sin(arc));
         angle=.12*sin(a+time*.27);
         // Cloud banks are landscape-scale even at the distant particle LOD.
-        shape=vec2(5.6+2.7*c,1.58+1.25*b)*(.74+.36*fog)*(particleScale<.5?1.16:1.);
-        glow=fog*(.43+.15*b)*(particleScale<.5?1.:.66);
+        shape=vec2(5.6+2.7*c,1.58+1.25*b)*(.74+.36*fog)*(particleScale<.5?.89:.93);
+        glow=fog*(.43+.15*b)*(particleScale<.5?.61:.48);
       }else if(c<.15&&stage>=3.){
         style=6.;
         p=vec3(8.*cos(a+t*.27),3.+1.8*b+.62*sin(t*2.),6.8*sin(a+t*.27));

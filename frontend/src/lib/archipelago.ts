@@ -120,10 +120,14 @@ export function islandPosition(i: number, n: number, narrow: boolean, seed: numb
       const offset = x < 0 ? -1 : 1
       z += offset * (z < 0 ? 1.38 : .82)
       y -= offset * (z < 0 ? .42 : .28)
-      x += z * .065
+      // Widen the channel, lift the skyline and stagger the two foreground rims.
+      // Keep the learning order and coast slots independent of the camera.
+      x += z * .105
+      y += z < 0 ? .68 - offset*.24 : -.32 + offset*.16
+      z += z < 0 ? -.65 : .18
     } else if (n === 3) {
       z += (i - 1) * 1.1
-      y += (1 - i) * .42
+      y += i === 1 ? 1.4 : (1 - i) * .63
     }
   }
   return new T.Vector3(x, y, z).applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
