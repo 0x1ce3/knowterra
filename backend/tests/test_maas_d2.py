@@ -10,6 +10,34 @@ from test_semantic_outline import deck, draft, node
 
 
 class LiveRegressions(TestCase):
+    def test_page_rate_limit_backs_off_once_without_replacing_the_prompt(self):
+        from backend.knowterra import lesson_generation as gen
+        ref = model.SourceRef(material_id="slides", page=3)
+        n = model.Node(id="storage", title="位置", summary="定位结点。", source_refs=[ref])
+        script = gen.LessonScript.model_construct(claim="核对位置。", next_node_id=None)
+        beat = Beat(action="hook", purpose="独立求和。", source_refs=[ref])
+        draft = json.dumps(dict(title="求和", introduction="先把两个位置编号相加。", fact_ids=[],
+                           blocks=[dict(type="text", title="纸上的编号", text="写出编号 3 和 4。")]))
+        busy = model.ModelError("busy", 429)
+        for second in (busy, draft):
+            stats = gen.LessonGenerationStats()
+            with patch.object(gen, "sleep") as wait, patch.object(gen, "complete", side_effect=[busy, second]) as call:
+                page = gen.generate_page(model.Settings(), n, script, beat, None, number=1, sources=[],
+                    facts=[], snippets={("slides", 3): "位置编号可用整数表示。"}, images={}, neighbors={},
+                    prior=[], review_flags=[], stats=stats)
+            wait.assert_called_once_with(5)
+            self.assertEqual(call.call_count, 2)
+            self.assertEqual(call.call_args_list[0], call.call_args_list[1])
+            self.assertEqual(page.placeholder or page.degraded, second is busy)
+
+    def test_bottom_gap_claim_uses_direction(self):
+        from backend.knowterra.lesson_generation import _complete_tree_claim
+        claim = "底层结点数相同不够，只要底层右侧出现空缺、左侧留空，就不是完全二叉树。"
+        self.assertIn("空位右边还有结点", _complete_tree_claim(claim, "完全二叉树"))
+        self.assertIn("空位右边还有结点", _complete_tree_claim("若最后一层的右端有空位则不是完全二叉树", "完全二叉树"))
+        valid = "底层右侧允许出现空缺。"
+        self.assertEqual(valid, _complete_tree_claim(valid, "完全二叉树"))
+
     def test_labelled_denominator_keeps_the_numerator(self):
         from backend.knowterra.lesson_checks import arithmetic
         for expression in ["面积52/总数80", "面积52÷总人数80", "52 / 总面积 80"]:

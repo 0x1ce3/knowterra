@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from threading import Lock
-from time import monotonic
+from time import monotonic, sleep
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
@@ -47,7 +47,7 @@ from .store import MaterialRecord, Store
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d3", "pages-d4", "checks-d3", "practice-d6")
+LESSON_VERSIONS = ("script-d3", "pages-d5", "checks-d3", "practice-d7")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -751,6 +751,16 @@ def _restore_tree_walk(page, title, facts):
         page.blocks.append(block)
 
 
+def _complete_tree_claim(claim, goal):
+    # A trailing gap alone is legal. Avoid describing that condition as a
+    # counterexample when the actual illustration also has an earlier gap.
+    if ("完全二叉树" in goal and "完全二叉树" in claim
+            and re.search(r"(?:只要|如果|若)(?:底层|最后一层)(?:的)?右(?:侧|端|边)(?:出现|有|存在)?"
+                          r"(?:空缺|空位|留空)(?:[、，,]左侧留空)?[，,]?(?:就|则)?(?:不是|不属于)完全二叉树", claim)):
+        return "底层结点数相同还不够。右端可以留空，但若空位右边还有结点，就不是完全二叉树。"
+    return claim
+
+
 def _normalize_amplitude_claim(claim, goal):
     if ("归一化" in goal and ("波函数" in goal or "ψ" in goal.lower()) and
             "唯一确定" in claim and re.search(r"(?<![a-zA-Z])A(?![a-zA-Z])", claim)
@@ -899,6 +909,8 @@ def generate_page(
     def accept_draft(draft: dict, fixes: list[str] | None = None) -> LessonPage:
         if beat.action == "hook" and isinstance(draft.get("claim"), str):
             draft = {**draft, "claim": _normalize_amplitude_claim(draft["claim"], script.claim)}
+        if beat.action == "counter" and isinstance(draft.get("claim"), str):
+            draft = {**draft, "claim": _complete_tree_claim(draft["claim"], script.claim)}
         screens, before, after, flags, oversized = prepare_page_screens(
             draft, beat, number, script.next_node_id, snippets, images, node=node, goal=script.claim,
             prior=prior, neighbors=neighbors, neighbor_claims=neighbor_claims,
@@ -932,6 +944,9 @@ def generate_page(
         except ModelError as error:
             reason = "模型服务暂不可用"
             record_block(stats, "写页", reason)
+            if error.status == 429 and attempt == 0:
+                sleep(5)
+                continue
             if error.status not in {503, 504} or budget_rewrite_used:
                 break
         except (ValueError, TypeError) as error:

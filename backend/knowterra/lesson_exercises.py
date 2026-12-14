@@ -312,8 +312,8 @@ def executable_groups(pages, goal):
                 if not 8 <= len(quote) <= 160 or re.search("错误|误以为|并非|有人说|误区|不能认为", quote):
                     continue
                 if ("完全二叉树" in goal and "完全二叉树" in quote
-                        and re.search(r"除(?:了)?(?:可能的)?(?:最后一层|底层)外.{0,9}(?:全满|填满)", quote)
-                        and re.search(r"(?:最后一层|底层).{0,10}(?:全部靠左|左对齐|从左到右连续)", quote)):
+                        and re.search(r"除(?:了)?(?:可能的)?(?:最后一层|底层|第\s*d\s*[-−]\s*1\s*层)外.{0,9}(?:全满|填满)", quote)
+                        and re.search(r"(?:最后一层|底层).{0,10}(?:全部靠左|靠左连续|左对齐|从左到右连续)", quote)):
                     return _complete_tree(page, quote)
                 if (("区间" in goal or "概率密度" in goal) and "概率" in quote
                         and ("概率密度" in quote or re.search(r"[|∣]²|[|∣]\^\{?2", quote))
