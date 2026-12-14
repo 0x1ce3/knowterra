@@ -11,6 +11,8 @@ export interface Frame {
   phase?: FramePhase
   pointer?: string | null
   output: string[]
+  path?: string[]
+  returnedFrom?: string
   pending?: string[]
   heights?: Record<string, number>
   lists?: Array<{ name: string; values: string[] }>
@@ -31,15 +33,17 @@ export function ordered({ root, children }: Tree, order: Order) {
 
 export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leaves' | 'height' | 'expression', labels: Record<string, string>) {
   const frames: Frame[] = []
+  const path: string[] = []
   const output: string[] = []
   const heights: Record<string, number> = {}
   const label = (node: string) => Object.hasOwn(labels, node) ? labels[node] : node
   const push = (node: string, action: string, phase?: Frame['phase']) =>
-    frames.push({ node, action, phase, output: [...output], heights: { ...heights } })
+    frames.push({ node, action, phase, path: [...path], output: [...output], heights: { ...heights } })
   function visit(node: string | null): number {
     if (node === null) return 0
     const [left, right] = tree.children[node]
     const named = label(node)
+    path.push(node)
     const operator = mode === 'expression' && (left !== null || right !== null)
     const preorder = (mode === 'orders' || mode === 'expression') && order === 'pre'
     push(node, mode === 'leaves' ? `进入 ${named}，检查左右孩子是否都为空。` : preorder ? `进入 ${named}。下一步先输出当前结点，再处理它的左子树。` :
@@ -58,7 +62,12 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
     }
     const l = visit(left)
     if ((mode === 'orders' || mode === 'expression') && order === 'in') output.push(named)
-    push(node, `左树处理完毕，回到 ${named}。${(mode === 'orders' || mode === 'expression') && order === 'in' ? '此时输出它。' : ''}`, 'after_left')
+    const returned = left === null ? '左孩子为空' : `从 ${label(left)} 返回 ${named}`
+    const resume = preorder
+      ? `${named} 进入时已输出，返回后接着处理右子树，输出不变。`
+      : (mode === 'orders' || mode === 'expression') && order === 'in' ? `现在输出 ${named}。` : '继续处理右子树。'
+    push(node, `${returned}。${resume}`, 'after_left')
+    if (left !== null) frames[frames.length - 1].returnedFrom = left
     const r = visit(right)
     const height = Math.max(l, r) + 1
     if (mode === 'height') {
@@ -69,6 +78,7 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
       if (mode === 'expression' && order === 'in' && operator) output.push(')')
       push(node, `从 ${named} 返回。${(mode === 'orders' || mode === 'expression') && order === 'post' ? '两侧已完成，现在输出它。' : ''}`, 'finish')
     }
+    path.pop()
     return height
   }
   visit(tree.root)

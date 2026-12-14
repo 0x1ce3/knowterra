@@ -730,10 +730,3 @@
 @media (min-width: 64rem) {
   .terra-sanctum-backdrop[data-fullscreen][data-tutor-open] { padding-inline-end: 26rem; }
 }
-
-@media (min-width: 72rem) {
-  .terra-sanctum-backdrop[data-fullscreen]:not([data-tutor-open]) .terra-binary-workspace {
-    grid-template-columns: minmax(13rem, 1fr) minmax(0, 2fr);
-    align-items: start;
-  }
-}

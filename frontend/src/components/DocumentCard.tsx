@@ -36,7 +36,8 @@ interface DocumentCardProps {
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
-export function DocumentSection({ block, onLine, codeText, firstLine, onPredictionAnswered }: {
+export function DocumentSection({ block, onLine, codeText, firstLine, onPredictionAnswered, entry }: {
+  entry?: { step: number }
   block: Block
   onLine?: (line: number | null) => void
   codeText?: string
@@ -50,7 +51,7 @@ export function DocumentSection({ block, onLine, codeText, firstLine, onPredicti
       content = <GenericLab lab={block} />
       break
     case 'binary-traversal':
-      content = <BinaryTraversal block={block} onLine={onLine} codeText={codeText} firstLine={firstLine} />
+      content = <BinaryTraversal block={block} onLine={onLine} codeText={codeText} firstLine={firstLine} entry={entry} />
       break
     case 'prediction':
       content = <PredictionExercise prediction={block} onAnswered={onPredictionAnswered} />

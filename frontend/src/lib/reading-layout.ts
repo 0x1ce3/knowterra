@@ -1,4 +1,52 @@
 import type { Block, LessonPage } from './api'
+import type { Frame } from './binary-traversal'
+
+// A source-page match alone is not enough if there are two different exercises on it.
+export function pairedTraversal(page: LessonPage, pages: LessonPage[]) {
+  if (page.placeholder || page.degraded || page.sources?.length !== 1) return
+  const ref = page.sources[0]
+  const matches = (s: typeof ref) => s.material_id === ref.material_id && s.page === ref.page
+  const related = pages.filter(p => !p.placeholder && !p.degraded && p.sources?.length === 1 && matches(p.sources[0]))
+  const labs = related.flatMap(p => p.blocks.flatMap(block =>
+    block.type === 'binary-traversal' && block.mode === 'orders' ? [{ page: p, block }] : []))
+  if (labs.length !== 1) return
+  const { page: lab, block } = labs[0]
+  if (Object.keys(block.labels ?? {}).length || !lab.code || !matches(lab.code.source)) return
+  const images = related.flatMap(p => p.images.filter(image => matches(image.source)))
+  return { lab, block, code: lab.code, image: images.length === 1 ? images[0] : undefined }
+}
+
+export function matchWalk(steps: Array<{ title:string; text:string }>, frames: Frame[]) {
+  const result: Frame[] = []
+  let previous = -1
+  for (const step of steps) {
+    const id = step.title.match(/(?:回到|返回到?|进入|在|访问|输出)\s*([A-Za-z]\d*)\b/)?.[1]
+    if (!id) return
+    const phase = /回到|返回/.test(step.title) ? 'after_left' : 'visit'
+    const index = frames.findIndex(f => f.node === id && f.phase === phase)
+    if (index <= previous) return
+    const frame = frames[index]
+    const sequence = step.text.match(/输出(?:栏)?(?:仍是|变成|为|是|仍为)\s*([A-Za-z]\d*(?:\s+[A-Za-z]\d*)*)\b/)
+    if (!sequence || sequence[1].split(/\s+/).join(' ') !== frame.output.join(' ')) return
+    if (phase === 'after_left' && !frame.returnedFrom) return
+    result.push(frame)
+    previous = index
+  }
+  return result
+}
+
+export function derivation(page: LessonPage) {
+  const blocks = page.blocks
+  if (page.placeholder || page.degraded || !blocks.some(b => b.type === 'formula') ||
+      blocks.some(b => !['text', 'formula', 'steps'].includes(b.type))) return
+  const items: Block[] = []
+  for (const block of blocks) {
+    if (block.type === 'steps') {
+      block.steps.forEach(s => items.push({ type:'text', title:block.title + ' · ' + s.title, text:s.text }))
+    } else items.push(block)
+  }
+  return items.length > 1 ? items : undefined
+}
 
 // Only replace a standalone, unambiguous two-branch example. Longer diagrams
 // and accompanying prose keep their original code fence and whitespace.

@@ -10,10 +10,13 @@ import { ordered, reconstruct, recursiveFrames, waitingFrames, type Order, type 
 import { lineLabel, traversalLines } from '@/lib/lesson-media'
 import { PredictionPrompt } from './PredictionPrompt'
 import { StepControls } from './labs/StepControls'
+import { TreeSketch } from './TreeSketch'
+import { treeSketch } from '@/lib/reading-layout'
 
 type TraversalBlock = Extract<Block, { type: 'binary-traversal' }>
 
-function TreeDiagram({ tree, active, visible, labels, heights }: {
+function TreeDiagram({ tree, active, visible, labels, heights, path }: {
+  path?: string[]
   tree: Tree; active: string; visible?: Set<string>; labels: Record<string, string>; heights?: Record<string, number>
 }) {
   const container = useRef<HTMLDivElement>(null)
@@ -68,16 +71,18 @@ function TreeDiagram({ tree, active, visible, labels, heights }: {
       id, position,
       sourcePosition: Position.Bottom, targetPosition: Position.Top,
       data: { label: show ? (height === undefined ? label : `${label} · 高 ${height}`) : '？' },
-      style: { width: 74, padding: 6, borderColor: id === active ? 'var(--primary)' : 'var(--border)',
+      style: { width: 68, padding: 6, fontSize: 16, fontWeight: 600, borderColor: path?.includes(id) || id === active ? 'var(--primary)' : 'var(--border)',
         background: id === active ? 'var(--primary)' : 'var(--card)',
         color: id === active ? 'var(--primary-foreground)' : 'var(--foreground)',
         opacity: show ? 1 : 0.45 },
     }
   })
   return (
-    <div ref={container} className="terra-binary-diagram nodrag nowheel h-64 rounded-lg border bg-muted/20" aria-label="程序生成的树图">
+    <div ref={container} className="terra-binary-diagram nodrag nowheel h-[clamp(16rem,35dvh,24rem)] rounded-lg border bg-gradient-to-b from-indigo-50/60 to-card" aria-label="程序生成的树图">
       <ReactFlow nodes={nodes} edges={layout.links.map(edge => ({
         ...edge, hidden: Boolean(visible && !visible.has(edge.target)),
+        ...(path?.includes(edge.target) ? { style: { stroke: 'var(--primary)', strokeWidth: 3 },
+          markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--primary)' } } : {}),
       }))} fitView minZoom={0.25} maxZoom={1.4} panOnDrag={false} zoomOnScroll={false}
         zoomOnPinch={false} zoomOnDoubleClick={false} preventScrolling={false} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} />
     </div>
@@ -96,7 +101,8 @@ const instructions: Record<TraversalBlock['mode'], string> = {
 
 const split = (text: string) => text.trim().split(/[\s,，]+/).filter(Boolean)
 
-export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
+export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
+  entry?: { step: number }
   block: TraversalBlock
   onLine?: (line: number | null) => void
   codeText?: string
@@ -105,9 +111,19 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
   const base = useMemo(() => ({ root: block.root, children: block.children }), [block.root, block.children])
   const startOrder = block.mode === 'reconstruct' && block.default_order !== 'post' ? 'pre' : block.default_order ?? 'pre'
   const [order, setOrder] = useState<Order>(startOrder)
-  const [compact, setCompact] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
-    navigator.hardwareConcurrency <= 4 || Object.keys(base.children).length > 24)
+  const [compact, setCompact] = useState(() => Object.keys(base.children).length > 24)
   const [swapped, setSwapped] = useState(false)
+  const board = useRef<HTMLDivElement>(null)
+  const [narrow, setNarrow] = useState(false)
+  useEffect(() => {
+    const el = board.current
+    if (!el) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 0) setNarrow(entry.contentRect.width < 500)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   const [index, setIndex] = useState(0)
   const [answer, setAnswer] = useState<number | null>(null)
   const [input, setInput] = useState(() => ordered(base, startOrder).join(' '))
@@ -141,10 +157,19 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
   const phase = frame?.phase
   const awaiting = atCheckpoint && answer === null
   const codeLine = phase && !awaiting ? lines[phase] ?? null : null
-  const currentCode = codeLine === null ? undefined : codeText?.split('\n')[codeLine - 1]?.trim()
   useEffect(() => {
     onLine?.(codeLine)
   }, [codeLine, onLine])
+  useEffect(() => {
+    if (!entry) return
+    setSwapped(false)
+    setOrder(startOrder)
+    setAnswer(null)
+    const stop = block.prediction
+    const target = stop ? recursiveFrames(base, startOrder, 'orders', block.labels ?? {}).findIndex(f =>
+      f.node === stop.node && f.phase === (stop.phase ?? 'after_left')) : -1
+    setIndex(target < 0 ? entry.step : Math.min(target,entry.step))
+  }, [entry, startOrder, base, block.prediction, block.labels])
 
   if (!frame) return null
 
@@ -182,16 +207,14 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
 
   const canSwitch = ['orders', 'stack', 'expression', 'reconstruct'].includes(block.mode)
   const height = block.mode === 'height'
+  const smallTree = narrow && block.mode === 'orders' && !Object.keys(block.labels ?? {}).length
+    ? treeSketch(tree.root,tree.children) : undefined
   const [left, right] = (rebuilt?.tree ?? tree).children[frame.node]
   const display = (id: string | null) => id === null ? '空' :
     block.labels && Object.hasOwn(block.labels, id) ? block.labels[id] : id
   return (
     <div className="space-y-3" aria-label={block.title}>
-      <p className="text-sm leading-relaxed">{prediction
-        ? '走到预测点时先选一个答案，再看这一帧和下一帧有什么变化。'
-        : instructions[block.mode]}</p>
-      <div className="terra-binary-workspace grid gap-3">
-        <div className="min-w-0 space-y-3">
+      {!prediction && block.mode !== 'orders' && <p className="text-sm leading-relaxed">{instructions[block.mode]}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" aria-pressed={compact} onClick={() => setCompact(!compact)}>静态步骤</Button>
             {canSwitch && (
@@ -205,6 +228,7 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
               <Button size="sm" variant="outline" aria-pressed={swapped}
                 onClick={() => { setSwapped(!swapped); setIndex(0); setAnswer(null) }}>交换根的左右子树</Button>
             )}
+            {checkpoint >= 0 && <Button size="sm" variant="outline" onClick={() => move(checkpoint)}>跳到预测点</Button>}
           </div>
           {rebuilt && (
             <form className="grid gap-2 sm:grid-cols-2" onSubmit={event => { event.preventDefault(); rebuildInput() }}>
@@ -216,18 +240,35 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
             </form>
           )}
           {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-          {checkpoint >= 0 && <Button size="sm" variant="outline" onClick={() => move(checkpoint)}>跳到预测点</Button>}
-          <StepControls step={activeIndex} length={frames.length} onChange={move} nextDisabled={atCheckpoint && answer === null} />
-          <div className="space-y-2 rounded-md border p-3 text-sm" aria-live="polite">
-            <p>{frame.action}</p>
+      <div className="@container/walk">
+      <div className="grid items-start gap-4 @[45rem]/walk:grid-cols-[minmax(16rem,0.9fr)_minmax(0,1.45fr)]">
+        <div className="min-w-0 space-y-3">
+          {guided && codeText && Object.values(lines).some(Boolean) && <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-sm font-semibold">
+              <span>课件源代码</span>
+              {codeLine && <Badge variant="secondary">{lineLabel(codeLine,firstLine)}</Badge>}
+            </div>
+            <pre className="max-h-52 overflow-auto rounded-lg bg-slate-950 py-2 font-mono text-xs leading-5 text-slate-200" aria-label="执行代码"><code>
+              {codeText.split('\n').map((line, i) => <span key={i} aria-current={i+1===codeLine ? 'step' : undefined}
+                ref={el => {
+                  if (el && i+1 === codeLine && el.parentElement?.parentElement) {
+                    const box = el.parentElement.parentElement
+                    const offset = el.getBoundingClientRect().top - box.getBoundingClientRect().top
+                    if (offset < 0 || offset+20 > box.clientHeight) box.scrollTop += offset - box.clientHeight/2
+                  }
+                }}
+                className="block min-w-max pr-3 aria-[current=step]:bg-indigo-600 aria-[current=step]:text-white">
+                <span className="inline-block w-8 pr-2 text-end opacity-65">{(firstLine ?? 1)+i}</span>{line || ' '}
+              </span>)}
+            </code></pre>
+          </div>}
+          <div className="space-y-3 rounded-lg border bg-card p-3 text-sm" aria-live="polite">
+            {frame.path && <div className="flex flex-wrap items-center gap-1.5" aria-label="调用栈">
+              <span className="mr-1 text-muted-foreground">调用栈</span>
+              {frame.path.map((id, i) => <Badge key={id} variant={i === frame.path!.length - 1 ? 'default' : 'secondary'}>{display(id)}</Badge>)}
+            </div>}
+            <p className="leading-6">{awaiting ? '暂停预测 · 当前结点 ' + display(frame.node) : frame.action}</p>
             {compact && !rebuilt && <p>结点 {display(frame.node)} · 左 {display(left)} · 右 {display(right)}</p>}
-            {codeLine !== null && (
-              <p className="text-muted-foreground">
-                {lineLabel(codeLine, firstLine)}{currentCode && (
-                  <code className="ml-2 break-all rounded bg-muted px-1 py-0.5 text-foreground">{currentCode}</code>
-                )}
-              </p>
-            )}
             {frame.pointer !== undefined && <p>当前指针 · {frame.pointer ?? '空'}</p>}
             {frame.pending && (
               <p>{block.mode === 'queue' ? '队首 → 队尾' : '栈底 → 栈顶'} · {frame.pending.join(' → ') || '空'}</p>
@@ -238,8 +279,8 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
               {frame.output.length ? frame.output.map((value, i) => <Badge key={i} variant="secondary">{value}</Badge>) : <span>空</span>}
             </div>}
           </div>
-          {prediction && atCheckpoint && <PredictionPrompt prediction={prediction} answer={answer} onAnswer={setAnswer} />}
         </div>
+        <div ref={board} className="order-first min-w-0 space-y-2 @[45rem]/walk:order-last">
         {compact ? (
           <ol className="nodrag nowheel max-h-64 space-y-2 overflow-y-auto rounded-md border p-3 text-sm" aria-label="步骤记录">
             {frames.slice(0, activeIndex + 1).map((step, i) => {
@@ -254,11 +295,16 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
               </li>
             }).reverse()}
           </ol>
-        ) : <ReactFlowProvider>
-          <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
+        ) : smallTree ? <TreeSketch title={'当前结点 · '+frame.node} tree={smallTree} path={frame.path} /> : <ReactFlowProvider>
+          <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} path={frame.path} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
             visible={rebuilt ? new Set(frames.slice(0, activeIndex + 1).map(item => item.node)) : undefined} />
         </ReactFlowProvider>}
+          <StepControls key={order+String(swapped)+JSON.stringify(submitted)} playback step={activeIndex} length={frames.length}
+            onChange={move} nextDisabled={awaiting} lastReachable={checkpoint >= 0 && answer === null ? checkpoint : undefined} />
+        </div>
       </div>
+      </div>
+      {prediction && atCheckpoint && <PredictionPrompt prediction={prediction} answer={answer} onAnswer={setAnswer} />}
     </div>
   )
 }

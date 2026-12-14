@@ -1,4 +1,5 @@
-import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
@@ -10,29 +11,63 @@ interface StepControlsProps {
   nextDisabled?: boolean
   lastReachable?: number
   onReset?: () => void
+  playback?: boolean
 }
 
-export function StepControls({ step, length, onChange, nextDisabled, lastReachable, onReset }: StepControlsProps) {
+export function StepControls({ step, length, onChange, nextDisabled, lastReachable, onReset, playback }: StepControlsProps) {
+  const root = useRef<HTMLDivElement>(null)
+  const [playing, setPlaying] = useState(false)
+  const [speed, setSpeed] = useState(1)
+  const stop = nextDisabled || step >= (lastReachable ?? length - 1)
+  const advance = useRef(onChange)
+  useEffect(() => { advance.current = onChange }, [onChange])
+  useEffect(() => {
+    if (!playing) return
+    const host = root.current
+    const hidden = () => !host?.isConnected || document.hidden || !!host.closest('[hidden],[inert],[aria-hidden="true"]')
+    if (stop || hidden()) { setPlaying(false); return }
+    const pause = () => { if (hidden()) setPlaying(false) }
+    const observer = new MutationObserver(pause)
+    for (let el: HTMLElement | null = host; el; el = el.parentElement)
+      observer.observe(el, { attributeFilter: ['hidden','inert','aria-hidden'] })
+    document.addEventListener('visibilitychange', pause)
+    const timer = window.setTimeout(() => {
+      if (hidden()) setPlaying(false)
+      else advance.current(step + 1)
+    }, 1500 / speed)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', pause)
+      clearTimeout(timer)
+    }
+  }, [playing, speed, step, stop])
+  const seek = (n: number) => { setPlaying(false); onChange(n) }
   if (length <= 1) return null
   return (
-    <div className="flex items-center gap-2 pt-2">
+    <div ref={root} className="flex flex-wrap items-center gap-1 pt-2">
+      {playback && <>
+        <Button size="icon-sm" type="button" aria-label={playing ? '暂停演示' : '播放演示'}
+          disabled={stop} onClick={() => setPlaying(!playing)}>{playing ? <Pause /> : <Play />}</Button>
+        <Button size="sm" type="button" variant="outline" className="min-w-12 px-1 tabular-nums"
+          aria-label={'播放速度 ' + speed + ' 倍'} onClick={() => setSpeed(speed === 2 ? .5 : speed * 2)}>{speed}×</Button>
+      </>}
       <Button
         type="button"
         size="icon-sm"
         variant="outline"
         aria-label="重置演示"
-        onClick={onReset ?? (() => onChange(0))}
+        onClick={() => { setPlaying(false); if (onReset) onReset(); else onChange(0) }}
       >
         <RotateCcw className="size-3.5" />
       </Button>
       <Slider
         aria-label="演示进度"
-        className="flex-1"
+        className="min-w-10 flex-1"
         min={0}
         max={length - 1}
         step={1}
         value={[step]}
-          onValueChange={([value]) => onChange(Math.min(value, lastReachable ?? length - 1))}
+        onValueChange={([value]) => seek(Math.min(value, lastReachable ?? length - 1))}
       />
       <Badge variant="secondary" className="min-w-12 justify-center font-mono text-xs tabular-nums">
         {step + 1} / {length}
@@ -44,7 +79,7 @@ export function StepControls({ step, length, onChange, nextDisabled, lastReachab
           variant="outline"
           aria-label="上一步"
           disabled={step === 0}
-          onClick={() => onChange(step - 1)}
+          onClick={() => seek(step - 1)}
         >
           <ChevronLeft className="size-3.5" />
         </Button>
@@ -53,8 +88,8 @@ export function StepControls({ step, length, onChange, nextDisabled, lastReachab
           size="icon-sm"
           variant="outline"
           aria-label="下一步"
-          disabled={nextDisabled || step === length - 1}
-          onClick={() => onChange(step + 1)}
+          disabled={stop}
+          onClick={() => seek(step + 1)}
         >
           <ChevronRight className="size-3.5" />
         </Button>

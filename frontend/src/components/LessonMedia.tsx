@@ -4,9 +4,11 @@ import { Input } from '@/components/ui/input'
 import type { LessonCode, LessonImage, LessonPage } from '@/lib/api'
 import { lineLabel, searchLines } from '@/lib/lesson-media'
 import { cn } from '@/lib/utils'
+import { StepControls } from './labs/StepControls'
 
-export function AnnotatedSlide({ projectId, slide }: { projectId: string; slide: LessonImage }) {
-  const [note, setNote] = useState(0)
+export function AnnotatedSlide({ projectId, slide, focusNote }: { projectId: string; slide: LessonImage; focusNote?: number }) {
+  const [note, setNote] = useState(focusNote ?? 0)
+  useEffect(() => { if (focusNote !== undefined) setNote(focusNote) }, [focusNote])
   const [loaded, setLoaded] = useState(false)
   const [overlay, setOverlay] = useState(true)
   const arrow = useId()
@@ -110,13 +112,8 @@ export function SearchTrace({ trace, onLine, codeText }: { trace: NonNullable<Le
           setInput(value)
           setIndex(0)
         }} />
-        <Button type="button" size="sm" variant="outline" disabled={index === 0} onClick={() => {
-          setIndex(index - 1)
-        }}>上一步</Button>
-        <Button type="button" size="sm" disabled={index >= steps.length - 1} onClick={() => {
-          setIndex(index + 1)
-        }}>下一步</Button>
       </div>
+      <StepControls key={input} playback step={index} length={steps.length} onChange={setIndex} />
       {step ? <>
         <ol className="flex flex-wrap gap-1" aria-label="数组与下标">
           {trace.values.map((value, offset) => {
