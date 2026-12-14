@@ -77,6 +77,10 @@ Freeze a clean Git commit before online lesson acceptance. Record the commit in 
 
 For changes affecting the interactive world, compare the same course, viewport and rendering resolution before and after. Count actual WebGL renders, not animation callbacks or video frames. Report idle, drag and release FPS, p95 frame intervals, geometry and texture counts, and any long frames. Target 60 FPS on the reference desktop and 30 FPS on constrained hardware. Identify emulated viewports separately from physical devices. Check that orbiting keeps the same resolution and models, that repeated navigation releases assets and that reduced motion, hidden tabs and dialogs suspend ambient work.
 
+## Completion reports
+
+At the end of every task, briefly evaluate the result against the user's goal. State what was delivered, what remains incomplete or falls short, and what has and has not been verified. Distinguish offline fixtures from live results. If no known gaps remain, say so within the scope of the checks performed.
+
 ## Git Workflow
 
 - Active initial v1 development is currently consolidated on `main`.
