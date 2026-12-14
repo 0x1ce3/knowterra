@@ -48,9 +48,17 @@ def verify_rule_sites(rules, root):
                         observed.add(f"{name}:{node.lineno}")
             if name == "lesson_content.py" and isinstance(node, ast.Yield) and isinstance(node.value, ast.Tuple):
                 observed.add(f"{name}:{node.lineno}")
+    checks = "lesson_checks.py"
+    for node in ast.walk(ast.parse((directory / checks).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple):
+            observed.add(f"{checks}:{node.lineno}")
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Concern"
+                and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)):
+            observed.add(f"{checks}:{node.lineno}")
     # The frozen inventory also includes the union schema and recovery opening contract.
     for name, marker in (("schema.py", "blocks: list[Block]"),
-                         ("lesson_recovery.py", "降级开场必须")):
+                         ("lesson_recovery.py", "降级开场必须"),
+                         ("lesson_verification.py", "def hold(reason)")):
         line = next(i for i, text in enumerate((directory / name).read_text(encoding="utf-8").splitlines(), 1) if marker in text)
         observed.add(f"{name}:{line}")
     registered = {entry["site"] for entry in rules.values()}

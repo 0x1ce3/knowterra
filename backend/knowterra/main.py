@@ -600,7 +600,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if target.lesson and lesson.status == LessonStatus.partial:
                 previous_pages = sum(not page.placeholder for page in target.lesson.pages)
                 candidate_pages = sum(not page.placeholder for page in lesson.pages)
-                if candidate_pages <= previous_pages:
+                if target.lesson.published_at or target.lesson.reviewed_by_teacher or candidate_pages <= previous_pages:
                     store.record_generation(project_id, node_id, lesson)
                     return
             target.source_refs = node.source_refs
@@ -926,6 +926,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lesson = node.lesson
         if lesson is None:
             raise HTTPException(404, "这个节点还没有生成讲解。")
+        if lesson.generation_stats.withheld_pages:
+            raise HTTPException(409, "本节仍有正文推理待核对，请先重新生成。")
         if not lesson.reviewed_by_teacher or lesson.published_at is None:
             lesson.reviewed_by_teacher = True
             lesson.published_at = lesson.published_at or datetime.now(timezone.utc).isoformat()

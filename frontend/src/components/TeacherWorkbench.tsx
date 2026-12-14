@@ -225,7 +225,8 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
   }, [targetPage])
 
   const quality = response?.quality
-  const flags = response?.review_flags ?? []
+  const flags = response?.review_flags ?? lesson.review_flags ?? []
+  const withheld = lesson.generation_stats?.withheld_pages ?? 0
   const scoreData = quality ? (Object.keys(dimensions) as QualityDimension[]).map(key => ({
     dimension: dimensions[key], score: quality[key],
   })) : []
@@ -235,7 +236,8 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
       <Publication reviewed={Boolean(lesson.reviewed_by_teacher)} />
       {lesson.published_at && lesson.reviewed_by_teacher && <time dateTime={lesson.published_at}
         className="text-xs text-muted-foreground">发布于 {new Date(lesson.published_at).toLocaleString('zh-CN')}</time>}
-      <Button size="sm" disabled={Boolean(busy) || Boolean(lesson.reviewed_by_teacher)} onClick={() => onPublish(nodeId)}>
+      {withheld > 0 && <Badge variant="outline">{withheld} 页推理待核对</Badge>}
+      <Button size="sm" disabled={withheld > 0 || Boolean(busy) || Boolean(lesson.reviewed_by_teacher)} onClick={() => onPublish(nodeId)}>
         {busy?.nodeId === nodeId && !busy.pageId ? '发布中…' : '审核发布'}
       </Button>
     </div>

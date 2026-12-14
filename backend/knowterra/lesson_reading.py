@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .schema import Lesson, continuation_page_id
+from .lesson_checks import reversed_pointer, unjustified_root
 
 READING = (
     "从具体困难讲到直觉，再下定义。首次用术语先用白话解释，类比交代对应与失效处。"
@@ -49,7 +50,8 @@ _LABEL = re.compile(
 )
 _INTERNAL = re.compile(r"本拍(?:目标|课件|核对事实|要|将)|上一拍一句话|本页教法|整节主张|预计误区|fact_ids|(?:formal|demo|counter)拍")
 _ANALOGY = re.compile(r"打个比方|类比|好比|就像|可以把.{1,24}想成")
-_LIMIT = re.compile(r"但|不过|不同|局限|失效|只(?:能|对应|用来|适合|适用)|不代表|不能|不等于|并非|区别")
+_LIMIT = re.compile(r"不同(?:点|之处|的是)|局限|失效|只(?:能|对应|用来|适合|适用)|不代表|不能|不等于|并非|区别"
+                    r"|(?:但|不过|然而)[^。！？\n]{0,42}(?:没有|不(?:会|能|可|同|适用|是)|只能|还需|却|相反)")
 _REASON = re.compile(r"因为|由于|根据|依据|利用|按(?:照|定义|顺序|规则)|为[了使]|若|当|才能|以免|避免|否则|代入|只有|先.*再")
 _DEFINITION = re.compile(r"(?:就?是(?:指|说)?|指的是|表示|记作|叫作|即|意味着|用来|可理解为|指向|指)[^，。；\n]{3,}")
 _GRAPH = re.compile(r"(?:如|见|观察|对照|看|由|从)(?:上|下|左|右|原|这张|该)?图(?:中|所示|可知|可见|[，。])|图中的")
@@ -124,8 +126,27 @@ def _defined(term, body):
 
 
 def _symbols(latex):
-    without_labels = re.sub(r"\\(?:text|mathrm|operatorname)\{[^{}]*\}|\\[a-zA-Z]+", "", latex)
-    return list(dict.fromkeys(re.findall(r"(?<![A-Za-z])[A-Za-z](?![A-Za-z])", without_labels)))
+    latex = re.sub(r"\\(?:text|mathrm|operatorname)\{[^{}]*\}", "", latex)
+    latex = re.sub(r"\\([a-zA-Z]+)", lambda m: " " + _GREEK.get(m[1], "") + " ", latex)
+    return list(dict.fromkeys(re.findall(r"[α-ωΑ-Ω]|(?<![A-Za-z])[A-Za-z](?![A-Za-z])", latex)))
+
+
+_GREEK = dict(zip("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega".split(),
+                  "αβγδεζηθικλμνξοπρστυφχψω"))
+_GREEK.update({key.capitalize(): value.upper() for key, value in _GREEK.items()})
+_GREEK.update({"varphi": "φ", "varepsilon": "ε", "vartheta": "θ"})
+_TERM = re.compile(r"(?:先求|求出|先算|计算|利用|借助|根据|用到|引入|已知|求解|考虑)"
+                   r"([一-鿿]{1,10}?(?:算符|函数|向量|定理|矩阵|变换|分布|势能|量|方程|法则|模型))"
+                   r"(?:的([一-鿿]{1,8}?(?:态|值|向量|性质|形式)))?(?=[，。；、的时来]|$)")
+_ACTION = re.compile(r"(?:先|再|然后|接着|随后)?(?:把|将)?([a-zA-Z0-9]+)(?:压入栈|压栈|入栈)$")
+
+
+def _step_key(text):
+    # Normalize a few equivalent operations, keeping operands, negation and order.
+    value = re.sub(r"\s+", "", text).rstrip("。.")
+    if match := _ACTION.fullmatch(value):
+        return "入栈" + match[1]
+    return re.sub(r"^(?:先|再|然后|接着|随后)?(?:打印|输出)(?=[A-Za-z0-9])", "输出", value)
 
 
 def reading_findings(lesson: Lesson):
@@ -155,10 +176,10 @@ def reading_findings(lesson: Lesson):
                 formal = p
             for block in p.blocks:
                 if block.type == "steps":
-                    sequence = tuple(re.sub(r"\s+", "", step.text) for step in block.steps)
+                    sequence = tuple(_step_key(step.text) for step in block.steps)
                     current_steps.add(sequence)
                     if sequence in previous_steps:
-                        flag(p, "重复演算", sequence[0], "保留新条件，从上页未展开的动作接着讲。")
+                        flag(p, "重复演算", block.steps[0].text, "保留新条件，从上页未展开的动作接着讲。")
                     for step in block.steps:
                         if re.search(r"显然|不难看出|容易得到|直接可得|略去|同理可得", step.text) and not _REASON.search(step.text):
                             flag(p, "推理跳步", step.text, "补上已知条件、中间操作与依据。")
@@ -185,11 +206,16 @@ def reading_findings(lesson: Lesson):
                     flag(p, "图文对应", image.caption, "正文点明图中对象或标注及其对应关系。")
 
         for p, line in lines:
-            if _ANALOGY.search(line) and not _LIMIT.search(body):
+            if p.code and reversed_pointer(p.code.text, line):
+                flag(p, "指针顺序", line, "对照原码，先保存旧指向，再移动指针。")
+            if _ANALOGY.search(line) and not _LIMIT.search(body[body.find(line):][:320]):
                 flag(p, "类比边界", line, "说明对应关系在哪种条件下失效。")
+            if unjustified_root(line):
+                flag(p, "推理跳步", line, "说明舍根的取值条件并逐根验算。")
             if _SUBSTITUTION.search(line) and not _CONDITION.search(body):
                 flag(p, "代换前提", line, "说明谁随谁变化、什么保持不变以及代换条件。")
-            for term in (*lesson.reading_prerequisites, *re.findall(r"(?:用到|利用|借助)「([^」]{2,16})」", line)):
+            terms = [word for pair in _TERM.findall(line) for word in pair if word]
+            for term in (*lesson.reading_prerequisites, *terms, *re.findall(r"(?:用到|利用|借助)「([^」]{2,16})」", line)):
                 if term not in seen_terms and term in line and len(term) >= 2:
                     seen_terms.add(term)
                     if not _defined(term, context):

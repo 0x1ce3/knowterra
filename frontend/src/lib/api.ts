@@ -144,6 +144,7 @@ export interface KnowledgeNode {
   lesson?: {
     pages: LessonPage[]
     practice_count: number
+    generation_stats?: { withheld_pages?: number }
     practice_pending?: boolean
     goal?: string | null
     status?: LessonStatus

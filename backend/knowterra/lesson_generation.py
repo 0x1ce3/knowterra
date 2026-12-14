@@ -19,6 +19,7 @@ from .chapter_orchestrator import ChapterContext
 from .course_audit import coverage_advisories, mentions_hint, page_checklist, relevant_hint
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
+from .lesson_verification import Verification
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
     PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
@@ -1178,6 +1179,7 @@ def _generate_scripted_lesson(
         review_flags.append(flag)
         logger.info("微课 %s %s", node.id, flag)
     pages, coverage = [], {}
+    verification = Verification(settings, stats, review_flags)
     review_flags.extend(supplement(node, evidence, script, facts))
     by_beat = _route_checklist(evidence, script, facts, node)
     review_flags.extend(review_cues(node, by_beat, script, facts, images))
@@ -1195,6 +1197,10 @@ def _generate_scripted_lesson(
             split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context, teaching=teaching,
             image_hooks=image_hooks,
         )
+        # Review the complete beat before preview, including any continuation.
+        page = verification.screen(page, snippets, pages, script.claim, node, number)
+        if overflow:
+            overflow[0] = verification.screen(overflow[0], snippets, [*pages, page], script.claim, node, number)
         pages.append(page)
         if overflow:
             pages.extend(overflow)
@@ -1203,7 +1209,7 @@ def _generate_scripted_lesson(
             for screen in (page, *(overflow or ())):
                 if not screen.placeholder:
                     on_page_ready(screen, number, len(script.beats))
-        if not page.placeholder:
+        if not page.placeholder and not any(s.placeholder for s in (overflow or ())):
             for fact_id in beat.fact_ids:
                 fact = facts[fact_id]
                 candidates = [page, *(overflow or [])]
@@ -1213,7 +1219,8 @@ def _generate_scripted_lesson(
                     candidates = [item for item in candidates if any(image.source == fact.source for image in item.images)] or candidates
                 owner = max(candidates, key=lambda item: len(review_terms(fact.detail) & review_terms(practice_page_content(item))))
                 coverage.setdefault(fact_id, owner.id)
-        previous_summary = re.split(r"(?<=[。！？!?])\s*", page.claim, maxsplit=1)[0] if page.claim else None
+        previous_summary = (re.split(r"(?<=[。！？!?])\s*", page.claim, maxsplit=1)[0]
+                            if page.claim and not page.placeholder else None)
     try:
         partial = any(page.placeholder for page in pages)
         if partial:
@@ -1291,7 +1298,7 @@ def _lesson_content_fingerprint(
         return None, {}, {}
     payload = [
         settings.model, settings.fast_model,
-        EVIDENCE_PROMPT_VERSION, "ui93c3-reading-v1",
+        EVIDENCE_PROMPT_VERSION, "ui93c4-verification-v1",
         node.title,
         node.summary,
         node.level,
@@ -1691,6 +1698,15 @@ def _generate_lesson(
             for page in lesson.pages:
                 _validate_page_media(page, snippets, images, neighbors)
             _validate_practice(lesson)
+            lesson.generation_stats = GenerationStats()
+            verification = Verification(settings, lesson.generation_stats, lesson.review_flags)
+            for index, page in enumerate(lesson.pages):
+                lesson.pages[index] = verification.screen(
+                    page, snippets, lesson.pages[:index], lesson.goal or node.title, node, index + 1)
+            if lesson.generation_stats.withheld_pages:
+                lesson.status = LessonStatus.partial
+                lesson.practice_pending = False
+                lesson.practice = []
             refresh_reading(lesson)
             if on_page_ready is not None:
                 for number, page in enumerate(lesson.pages, 1):

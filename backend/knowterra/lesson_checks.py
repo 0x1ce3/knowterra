@@ -1,0 +1,308 @@
+"""Small, source-independent checks. Unsupported notation is never executed or guessed."""
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+from fractions import Fraction
+import operator
+import re
+
+_NUM = r"[+-]?\d{1,12}(?:\.\d{1,8})?"
+_UNITS = {
+    "mm": ("长度", 1), "cm": ("长度", 10), "m": ("长度", 1000), "km": ("长度", 1000000),
+    "ms": ("时间", 1), "s": ("时间", 1000), "min": ("时间", 60000), "h": ("时间", 3600000),
+    "mg": ("质量", 1), "g": ("质量", 1000), "kg": ("质量", 1000000),
+    "mA": ("电流", 1), "A": ("电流", 1000), "mV": ("电压", 1), "V": ("电压", 1000),
+    "m/s": ("速度", 18), "km/h": ("速度", 5),
+    "B": ("字节", 1), "KiB": ("字节", 1024), "MiB": ("字节", 1048576),
+    "mm²": ("面积", 1), "cm²": ("面积", 100), "m²": ("面积", 1000000), "km²": ("面积", 10**12),
+}
+_UNIT = "(?:" + "|".join(sorted(_UNITS, key=len, reverse=True)) + ")"
+_CONVERSION = re.compile(rf"(?<![\w.+*/^-])({_NUM})\s*({_UNIT})\s*=\s*({_NUM})\s*({_UNIT})(?![a-zA-Z²³/^*])", re.ASCII)
+_CHAIN = re.compile(r"(?<![a-zA-Z0-9.*/^+-])[-+0-9.(][0-9.+*/() =-]{1,170}(?![0-9.=*/^%+-])")
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+_WRONG = re.compile(r"错误(?:做法|示范|示例|解法|推导|答案|步骤)|错法|误以为|误写|误算|反例|错在|不正确|不能写成|不能认为")
+_ROOT = re.compile(r"(?:分母|除数)(?:为|是|等于)\s*(?:0|零)(?:时)?[，, ]*(?:也|仍|依然)?(?:可以|能|可)(?:直接)?(?:相除|除|约分|计算)")
+_NEGATIVE = re.compile(rf"(?<![\w+-])-(\d{{0,6}})([a-zA-Z])\s*([<>≤≥])\s*({_NUM})\s*(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\s*\2\s*([<>≤≥])\s*({_NUM})(?![.0-9/+*^-])", re.ASCII)
+_LINEAR = re.compile(rf"(?<![\w.+*/^-])(-?\d{{0,6}})([a-zA-Z])([+-]\d{{1,8}})?=({_NUM})"
+                     rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\2=({_NUM})(?![\w.+*/^-])", re.ASCII)
+_GROUPED = re.compile(rf"(?<![\w.+*/^-])(-?\d{{1,6}})\(([a-zA-Z])([+-]\d{{1,8}})\)=({_NUM})"
+                      rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\2=({_NUM})(?![\w.+*/^-])", re.ASCII)
+_POWER = re.compile(r"(?<![\w.^+*/-])(\d{1,6})\^(?:\{(\d{1,2})\}|(\d{1,2}))(?![\w.^])", re.ASCII)
+_INDEX = re.compile(r"(?:长度为|长度是|长度等于)\s*(\d{1,7})\s*的数组[^。；\n]{0,32}?(?:合法下标|最大下标|最后一个下标)(?:为|是)\s*(-?\d{1,7})(?![\d.+-])")
+_QUOTE = re.compile(r"(?:课件原文|课件原句|课件明确写道|原文写道)(?:为|是|中|写道)?[：:\s]*[「“]([^」”]{4,180})[」”]")
+_RISK = re.compile(r"(?:两边|两侧)(?:同时|都|各)?(?:除以|约去)\s*[a-zA-Zα-ω]|"
+                   r"(?:课件|原文)(?:明确|已经|直接)?(?:保证|断言|证明|指出)[^。]{0,45}(?:总是|任何|任意|一定|永远|无条件|必然|所有|一切)|"
+                   r"(?:约去|消去)\s*(?:公共因子|公因式|分母)\s*[a-zA-Zα-ω]")
+_SWAP = re.compile(r"\b([a-zA-Z_]\w*)\s*=\s*([a-zA-Z_]\w*)\s*;\s*\2\s*=\s*\2\s*->\s*(\w+)\s*;")
+_DIGITS = "零一二三四五六七八九"
+_COUNT = r"(?:[一二三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九]|\d{1,5})"
+_RATIO = re.compile(rf"([一-鿿A-Za-z]{{1,12}}?)(?:等于|是|为)([一-鿿A-Za-z]{{1,12}})的({_COUNT})倍")
+_TOTAL = re.compile(rf"(?<![负零百千万点十\d])({_COUNT})(米|千米|厘米|毫米|秒|分钟|小时|克|千克|升|毫升|元|页)"
+                    rf"[，,]\s*(?:再|又)(?:走|跑|用|花|加|读|行驶|增加|加入)了?({_COUNT})\2"
+                    rf"[，,]\s*(?:一共|共计|总计|合计)(?:走|跑|用|花|读|行驶|为)?了?({_COUNT})\2(?![每/平方])")
+
+
+@dataclass(frozen=True)
+class Concern:
+    field: str
+    quote: str
+    rule: str
+    reason: str
+    evidence: str = ""
+    needs_judgment: bool = False
+
+
+def prose(page):
+    """Addressable strings only. No questions, answers, source code or graph mutations."""
+    for key in ("title", "introduction", "claim"):
+        if value := getattr(page, key):
+            yield key, value
+    for i, block in enumerate(page.blocks):
+        key = f"blocks.{i}"
+        if block.type != "prediction" and getattr(block, "title", ""):
+            yield key + ".title", block.title
+        if block.type in {"text", "formula"}:
+            yield key + ".text", block.text
+            if block.type == "formula":
+                yield key + ".latex", block.latex
+        elif block.type in {"steps", "diagram"}:
+            attr = "steps" if block.type == "steps" else "items"
+            for j, step in enumerate(getattr(block, attr)):
+                yield f"{key}.{attr}.{j}.title", step.title
+                yield f"{key}.{attr}.{j}.text", step.text
+    if page.code:
+        for i, note in enumerate(page.code.notes):
+            yield f"code.notes.{i}.detail", note.detail
+    for i, image in enumerate(page.images):
+        yield f"images.{i}.caption", image.caption
+        for j, note in enumerate(image.notes):
+            yield f"images.{i}.notes.{j}.detail", note.detail
+
+
+def _number(expr):
+    """Interpret at most 64 nodes of plain arithmetic using exact fractions."""
+    if not expr or len(expr) > 100 or not re.fullmatch(r"[0-9.()+*/ -]+", expr):
+        return None
+    try:
+        root = ast.parse(expr, mode="eval").body
+    except (ValueError, SyntaxError, RecursionError):
+        return None
+    if sum(1 for _ in ast.walk(root)) > 64:
+        return None
+
+    def value(node):
+        if isinstance(node, ast.Constant):
+            raw = ast.get_source_segment(expr, node)
+            if re.fullmatch(_NUM, raw or ""):
+                return Fraction(raw)
+        elif isinstance(node, ast.UnaryOp) and type(node.op) in (ast.USub, ast.UAdd):
+            return value(node.operand) * (-1 if isinstance(node.op, ast.USub) else 1)
+        elif isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+            return _OPS[type(node.op)](value(node.left), value(node.right))
+        raise ValueError
+
+    try:
+        return value(root)
+    except ValueError:
+        return None
+
+
+def _power(match):
+    base, exponent = int(match[1]), int(match[2] or match[3])
+    if (not base and not exponent) or exponent > 12 or base ** exponent >= 10**12:
+        return match[0]
+    return str(base ** exponent)
+
+
+def _count(raw):
+    if raw.isdecimal():
+        return int(raw)
+    if "十" in raw:
+        tens, ones = raw.split("十")
+        return _DIGITS.index(tens or "一") * 10 + _DIGITS.index(ones or "零")
+    return _DIGITS.index(raw.replace("两", "二"))
+
+
+def ratios(text):
+    """Compare only the same two explicitly named quantities, in the same direction."""
+    for clause in re.split(r"[。；，,\n]", text):
+        match = _RATIO.fullmatch(clause.strip())
+        if match:
+            yield (match[1], match[2]), _count(match[3]), match[0]
+
+
+def arithmetic(text):
+    for match in _TOTAL.finditer(text):
+        first, unit, extra, total = match.groups()
+        actual = _count(first) + _count(extra)
+        if actual != _count(total):
+            return "合计复算", f"两次同单位数量相加应为 {actual} {unit}。"
+    if not any(op in text for op in ("=", "＝", "/", "÷", "\\", "除数", "分母", "⇒", "→", "推出", "所以", "得到", "故")):
+        return None
+    text = text.translate(str.maketrans("×÷−＝", "*/-=")).replace(r"\times", "*").replace(r"\div", "/")
+    text = re.sub(r"\\(le|ge)q?\b", lambda m: "≤" if m[1] == "le" else "≥", text)
+    text = re.sub(r"[，,]\s*(?=推出|得到|所以|故)", "", text)
+    text = re.sub(r"\\(?:d|t)?frac\{([+-]?\d+)\}\{([+-]?\d+)\}", r"(\1/\2)", text)
+    if _ROOT.search(text) or re.search(r"\\(?:d|t)?frac\{[^{}]+\}\{\s*[+-]?0(?:\.0+)?\s*\}"
+                                      r"|[a-zA-Zα-ω]\s*/\s*0(?![\d.a-zA-Z])"
+                                      r"|/\s*\(\s*([a-zA-Zα-ω])\s*-\s*\1\s*\)", text):
+        return "零分母", "除数为零时除法无定义。"
+    for match in _CONVERSION.finditer(text):
+        a, unit, b, other = match.groups()
+        dim, factor = _UNITS[unit]
+        dim2, factor2 = _UNITS[other]
+        if dim != dim2 or Fraction(a) * factor != Fraction(b) * factor2:
+            return "单位换算", f"核对{dim}与{dim2}，基准倍率分别为 {factor} 和 {factor2}。"
+    for match in _NEGATIVE.finditer(text):
+        factor, name, sign, rhs, new, result = match.groups()
+        k = int(factor or 1)
+        if k and (new != dict(zip("<>≤≥", "><≥≤"))[sign] or Fraction(result) * (-k) != Fraction(rhs)):
+            return "不等号方向", f"两边除以 {-k}，{name} 的不等号必须反向，边界也要同时相除。"
+    for pattern in (_GROUPED, _LINEAR):
+        for match in pattern.finditer(text.replace(" ", "")):
+            coeff, name, offset, rhs, result = match.groups()
+            k = -1 if coeff == "-" else int(coeff or 1)
+            delta = int(offset or 0) * (k if pattern is _GROUPED else 1)
+            lhs = k * Fraction(result) + delta
+            if lhs != Fraction(rhs):
+                return "代回原式", f"把 {name}={result} 代回，左边为 {lhs}，右边为 {rhs}。"
+    text = _POWER.sub(_power, text)
+    for match in _CHAIN.finditer(text):
+        raw = match[0].strip()
+        if "=" not in raw and "/" not in raw:
+            continue
+        # A numeric suffix of a symbolic expression, e.g. x + 1 = 2, is not an equality.
+        before = text[:match.start()].rstrip()
+        if before and (before[-1] in "+-*/^_}" or (
+                raw.startswith(("+", "-", "(")) and re.search(r"[a-zA-Zα-ω0-9)]$", before))):
+            continue
+        if re.match(r"[a-zA-Zα-ω²³]", text[match.end():]):
+            continue
+        parts = raw.split("=")
+        try:
+            values = [_number(part.strip()) for part in parts]
+        except ZeroDivisionError:
+            return "零分母", "分母复算为零，不能执行除法。"
+        if None not in values and len(set(values)) > 1:
+            if (len(values) == 2 and re.search(r"近似|四舍五入|忽略.{0,4}误差|保留.{1,3}位", text)
+                    and re.fullmatch(_NUM, parts[1].strip())):
+                precision = len(parts[1].strip().partition(".")[2])
+                if abs(values[0] - values[1]) <= Fraction(1, 2 * 10**precision):
+                    continue
+            return "等式复算", "等号两侧逐项复算为 " + "、".join(map(str, values)) + "。"
+    return None
+
+
+def _tree_issue(tree, text):
+    for parent, direction, child in re.findall(
+            r"([a-zA-Z0-9]+)的?([左右])(?:孩子|子结点|子节点)(?:是|为|指向)([a-zA-Z0-9]+|空)", text.replace(" ", "")):
+        if parent in tree.children and (child in tree.children or child == "空"):
+            actual = tree.children[parent][direction == "右"] or "空"
+            if actual != child:
+                return f"组件中 {parent} 的{direction}孩子为 {actual}。"
+    if not all(re.fullmatch("[A-Z]", name) for name in tree.children):
+        return
+    match = re.search(r"(先序|前序|中序|后序)(?:遍历)?(?:输出|结果|序列|顺序)(?:为|是|[：:])\s*([A-Z][A-Z、，, ]+)", text)
+    if not match:
+        return
+    sequence = re.sub(r"[^A-Z]", "", match[2])
+    if len(sequence) != len(tree.children) or not set(sequence) <= tree.children.keys():
+        return
+    def order(name):
+        if not name:
+            return ""
+        left, right = map(order, tree.children[name])
+        if match[1] == "后序":
+            return left + right + name
+        return left + name + right if match[1] == "中序" else name + left + right
+    if (expected := order(tree.root)) != sequence:
+        return f"按组件左右边重算，{match[1]}结果为 {expected}。"
+
+
+def reversed_pointer(code, line):
+    match = _SWAP.search(code)
+    if match:
+        var = re.escape(match[2])
+        if re.search(rf"先(?:让|将|把)?\s*{var}\s*(?:指向|移到|移动到|改为|更新为)(?:它的|其)?(?:后继|下一个|下一)"
+                     rf"[^。；]{{0,18}}(?:再|然后|随后)(?:保存|记录|保留|备份)(?:原来|旧|之前)(?:的)?\s*{var}\b", line, re.ASCII):
+            return match[0]
+
+
+def unjustified_root(text):
+    return (re.search(r"舍(?:去|弃)|丢弃|排除|只取", text)
+            and re.search(r"[正负]根|另一个根|另一解", text)
+            and not re.search(r"非负|非正|为正|为负|定义域|取值范围|不满足|不能为负|大于零|小于零|[<>≤≥]\s*0", text))
+
+
+def _calculations(text):
+    """Compare identical numeric inputs, not nearby answers or unrelated examples."""
+    for line in re.split(r"[。；\n]", text):
+        if "=" not in line or _WRONG.search(line) or re.search("约等|近似|四舍五入|保留.{1,3}位|[？?]", line):
+            continue
+        line = line.translate(str.maketrans("×÷−", "*/-"))
+        for match in _CHAIN.finditer(line):
+            parts = match[0].replace(" ", "").split("=")
+            if (len(parts) != 2 or not re.fullmatch(_NUM, parts[1])
+                    or not re.fullmatch(r"\d{1,8}[+*/-]\d{1,8}", parts[0])
+                    or re.search(r"[\w+*/^-]$", line[:match.start()].rstrip(), re.ASCII)
+                    or re.match(r"[a-zA-Z%]", line[match.end():])):
+                continue
+            yield parts[0], Fraction(parts[1]), match[0].strip()
+
+
+def inspect_page(page, snippets):
+    """Return independently reproducible contradictions and narrowly selected semantic risks."""
+    if page.placeholder:
+        return []
+    sources = [snippets.get((ref.material_id, ref.page), "") for ref in page.sources]
+    sources = [s for s in sources if s.strip()]
+    code = page.code.text if page.code else "\n".join(sources) if len(sources) == 1 else ""
+    trees = [b for b in page.blocks if b.type == "binary-traversal"]
+    issues = []
+    calculations = None
+    for field, text in prose(page):
+        block = page.blocks[int(field.split(".")[1])] if field.startswith("blocks.") else None
+        if block and _WRONG.search(block.title):
+            continue
+        if block and block.type in {"steps", "diagram"} and field.count(".") == 4:
+            part = (block.steps if block.type == "steps" else block.items)[int(field.split(".")[3])]
+            if _WRONG.search(part.title):
+                continue
+        for sentence in re.split(r"[。；\n]", text):
+            if (not sentence or _WRONG.search(sentence) or sentence.endswith(("？", "?"))
+                    or re.search(r"无定义|没有意义|不可计算|不能除以|(?:是|为)错误|不成立|(?:结果)?不存在$", sentence)):
+                continue
+            args = field, sentence
+            if "倍" in sentence:
+                for pair, multiplier, _ in ratios(sentence):
+                    for source in sources:
+                        for names, value, excerpt in ratios(source):
+                            if names == pair and value != multiplier:
+                                issues.append(Concern(*args, "倍率冲突", "原文与讲解给出了不同倍数。", excerpt))
+            if note := arithmetic(sentence):
+                issues.append(Concern(*args, *note))
+            if "=" in sentence:
+                for lhs, answer, _ in _calculations(sentence):
+                    if calculations is None:
+                        calculations = [entry for source in sources for entry in _calculations(source)]
+                    for expr, original, excerpt in calculations:
+                        if expr == lhs and answer != original:
+                            issues.append(Concern(*args, "原式冲突", "原页相同算式的结果不同，须核对上下文。", excerpt))
+                            break
+            if match := _INDEX.search(sentence):
+                size, index = map(int, match.groups())
+                if ("从0开始" in text.replace(" ", "") or "从零开始" in text) and (
+                        not 0 <= index < size or ("合法下标" not in match[0] and index != size - 1)):
+                    issues.append(Concern(*args, "下标越界", f"从零编号的 {size} 个元素不能访问下标 {index}。"))
+            if orig := reversed_pointer(code, sentence):
+                issues.append(Concern(*args, "指针次序", "先保存原指向，再移动指针。", orig))
+            if len(trees) == 1 and (proof := _tree_issue(trees[0], sentence)):
+                issues.append(Concern(*args, "树结构", proof))
+            if match := _QUOTE.search(sentence):
+                if sources and not any("".join(match[1].split()) in "".join(s.split()) for s in sources):
+                    issues.append(Concern(*args, "引文冲突", "所引原句未在本页可读原文中找到。", sources[0][:180]))
+            if _RISK.search(sentence) or unjustified_root(sentence):
+                issues.append(Concern(*args, "高风险推理", "独立核对适用范围、非零条件、遗漏的解或无依据推广。",
+                                      needs_judgment=True))
+    return issues

@@ -8,8 +8,9 @@ from .lesson_content import normalize_page_math, prose_advisories
 from .lesson_generation import _validate_page_action, _validate_practice
 from .lesson_quality import validate_page_quality
 from .lesson_reading import READING, clean_labels, refresh_reading
+from .lesson_verification import Verification
 from .schema import (
-    QUALITY_DIMENSIONS, FormulaBlock, Lesson, LessonPage, LessonQuality, Node, QualityQuote, TextBlock,
+    QUALITY_DIMENSIONS, FormulaBlock, GenerationStats, Lesson, LessonPage, LessonQuality, Node, QualityQuote, TextBlock,
 )
 from .store import MaterialRecord
 
@@ -218,6 +219,9 @@ def regenerate_page(
         pages = [replacement if page.id == page_id else page for page in lesson.pages]
         flags = [flag for flag in lesson.review_flags if not flag.startswith(f"{page_id}：")]
         goal = lesson.goal or "学习课件中的这一节。"
+        review = Verification(settings, GenerationStats(), flags)
+        if review.check(replacement, snippets, pages[:pages.index(replacement)], goal, allow_repair=False) is None:
+            raise ValueError(flags[-1])
         for index, page in enumerate(pages):
             if page.kind is None:
                 continue

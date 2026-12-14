@@ -58,6 +58,7 @@ class Settings:
     scripted_lessons: bool = False
     fast_model: str = ""
     models: tuple[str, ...] = ()
+    review_timeout: float | None = None
 
     @property
     def configured(self) -> bool:
@@ -240,9 +241,9 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
     payload = {"model": settings.model, "messages": messages, "stream": settings.stream}
     if settings.disable_thinking and supports_maas_lesson_streaming(settings):
         payload["chat_template_kwargs"] = {"thinking": False}
-    deadline = monotonic() + 240
+    deadline = monotonic() + (settings.review_timeout or 240)
     try:
-        with httpx.Client(timeout=httpx.Timeout(120, connect=12)) as client:
+        with httpx.Client(timeout=httpx.Timeout(settings.review_timeout or 120, connect=12)) as client:
             with client.stream("POST", url, json=payload, headers=headers) as response:
                 if response.status_code in (401, 403):
                     raise _authorization_error(response, url)

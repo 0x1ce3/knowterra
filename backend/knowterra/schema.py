@@ -293,6 +293,9 @@ class GenerationStats(BaseModel):
     strong_model_calls: int = Field(default=0, ge=0)
     fast_model_calls: int = Field(default=0, ge=0)
     cache_hit: bool = False
+    verification_calls: int = Field(default=0, ge=0)
+    verified_repairs: int = Field(default=0, ge=0)
+    withheld_pages: int = Field(default=0, ge=0)
 
 
 QualityDimension = Literal["restate", "exemplify", "distinguish", "predict", "transfer"]
@@ -358,7 +361,8 @@ class Lesson(BaseModel):
             continuation = (
                 previous and not previous.id.endswith("-continued") and page.kind == previous.kind
                 and page.id == continuation_page_id(previous.id) and page.sources == previous.sources
-                and not page.placeholder and not previous.placeholder
+                and all(not p.placeholder or (self.status == LessonStatus.partial and p.degraded and p.review_flags)
+                        for p in (previous, page))
             )
             if page.kind is not None and not continuation:
                 beats.append(page.kind)

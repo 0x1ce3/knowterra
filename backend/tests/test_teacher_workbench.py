@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from backend.knowterra.main import create_app
 from backend.knowterra.model import ROOT, Settings
-from backend.knowterra.schema import ProjectDefinition
+from backend.knowterra.schema import LessonStatus, ProjectDefinition
 from backend.knowterra.store import Store
 from backend.knowterra.tree_course import TREE_ID
 
@@ -133,6 +133,23 @@ class TeacherWorkbenchTests(unittest.TestCase):
                 saved = next(item.lesson for region in persisted.regions for item in region.nodes if item.id == node)
                 self.assertTrue(saved.reviewed_by_teacher)
                 self.assertEqual(saved.published_at, published["published_at"])
+
+    def test_unresolved_reasoning_blocks_publication_without_changing_other_nodes(self):
+        self.store.initialize()
+        graph = definition()
+        target = graph._nodes_by_id()["tcp"].lesson
+        target.status = LessonStatus.partial
+        target.generation_stats.withheld_pages = 1
+        target.review_flags = ["rule：正文复核 · 待核 · 等式复算"]
+        pid = self.store.create_project(graph, [])
+        with TestClient(create_app(self.settings)) as client:
+            url = f"/api/projects/{pid}/nodes"
+            self.assertEqual(client.post(f"{url}/tcp/lesson/publish").status_code, 409)
+            self.assertEqual(client.post(f"{url}/flow/lesson/publish").status_code, 200)
+            row = self.store.get_project(pid)
+            current = ProjectDefinition.model_validate_json(row["definition"])._nodes_by_id()["tcp"].lesson
+            self.assertFalse(current.reviewed_by_teacher)
+            self.assertEqual(current.review_flags, target.review_flags)
 
     def test_rewriting_a_published_page_clears_review_of_the_old_content(self):
         pid = self.make_project()
