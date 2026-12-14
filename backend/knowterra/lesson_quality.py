@@ -234,8 +234,10 @@ def validate_quiz_verdicts(question: Quiz, raw_verdicts: object) -> None:
     seen_values = set()
     for option, verdict in zip(question.options, verdicts, strict=True):
         text = normalized_text(option)
+        # NFKC turns superscript exponents into apparent numeric answers.
+        operands = re.sub(r"(?<=[^\s\d])[⁰¹²³⁴⁵⁶⁷⁸⁹]+", " ", option)
         values = {
-            Decimal(value) for value in _NUMERIC_VALUE.findall(unicodedata.normalize("NFKC", option))
+            Decimal(value) for value in _NUMERIC_VALUE.findall(unicodedata.normalize("NFKC", operands))
         }
         signature = verdict.correct, frozenset(values)
         if text in seen_text or (values and signature in seen_values):

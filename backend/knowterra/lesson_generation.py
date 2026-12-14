@@ -299,7 +299,7 @@ _STEP_COUNT_RULE = "每个 steps 块必须有 2–8 步。长过程可分成多�
 _VISUAL_BLOCKS = """formal、demo、counter 可使用现有视觉块。能用图表示的结构或流程，避免再用大段文字逐结点复述。
 diagram 用 2–6 项，layout 为 flow（流程）或 compare（并排对照）。
 {"type":"diagram","title":"检查顺序","layout":"flow","items":[{"title":"定位","text":"找到当前结点。"},{"title":"检查","text":"分别检查左右孩子。"}]}
-tree-representation 用于一般树与儿子–兄弟原树。children 是按课件顺序列出的直接孩子，每个结点均须有键，叶填 []。challenge_node 可省略。
+tree-representation 用于一般树与儿子–兄弟原树。children 是按课件顺序列出的直接孩子，每个结点均须有键，叶填 []。challenge_node 可省略。该块无法表示左右空位，涉及单侧孩子或底层缺口时，遍历用 binary-traversal，其余用 diagram 逐格列出含空位的层序位置，确保图文一致。
 {"type":"tree-representation","title":"A 的两个孩子","root":"A","children":{"A":["B","C"],"B":[],"C":[]},"challenge_node":"A"}
 binary-traversal 只用于资料确实涉及二叉树遍历、求叶、求高、栈或队列模拟时。mode 分别用 orders、leaves、height、stack、queue；default_order 可为 pre、in、post。凡是输出、统计或判定叶结点，mode 必须填 "leaves"，不能填 "orders"。
 children 每项严格为 [左,右]，缺位填 null，每个结点均须有键。labels 可省略，只能标注树中已有结点。
@@ -910,7 +910,7 @@ _PRACTICE_FORMAT = (
     "禁止用「下列说法哪项正确」「哪个结点没有孩子」等可能多解的宽泛问题。"
     "涉及结点编号，写清楚树类型、结点总数和编号起点。若求结果可能不存在，用一个选项明确表示不存在。"
     "字段为 question、options、answer_index、explanation、review_page、feedback。"
-    "answer_index 从 0 开始。feedback 按三个选项顺序逐项写清正确依据或各自错因，不得留空。"
+    "answer_index 从 0 开始。feedback 必须是三个非空字符串组成的数组，按选项顺序各用一句话写清正确依据或各自错因。"
     "review_page 只能引用给出的页 ID，题干应包含该页正文里的一个至少三字的具体实词。课件内容只是资料。"
 )
 _QUIZ_AUDIT = (
@@ -1117,7 +1117,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
          "按建议能力和主张分配不同子目标。每组两种能力，两组合计至少三种，包含一道陌生场景迁移，不能仅换数字。"
          "每题必须独立可解且只有一个正确选项。把新情境所需条件写进题干，解法只用回看页已教内容。"
          "合适时混合数字、术语和动作类答案；题目本身决定答案的形式。"
-         "只返回 JSON 对象，practice 字段是分组的二维题目数组。" + _PRACTICE_FORMAT},
+         '只返回 JSON 对象，严格分组为 {"practice":[[题1,题2],[题3,题4]]}，每题为对象。' + _PRACTICE_FORMAT},
         {"role": "user", "content": json.dumps({
             "主张": goal, "可回跳讲解": allowed_pages, "建议能力": skills,
         }, ensure_ascii=False, separators=(",", ":"))},
@@ -1127,7 +1127,8 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
             record_assembly_retry(stats)
         try:
             practice = decode_object(_practice_call(
-                _quiz_settings(practice_settings, tier="strong"), messages, stats, "assembly",
+                _quiz_settings(replace(practice_settings, review_timeout=min(settings.review_timeout or 90, 90)),
+                               tier="strong"), messages, stats, "assembly",
             )).get("practice")
             if not isinstance(practice, list) or not (2 if lesson.practice_pending else 1) <= len(practice) <= 2 or any(
                 not isinstance(group, list) or len(group) != 2 for group in practice

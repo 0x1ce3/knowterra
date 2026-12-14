@@ -206,6 +206,8 @@ def arithmetic(text):
         if lhs != Fraction(rhs):
             return "代回原式", f"把 {name}={result} 代回，左边为 {lhs}，右边为 {rhs}。"
     text = _POWER.sub(_power, text)
+    # Keep both operands in labelled products such as 密度0.25×区间长度2=0.5.
+    text = re.sub(r"(?<=\d)\s*\*\s*(?:区间长度|长度|概率密度|密度)\s*(?=\d)", "*", text)
     for match in _CHAIN.finditer(text):
         raw = match[0].strip()
         if "=" not in raw and "/" not in raw:
@@ -321,7 +323,22 @@ def _calculations(text):
             yield parts[0], Fraction(parts[1]), match[0].strip()
 
 
+def _filled_binary_levels(tree):
+    level = [tree.root]
+    while level:
+        children = [child for node in level for child in tree.children[node] if child is not None]
+        if children and (len(children) != 2 * len(level) or any(len(tree.children[n]) != 2 for n in level)):
+            return False
+        level = children
+    return True
+
+
 def _diagram_issue(page, trees, snippets):
+    for block in page.blocks:
+        if (block.type in {"tree-representation", "binary-traversal"}
+                and re.search(r"(?:^|[：:，, ])(?:最)?底层(?:结点|节点)?中间(?:留空|有空位|有缺口)$", block.title)
+                and _filled_binary_levels(block)):
+            yield "底层空位", "图中每层均已填满，与标题中间留空的说法冲突。"
     for tree in trees:
         if tree.mode != "leaves" and re.search(r"(?:输出|打印|统计|判定|检查)(?:所有|全部)?叶[结节]点", tree.title):
             yield "叶结点实验", "只输出左右孩子均为空的结点，须使用 leaves 模式。"
