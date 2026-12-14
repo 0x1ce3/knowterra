@@ -183,3 +183,39 @@ class LiveRegressions(TestCase):
                 gen.verify_single_answer(settings, question, body=BODY, passed=passed)
                 self.assertEqual(question.skill, "基础运算")
                 self.assertEqual(provider.call_count, 2)
+
+    def test_two_source_corrections_accumulate(self):
+        from test_pedagogy_and_exploration import SETTING
+        unit = model.teaching_units(model._build_material_source_index(
+            [deck("Chapter 3 Algorithms", "查找", "顺序查找", "折半查找")])[0])[0]
+        original = draft(node("ch", "算法", [1], "chapter"), node("search", "查找", [2], "section", "ch"))
+        patches = [dict(links=[dict(id="search", source_pages=[p])]) for p in (3, 4)]
+        with patch.object(model, "complete", side_effect=list(map(json.dumps, [original, *patches]))) as provider:
+            course = model._request_outline(SETTING, [dict(role="user", content="search")],
+                                            unit.pages, unit=unit, per_file=True)
+        self.assertEqual(course._nodes_by_id()["search"].source_pages, [2, 3, 4])
+        last = json.loads(provider.call_args.args[1][1]["content"])
+        self.assertEqual(list(last["来源未归属"]), ["4"])
+
+    def test_restore_walk_requires_correct_output_and_preserves_right_slot(self):
+        from types import SimpleNamespace
+        from backend.knowterra.lesson_generation import _restore_tree_walk
+        from test_lesson_practice import course
+        page = course().pages[1]
+        fact = SimpleNamespace(source=page.sources[0], diagram=dict(kind="tree", root="X",
+            children={"X": ["A", "B"], "A": [None, "C"], "B": [None, None], "C": [None, None]}))
+        page.claim = "结果为 X A B C"
+        _restore_tree_walk(page, "先序遍历", [fact])
+        self.assertFalse(page.blocks)
+        page.claim = "结果为 X A C B"
+        _restore_tree_walk(page, "先序遍历", [fact])
+        self.assertEqual(page.blocks[-1].children["A"], (None, "C"))
+        _restore_tree_walk(page, "先序遍历", [fact])
+        self.assertEqual(len(page.blocks), 1)
+
+    def test_positive_root_is_a_choice(self):
+        from backend.knowterra.lesson_generation import _normalize_amplitude_claim
+        goal = "波函数归一化"
+        self.assertIn("模长", _normalize_amplitude_claim("系数 A 由归一化唯一确定。", goal))
+        for text in ["A 取正根时唯一确定。", "归一化无法唯一确定 A。", "模长唯一确定。"]:
+            self.assertEqual(_normalize_amplitude_claim(text, goal), text)

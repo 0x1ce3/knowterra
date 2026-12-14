@@ -25,7 +25,7 @@ from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_practice import (
     SKILLS, explicit_preorder, plan_skills, practice_page_content, trace_question, validate_mix, validate_solution, validate_stems,
 )
-from .lesson_exercises import executable_groups
+from .lesson_exercises import executable_groups, _walk
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
     PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
@@ -47,7 +47,7 @@ from .store import MaterialRecord, Store
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d2", "pages-d2", "checks-d1", "practice-d2")
+LESSON_VERSIONS = ("script-d2", "pages-d3", "checks-d2", "practice-d3")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -726,6 +726,39 @@ def _used_page_material(page: LessonPage, following: LessonPageKind) -> dict:
     return material
 
 
+def _restore_tree_walk(page, title, facts):
+    """Require the published output to agree with the exact source slots."""
+    if any(isinstance(b, BinaryTraversalBlock) for b in page.blocks):
+        return
+    orders = [("先序遍历", "pre"), ("中序遍历", "in"), ("后序遍历", "post")]
+    modes = [order for term, order in orders if term in title]
+    if len(modes) != 1 or any(word in title for word in ("非递归", "重建", "表达式", "还原")):
+        return
+    trees = [f.diagram for f in facts if f.source in page.sources and f.diagram and f.diagram.get("kind") == "tree"]
+    if not trees or any(t.get("children") != trees[0].get("children") or
+                        t.get("root") != trees[0].get("root") for t in trees):
+        return
+    try:
+        block = BinaryTraversalBlock(type="binary-traversal", title="逐步核对访问顺序", mode="orders",
+                                     default_order=modes[0], root=trees[0].get("root"), children=trees[0].get("children"))
+    except ValueError:
+        return
+    if not 3 <= len(block.children) <= 12 or any(not re.fullmatch("[A-Za-z]", key) for key in block.children):
+        return
+    sequence = _walk(block.root, block.children, ("pre", "in", "post").index(block.default_order))
+    pattern = r"[\s、,，→]*".join(sequence)
+    if re.search(r"(?<![A-Za-z])" + pattern + r"(?![A-Za-z])", page.claim or ""):
+        page.blocks.append(block)
+
+
+def _normalize_amplitude_claim(claim, goal):
+    if ("归一化" in goal and ("波函数" in goal or "ψ" in goal.lower()) and
+            "唯一确定" in claim and re.search(r"(?<![a-zA-Z])A(?![a-zA-Z])", claim)
+            and not re.search("模长|绝对值|取正|正实|不能唯一|无法唯一", claim)):
+        return "归一化条件固定系数 A 的模长。若约定 A 为正实数，才可由这个条件唯一确定 A。"
+    return claim
+
+
 def generate_page(
     settings: Settings, node: Node, script: LessonScript, beat: Beat, previous_summary: str | None,
     *,
@@ -763,6 +796,9 @@ def generate_page(
         "沿用相邻节点符号和编号，若不同要解释原因。术语首次出现时用短句交代含义，类比要指出失效条件。"
         "多步变形逐步注明条件并代回核对，原材料互相矛盾时指出分歧，不补造结论。"
     )
+    if "归一化" in script.claim and ("波函数" in script.claim or "ψ" in script.claim.lower()):
+        prompt += ("\n归一化只固定系数模长，整体相位任意。正实根是约定，"
+                   "首次给出正根就说明约定，悬念也不能说归一化唯一确定系数本身。")
     if beat.action == "hook":
         prompt += "\n用 35–60 字写情境，再给一个具体观察题。用 prediction 块给 2–3 个互斥选项。字段必须齐全：{type:\"prediction\",title,question,options,answer_index,explanation}。answer_index 是从 0 开始的整数下标。不要提前揭晓答案。"
     if beat.action == "formal":
@@ -861,6 +897,8 @@ def generate_page(
         return check(page)
 
     def accept_draft(draft: dict, fixes: list[str] | None = None) -> LessonPage:
+        if beat.action == "hook" and isinstance(draft.get("claim"), str):
+            draft = {**draft, "claim": _normalize_amplitude_claim(draft["claim"], script.claim)}
         screens, before, after, flags, oversized = prepare_page_screens(
             draft, beat, number, script.next_node_id, snippets, images, node=node, goal=script.claim,
             prior=prior, neighbors=neighbors, neighbor_claims=neighbor_claims,
@@ -1459,6 +1497,8 @@ def _generate_scripted_lesson(
             )
             # Review the complete beat before preview, including any continuation.
             assigned = [facts[fid] for fid in beat.fact_ids]
+            if page.kind == "demo" and not overflow and not page.placeholder:
+                _restore_tree_walk(page, node.title, plan.facts)
             for screen in (page, *(overflow or ())):
                 traversal = any(b.type == "binary-traversal" for b in screen.blocks)
                 visual = [f for f in plan.facts if f.source in screen.sources and f.diagram and (
