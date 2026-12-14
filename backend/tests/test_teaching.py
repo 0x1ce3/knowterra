@@ -35,6 +35,35 @@ def project(*nodes):
 
 
 class TeachingTests(unittest.TestCase):
+    def test_unfamiliar_workshop_credits_and_mixed_intro(self):
+        ms = materials("资料整理工作坊\n内部试讲版 · 林老师\n研修组 · 春季",
+                       "同一访谈中，如何保留原句与解释的差异？", "致谢\n研修组志愿者")
+        data = project(target("a", "访谈记录", 2, teaching_role="lesson",
+                              anchor="保留原句与解释的差异")).model_dump()
+        data["archive"] = [dict(source=i, role="credits", reason="署名", quote=q) for i, q in
+                           enumerate(["内部试讲版", "同一访谈", "研修组志愿者"], 1)]
+        cfg = model.Settings(url="https://unused.invalid", model="test")
+        with patch.object(model, "complete", return_value=json.dumps(data)) as call:
+            built = model.generate_project(cfg, ms)
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual([r.page for r in built.reference_pages], [1, 3])
+        self.assertEqual(built._nodes_by_id()["a"].teaching_role, "lesson")
+        data["archive"][0]["quote"] = "未见的引文"
+        with patch.object(model, "complete", side_effect=[json.dumps(data), json.dumps(dict(
+                archive=[dict(source=1, role="credits", quote="内部试讲版", reason="封面")]))]) as call:
+            built = model.generate_project(cfg, ms)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual([r.page for r in built.reference_pages], [1, 3])
+
+    def test_reference_proposal_cannot_hide_a_formula_or_diagram(self):
+        from knowterra.teaching import archival_decisions
+        ms = materials("频率等于事件次数除以总次数", "示意图", "讲座安排\n周三下午")
+        ms[0].pages[1].visual_only = True
+        idx, _ = model._build_material_source_index(ms)
+        refs = archival_decisions([dict(source=i, role="administration", quote=page.text[:3],
+                                        reason="资料") for i, (_, page) in idx.items()], idx)
+        self.assertEqual([r.page for r in refs], [3])
+
     def test_teaching_first_page_and_plain_credits(self):
         for s in (COVER, "目录\n1.1 图论\n1.2 树", "谢谢大家！", "主讲教师：王教授\n统计学"):
             self.assertTrue(reference_only(SourcePage(number=1, text=s)), s)

@@ -148,6 +148,7 @@ def audit(definition, unit, *, require_all):
     stems = {name.rsplit(".", 1)[0] for name in filenames}
     from .teaching import reference_only
     archived = {(m.id, p.number) for m, p in index.values() if reference_only(p)}
+    archived.update((r.material_id, r.page) for r in definition.reference_pages)
     claimed = archived.copy()
     used = {}
     known = {heading_key(s): s for s in unit.section_titles}

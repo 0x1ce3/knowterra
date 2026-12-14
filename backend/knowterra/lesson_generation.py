@@ -1589,6 +1589,9 @@ def _generate_scripted_lesson(
             return lesson
         record_block(stats, "脚本", "微课脚本降级")
         review_flags.append("脚本模型未通过校验，已用课件事实骨架继续生成。")
+    issue = evidence_issue(node, [], script.claim)
+    if issue:
+        raise TeachingConflict(issue)
     redundant_ids = {entry.fact_id for entry in script.redundant_facts}
     for entry in script.redundant_facts:
         flag = f"冗余事实 {entry.fact_id} 由 {entry.covered_by} 覆盖：{entry.reason}"

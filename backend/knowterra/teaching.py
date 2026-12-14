@@ -8,7 +8,7 @@ import unicodedata
 
 from .schema import SourceRef
 
-REVISION = "teaching-1"
+REVISION = "teaching-2"
 _FOOTER = re.compile(r"(?:^|\n)[^\n]{0,65}?\s+(\d{1,5})\s*/\s*\d{1,5}\s*$")
 _META = re.compile(r"课程(导览|封面|基本信息|信息)|封面(信息|四要素|署名)|授课教师|课件年份|目录导览|致谢")
 _CONTENT = re.compile(r"[=∫∑→≤≥？?]|定义|定理|证明|例[题子]|设计|方法|原理|如何|条件|求解|计算[：:]|(?:def|class)\s+\w+")
@@ -33,7 +33,7 @@ def reference_only(page):
         return False
     text = _FOOTER.sub("", page.text).strip()
     lines = [s.strip() for s in text.splitlines() if s.strip()]
-    if not lines or _CONTENT.search(text):
+    if not lines or _CONTENT.search(text) or re.search(r"是指|称为|意味着|由于|因此|则有|等于", text):
         return False
     if re.fullmatch(r"(?:感谢(?:聆听|观看|大家)|谢谢(?:大家|聆听)?|致谢|thank you|thanks|目录|课程安排)[！!。. ]*", text, re.I):
         return True
@@ -44,6 +44,37 @@ def reference_only(page):
     return bool(len(lines) <= 7 and len(text) < 165 and signature and
                 (stamp or re.search(r"授课教师|主讲|任课教师", text)) and
                 not re.search(r"[。；]", text))
+
+
+def archival_decisions(proposals, index):
+    """Validate the model's page-level decisions against this unit, never a filename."""
+    if not isinstance(proposals, list):
+        return []
+    result = {}
+    for item in proposals:
+        if not isinstance(item, dict) or type(item.get("source")) is not int or item["source"] not in index:
+            continue
+        mat, page = index[item["source"]]
+        role = item.get("role")
+        if role not in ("credits", "navigation", "administration", "divider"):
+            continue
+        quote = compact(str(item.get("quote") or ""))
+        text = _FOOTER.sub("", page.text).strip()
+        # One model call should be enough for ordinary front matter. Protect
+        # instructional passages, questions, visual evidence and worked examples.
+        if (not quote or quote not in compact(text) or not str(item.get("reason") or "").strip()
+                or page.visual_only or any(k in page.media for k in ("table", "formula"))
+                or len(text) > 350 or re.search(r"[=∫∑→≤≥？?]|(?:def|class)\s+\w+|例如|例题|练习[:：]|证明[:：]", text)):
+            continue
+        if role == "divider" and (len(text) > 48 or len(text.splitlines()) > 2):
+            continue
+        if any(len(x.strip()) > 50 or re.search(r"[；。]|是指|称为|意味着|由于|因此|则有|等于", x)
+               for x in text.splitlines()):
+            continue
+        if role == "credits" and len(text.splitlines()) > 9:
+            continue
+        result[mat.id, page.number] = SourceRef(material_id=mat.id, page=page.number)
+    return list(result.values())
 
 
 def key(ref):
@@ -124,6 +155,10 @@ def classify(definition, pages):
     nodes = definition._nodes_by_id()
     parents = {n.parent_id for n in nodes.values()}
     references = {k for k, page in pages.items() if reference_only(page)}
+    # Independently corroborated teaching evidence wins over a page-role suggestion.
+    taught = {key(r) for n in nodes.values() if n.teaching_role == "lesson" and n.anchor
+              for r in n.source_refs if key(r) in pages and compact(n.anchor) in compact(pages[key(r)].text)}
+    references.update({key(r) for r in definition.reference_pages} - taught)
     definition.reference_pages = [SourceRef(material_id=m, page=p) for m, p in sorted(references)]
     doubts = {}
     for n in nodes.values():
@@ -142,7 +177,7 @@ def classify(definition, pages):
         if n.teaching_role == "container":
             if n.id in parents:
                 continue
-            n.teaching_role = "lesson"
+            n.teaching_role = "review"
         preferred, issue = binding(n, pages)
         if preferred:
             set_refs(n, [SourceRef(material_id=preferred[0], page=preferred[1])])
