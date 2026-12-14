@@ -18,7 +18,7 @@ _LIST = re.compile(r"^(?:知识点|主要内容|条件|性质|方法|分类|包�
 _NAME = re.compile(r"[一-鿿]{1,18}|[A-Za-z][A-Za-z0-9+.#-]*(?: +[A-Za-z][A-Za-z0-9+.#-]*){0,6}")
 _ALIAS = re.compile(r"^(.{1,60}?)(?:\s*\(([^()]{1,40})\)|[, ]*\s*(?:又称为?|也称为?|亦称为?|简称为?|also known as)\s*([^,。;]{1,40}))[。.]?$", re.I)
 _SHORT_NOISE = set("的了在与和或及是为将则由有无不也个一二三四五六七八九十年月日页章节例解答")
-_LIST_LABEL = re.compile(r"(?:条件|分类|性质|方法|类型|特征|要求|要素|包括|分为|有)$")
+_LIST_LABEL = re.compile(r"(?:条件|分类|性质|方法|类型|特征|要求|要素|策略|步骤|包括|分为|有)$")
 _NOUN = re.compile(r"(?!如果|当|若|因为|然后|因此|例如|可用|需要|可以|应当|不能|必须|下面|将|再|用|从)[一-鿿]{1,16}")
 _TASK = re.compile(r"^([一-鿿]{1,6})(和|与)([一-鿿]{1,12}?)(?:来|可|可以|能|用于|也可以)(?:确定|计算|求解|推导|判断|比较)")
 _GENERIC = {"example", "examples", "definition", "meaning", "introduction", "summary",
@@ -91,6 +91,10 @@ def _terms(line, first):
         topic += parts[1].strip()
     elif len(parts) == 2 and re.search(r"(?:问题|目标|内容|应用)$", topic) and _NAME.fullmatch(parts[1]):
         topic = parts[1]
+    if defined := re.match(r"^([一-鿿]{1,16}?)(?:是指|指的是|定义为|的定义是).{2,}", topic):
+        if _NOUN.fullmatch(defined[1]) and defined[1] not in _SHORT_NOISE:
+            yield defined[1], None, True
+            return
     definition = re.fullmatch(r"([一-鿿]{1,15}?)(?:是一种|是一类|属于|被称为|称作)([一-鿿]{2,16})", topic)
     if definition and all(_NOUN.fullmatch(t) for t in definition.groups()):
         for term in definition.groups():
@@ -125,17 +129,17 @@ def _terms(line, first):
             english = left if left.isascii() else right
             # A Chinese heading followed by an English example or subtype is
             # ambiguous. Keep it for review instead of silently equating them.
-            bilingual = (left.isascii() != right.isascii()
-                         and (left.isascii() and len(parts) == 2
-                              or len(left) == 1 and right.isalpha() and not right.isupper())
-                         and not re.search(r"^(?:example|e\.g\.|such as)\b|\b(?:is|are|called|use|select)\b", english, re.I))
+            paired = (left.isascii() != right.isascii() and _NAME.fullmatch(left) and _NAME.fullmatch(right)
+                      and not re.search(r"^(?:example|e\.g\.|such as)\b|\b(?:is|are|called|use|select)\b", english, re.I))
+            bilingual = paired and not english.isupper() and (
+                left.isascii() and len(right) > 1 or english.isalpha() and min(len(left), len(right)) == 1
+            )
             abbreviated = (left.isascii() and right.isascii() and _initials(left) == _initials(right)
                            and any(len(w) > 1 and w.isupper() for w in right.split()))
             if (_NAME.fullmatch(left) and _NAME.fullmatch(right) and
                     (alias[3] or bilingual or abbreviated)):
                 term, other = left, right
-            elif (_NAME.fullmatch(left) and _NAME.fullmatch(right) and not left.isascii()
-                  and right.isascii() and not re.match(r"^(?:example|e\.g\.|such as)\b", english, re.I)):
+            elif paired:
                 yield left, None, True
                 yield right, None, True
                 continue
@@ -318,6 +322,11 @@ def relevant_hint(label, node):
     return any(_matches(t, node) for t in re.split("[（）]", label) if t)
 
 
+def mentions_hint(terms, text):
+    normalized = heading_key(text)
+    return any(_position(heading_key(t), normalized) >= 0 for t in terms)
+
+
 def _position(key, text):
     start = 0
     while key and (i := text.find(key, start)) >= 0:
@@ -326,7 +335,7 @@ def _position(key, text):
             if not re.search(r"[a-z0-9非不]$", left) and not re.match("[a-z0-9]", right):
                 return i
         elif (not left or re.search(r"(?:[\s,、。:;(与和及]|解释|区分|比较|理解|掌握|包括|介绍|以及|所谓|所说的|称为|例如)$", left)) and (
-                not right or re.match(r"[\s,、。:;)与和及的是否指表要意为只必能不需]", right)):
+                not right or re.match(r"[\s,、。:;)与和及的是否指表要意为只必能不需]|定义为|就是", right)):
             return i
         start = i+1
     return -1
@@ -350,7 +359,7 @@ def _passages(page, pair):
 
 
 _EXPLANATION = re.compile(
-    r"^(?:的(?:定义|含义|作用|条件|前提))?(?:就是说|就是指|就是|指的是|是指|指|是|表示|意味着|因为|只有|必须|不能|满足|要求|需要|例如|所以|使得|因此|如果|当|若|称为|即|means\b|requires\b|when\b|because\b|is\b)"
+    r"^(?:的(?:定义|含义|作用|条件|前提))?(?:定义为|就是说|就是指|就是|指的是|是指|指|是|表示|意味着|因为|只有|必须|不能|满足|要求|需要|例如|所以|使得|因此|如果|当|若|称为|即|means\b|requires\b|when\b|because\b|is\b)"
 )
 _META = re.compile(
     r"^(?:本[课节章]|考试|考点|常考|重点|难点|我们|大家|后面|接下来|下一页|上[页节]|错误的说法|正确的说法)"

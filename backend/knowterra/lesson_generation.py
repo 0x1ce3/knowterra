@@ -16,7 +16,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from .chapter_orchestrator import ChapterContext
-from .course_audit import coverage_advisories, page_checklist, relevant_hint
+from .course_audit import coverage_advisories, mentions_hint, page_checklist, relevant_hint
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
     PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
@@ -1705,8 +1705,8 @@ def _route_checklist(evidence, script, facts, node):
             terms = [t for t in re.split("[（）]", label) if t]
 
             def rank(i):
-                return (any(t in details[i] for t in terms),
-                        any(t in owners[i].purpose for t in terms), owners[i].action == "formal")
+                return (mentions_hint(terms, details[i]),
+                        mentions_hint(terms, owners[i].purpose), owners[i].action == "formal")
 
             best = max(teaching, key=rank)
             if not any(rank(best)[:2]) and (node.level in {"chapter", "domain"} or not relevant_hint(label, node)):

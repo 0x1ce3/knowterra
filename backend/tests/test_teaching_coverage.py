@@ -83,9 +83,15 @@ class TeachingCoverageTests(TestCase):
 
     def test_definition_children_not_synonyms(self):
         self.assertEqual(page_checklist(deck("氢气是一种可燃气体。").pages[0]), ["氢气", "可燃气体"])
+        self.assertEqual(page_checklist(deck("策略：先进先出、后进先出").pages[0]), ["先进先出", "后进先出"])
+        for verb in ("是指", "定义为", "指的是"):
+            text = "速度" + verb + "物体位置随时间的变化率。"
+            self.assertEqual(page_checklist(deck(text).pages[0]), ["速度"])
+            self.assertEqual(panel(text, "速度", text)["速度"]["lesson_status"], "evidence")
         for title in ("排序（Quicksort）", "查找（Binary Search）", "二叉树（BST）", "树（Binary Tree）"):
             self.assertFalse(any(x.get("alias") for x in inventory([deck(title)])))
         for text, expected in (("栈（Stack）", "Stack"), ("Depth First Search: (深度优先搜索)", "深度优先搜索"),
+                               ("Queue（队列）", "队列"), ("Binary Tree (二叉树)", "二叉树"),
                                ("Virtual Reality (VR)", "VR")):
             self.assertEqual(inventory([deck(text)])[0]["alias"], expected)
 
@@ -129,9 +135,9 @@ class TeachingCoverageTests(TestCase):
         from knowterra.lesson_script import Beat
         n = _sample_node("m")
         n.title = "单值性"
-        beat = Beat(action="formal", purpose="解释单值性", source_refs=[n.source_refs[0]])
+        beat = Beat(action="formal", purpose="解释单值性与加速度", source_refs=[n.source_refs[0]])
         from types import SimpleNamespace
-        src = dict(**n.source_refs[0].model_dump(), 候选目标=["连续性", "单值性", "图形待核"])
+        src = dict(**n.source_refs[0].model_dump(), 候选目标=["连续性", "速度", "单值性", "图形待核"])
         result = _route_checklist([src], SimpleNamespace(beats=[beat]), {}, n)
         self.assertEqual(result[1][0]["候选目标"], ["单值性", "图形待核"])
 
