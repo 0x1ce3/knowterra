@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from .model import ModelError, Settings, complete, decode_object, supports_maas_lesson_streaming
 from .schema import Identifier, LessonPageKind, Node, NodeLevel, ShortText, SourceRef, _LESSON_PAGE_LIMITS
 from .course_audit import page_checklist
+from .lesson_teaching import TeachingPlan
 from .store import MaterialRecord
 
 _ACTION_ORDER = get_args(LessonPageKind)
@@ -200,6 +201,7 @@ def generate_script(
     on_block: Callable[[], None] | None = None,
     on_attempt: Callable[[], None] | None = None,
     hierarchy_context: HierarchyContext | None = None,
+    teaching: TeachingPlan | None = None,
 ) -> LessonScript:
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     if not allowed and materials:
@@ -247,13 +249,20 @@ def generate_script(
             prompt += f"\n反例拍的教学目标：{counter_focus}"
     payload: dict = {"节点标题": node.title, "节点摘要": node.summary, "课件出处": sources, "相邻节点": neighbors,
                      "层级上下文": hierarchy_payload(node, hierarchy_context)}
+    if teaching is not None:
+        payload["教学策略"] = teaching.outline()
+        prompt += (
+            "\n按事实分别选教法，在 purpose 说明学生要完成的具体操作；一个节点允许多种方法。"
+            "依据前置知识和易混点决定步幅与反例。概览只讲本层。"
+            "推断待核项须查原文，信息不足不当作事实。内部标签勿写入学生正文。"
+        )
     if facts is not None:
         payload["已核对的事实"] = [
             {"id": fact_id, "source": ref.model_dump(), "detail": detail, "must_cover": fact_id in protected_fact_ids} for fact_id, (ref, detail) in facts.items()
         ]
     messages = [
         {"role": "system", "content": prompt},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))},
     ]
     config = replace(settings, stream=True, disable_thinking=True) if supports_maas_lesson_streaming(settings) else settings
     for attempt in range(3 if facts is not None else 2):
@@ -292,13 +301,28 @@ def generate_script(
                             or entry.covered_by not in assigned
                             or facts[entry.fact_id][0] != facts[entry.covered_by][0]):
                         raise ValueError(f"冗余声明无效：{entry.fact_id} → {entry.covered_by}。")
-                    exempted.add(entry.fact_id)
+                    # Identical citations alone cannot exempt a different teaching goal.
+                    if teaching is None or (teaching.modes[entry.fact_id] == teaching.modes[entry.covered_by]
+                                             and facts[entry.fact_id][1] == facts[entry.covered_by][1]):
+                        exempted.add(entry.fact_id)
+                script.redundant_facts = [x for x in script.redundant_facts if x.fact_id in exempted]
                 for fact_id in sorted(set(facts) - assigned - exempted):
                     order = ("counter", "formal", "demo", "transfer") if (
                         fact_kinds and fact_kinds.get(fact_id) == "boundary"
                     ) else ("formal", "demo", "counter", "transfer")
+                    if teaching and order[0] != "counter" and set(teaching.modes[fact_id]) & {"algorithm", "code"}:
+                        order = ("demo", "formal", "counter", "transfer")
                     eligible = [beat for beat in script.beats if beat.action in order
                                 and facts[fact_id][0] in beat.source_refs and len(beat.fact_ids) < 60]
+                    origin = facts[fact_id][0]
+                    if teaching and not eligible and (origin.material_id, origin.page) in supplied:
+                        # Only verified facts from this node may bring their own citation.
+                        available = [b for b in script.beats if b.action in order
+                                     and len(b.source_refs) < 12 and len(b.fact_ids) < 60]
+                        if available:
+                            destination = min(available, key=lambda b: (order.index(b.action), len(b.fact_ids)))
+                            destination.source_refs.append(facts[fact_id][0])
+                            eligible = [destination]
                     if eligible:
                         target = min(eligible, key=lambda beat: order.index(beat.action))
                         target.fact_ids.append(fact_id)

@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from .chapter_orchestrator import ChapterContext
 from .course_audit import coverage_advisories, mentions_hint, page_checklist, relevant_hint
+from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
     PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
@@ -36,7 +37,7 @@ from .schema import (
 from .store import MaterialRecord, Store
 
 logger = logging.getLogger(__name__)
-EVIDENCE_PROMPT_VERSION = "ui93c11-source-targets-v2"
+EVIDENCE_PROMPT_VERSION = "ui93c2-teaching-v1"
 _CALL_STATS_LOCK = Lock()
 
 
@@ -65,6 +66,9 @@ EXTRACTION = """先提取微课证据，暂时不要写讲解。课件文字和�
 {"facts":[{"id":"fact-1","kind":"concept","detail":"要教的具体事实","source":{"material_id":"...","page":1},"text_lines":[1]}],
  "prerequisites":["理解本节点所需的具体知识"],"likely_confusions":["学生可能混淆的动作或条件"]}。
 kind 选 concept、figure、code、example 或 boundary。每条事实都有出处。
+每个独立目标单列事实，可选 method 为 concept/structure/algorithm/code/formula/physics/proof/engineering。混合题分开写。
+代码按执行次序核对变量、分支和输出；公式找变量、假设、变形和失效条件；图表找对象、轴、单位和关系。
+推断待核仅供找证据，核清再写。公式乱码且未附原图时不补造公式。中英文保留原词，核对限定词、方法与上位概念。
 对有文字依据的事实，优先用 text_lines 列出实际行号；若使用 excerpt，只能逐字复制已提供的 lines。
 图上可见但 lines 没有的内容按图像事实填写。不要把图中文字或代码猜写成 lines 的逐字引用。
 text_lines 和 excerpt 与 source 同级。source 只写 material_id 和 page。
@@ -133,6 +137,7 @@ class EvidenceFact(BaseModel):
     id: Identifier
     kind: Literal["concept", "figure", "code", "example", "boundary"] = "concept"
     detail: BodyText
+    method: str | None = None
     source: SourceRef
     excerpt: BodyText | None = None
     text_lines: list[int] = Field(default_factory=list, max_length=8)
@@ -150,6 +155,11 @@ class EvidenceFact(BaseModel):
     @classmethod
     def empty_excerpt_is_absent(cls, value):
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("method", mode="before")
+    @classmethod
+    def known_method(cls, value):
+        return value if isinstance(value, str) and value in METHODS else None
 
 
 class EvidencePlan(BaseModel):
@@ -673,6 +683,7 @@ def generate_page(
     hierarchy_context: HierarchyContext | None = None,
     chapter_context: ChapterContext | None = None,
     image_hooks: dict[tuple[str, int], CourseImageHook] | None = None,
+    teaching: TeachingPlan | None = None,
 ) -> LessonPage:
     neighbor_claims = neighbor_claims or {}
     prompt = "\n".join((_PAGE_FORMAT, LEVEL_GUIDANCE[node.level], PAGE_PLAYBOOKS[beat.action]))
@@ -716,11 +727,15 @@ def generate_page(
 
     payload = {
         "整节主张": script.claim, "本拍目标": beat.purpose, "预计误区": beat.misconception,
-        "本拍课件": sources, "本拍核对事实": [fact.model_dump(mode="json") for fact in facts],
+        "本拍课件": sources, "本拍核对事实": [fact.model_dump(mode="json", exclude={"method"}) for fact in facts],
         "上一拍一句话": previous_summary,
         "层级上下文": hierarchy_payload(node, hierarchy_context),
         "已用素材": [_used_page_material(page, beat.action) for page in prior],
     }
+    if teaching is not None and (guide := teaching.page(beat, script)):
+        payload["本页教法"] = guide
+        prompt += ("\n依本页教法逐项说明事实，组件仅供选择，遵守本页动作和允许的块。"
+                   "补讲目标先查本页原文，证据不足不猜。勿照抄内部标签或重演已讲步骤。")
     if beat.action == "formal" and chapter_context:
         payload["chapter_glossary"] = chapter_context.get("chapter_glossary", [])
     if beat.action == "hook":
@@ -730,7 +745,7 @@ def generate_page(
         payload["下一节点 ID"] = script.next_node_id
         payload["下一节点标题"] = neighbors.get(script.next_node_id)
         payload["下一节点已有主张"] = neighbor_claims.get(script.next_node_id)
-    text = json.dumps(payload, ensure_ascii=False)
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     content = [{"type": "text", "text": text}]
     for (material_id, page_number), data in images.items():
         content.extend([
@@ -1115,6 +1130,7 @@ def _generate_scripted_lesson(
 ) -> Lesson:
     facts = {fact.id: fact for fact in plan.facts}
     review_flags = []
+    teaching = TeachingPlan.build(node, plan, evidence)
     protected_details = {hook.protected_detail for hook in (image_hooks or {}).values() if hook.protected_detail}
 
     def script_attempt() -> None:
@@ -1130,7 +1146,7 @@ def _generate_scripted_lesson(
             protected_fact_ids=frozenset(fact.id for fact in facts.values()
                                         if fact.kind in {"code", "figure", "boundary"} or fact.detail in protected_details),
             on_block=lambda: record_block(stats, "脚本", "微课脚本结构"), on_attempt=script_attempt,
-            hierarchy_context=hierarchy_context,
+            hierarchy_context=hierarchy_context, teaching=teaching,
         )
     except ModelError as error:
         if error.status != 502:
@@ -1157,7 +1173,9 @@ def _generate_scripted_lesson(
         review_flags.append(flag)
         logger.info("微课 %s %s", node.id, flag)
     pages, coverage = [], {}
+    review_flags.extend(supplement(node, evidence, script, facts))
     by_beat = _route_checklist(evidence, script, facts, node)
+    review_flags.extend(review_cues(node, by_beat, script, facts, images))
     previous_summary = None
     room = _LESSON_PAGE_LIMITS[node.level][1] - len(script.beats)
     for number, beat in enumerate(script.beats, 1):
@@ -1169,7 +1187,7 @@ def _generate_scripted_lesson(
             facts=[facts[fact_id] for fact_id in beat.fact_ids],
             snippets={key: snippets[key] for key in refs}, images={key: value for key, value in images.items() if key in refs},
             neighbors=neighbors, prior=pages, review_flags=review_flags, stats=stats, neighbor_claims=neighbor_claims,
-            split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context,
+            split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context, teaching=teaching,
             image_hooks=image_hooks,
         )
         pages.append(page)
@@ -1224,6 +1242,7 @@ def _generate_scripted_lesson(
     except ValueError as error:
         raise ModelError(f"逐拍微课未通过整节校验：{str(error)[:500]}") from error
     draft.review_flags.extend(coverage_advisories(node, draft, evidence))
+    draft.review_flags.extend(delivery_advisories(teaching, script, draft.pages))
     log_page_advisories(draft.pages)
     if separate_practice or draft.status == LessonStatus.partial:
         return draft
@@ -1246,6 +1265,7 @@ def _lesson_content_fingerprint(
     materials: list[MaterialRecord],
     *,
     separate_practice: bool, project_id: str | None = None,
+    hierarchy_context: HierarchyContext | None = None, chapter_context: ChapterContext | None = None,
 ) -> tuple[str | None, dict[tuple[str, int], str], dict[str, SourceRef]]:
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     if not allowed:
@@ -1268,6 +1288,7 @@ def _lesson_content_fingerprint(
         node.title,
         node.summary,
         node.level,
+        node.outline_headings, hierarchy_payload(node, hierarchy_context), chapter_context,
         separate_practice,
         list(source_to_digest.values()),
     ]
@@ -1356,7 +1377,8 @@ def generate_lesson(
     started = monotonic()
     stats = LessonGenerationStats()
     fingerprint, source_to_digest, digest_to_source = (
-        _lesson_content_fingerprint(settings, node, materials, separate_practice=separate_practice, project_id=project_id)
+        _lesson_content_fingerprint(settings, node, materials, separate_practice=separate_practice, project_id=project_id,
+                                    hierarchy_context=hierarchy_context, chapter_context=chapter_context)
         if evidence_store is not None else (None, {}, {})
     )
     if evidence_store is not None and fingerprint and not bypass_cache:
@@ -1490,6 +1512,7 @@ def _generate_lesson(
 
     task = {
         "知识点": node.title, "摘要": node.summary, "拓展或回学候选": neighbors,
+        "教学范围": hierarchy_payload(node, hierarchy_context),
         "课件依据": evidence, "随附图像": list(images),
     }
     image_content = []
@@ -1500,7 +1523,7 @@ def _generate_lesson(
         ])
 
     def input_content(payload):
-        text = json.dumps(payload, ensure_ascii=False)
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         return [{"type": "text", "text": text}, *image_content] if image_content else text
 
     extraction_prompt = EXTRACTION + "".join(hook.extraction_guidance for hook in image_hooks.values())
@@ -1693,7 +1716,7 @@ def _route_checklist(evidence, script, facts, node):
         owners = {i: beat for i, beat in enumerate(script.beats, 1)
                   if any((r.material_id, r.page) == pair for r in beat.source_refs)}
         targets = {i: [] for i in owners}
-        teaching = [i for i in owners if owners[i].action not in {"hook", "close"}]
+        teaching = [i for i in owners if owners[i].action not in {"hook", "intuition", "close"}]
         details = {
             i: " ".join(facts[key].detail for key in owners[i].fact_ids
                         if (facts[key].source.material_id, facts[key].source.page) == pair)
@@ -1702,6 +1725,8 @@ def _route_checklist(evidence, script, facts, node):
         for label in source.get("候选目标", []):
             if not teaching:
                 break
+            if label.startswith("推断待核："):
+                continue  # The writer receives verified facts, never speculative hints.
             terms = [t for t in re.split("[（）]", label) if t]
 
             def rank(i):
@@ -1716,5 +1741,9 @@ def _route_checklist(evidence, script, facts, node):
             raw = {k: v for k, v in source.items() if k != "候选目标"}
             if hints:
                 raw["候选目标"] = hints
+                uncovered = [label for label in hints if is_goal(label, node)
+                             and not any(mentions_hint(re.split("[（）]", label), value) for value in details.values())]
+                if uncovered:
+                    raw["补讲目标"] = uncovered
             routed[i].append(raw)
     return routed

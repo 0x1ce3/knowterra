@@ -38,7 +38,9 @@ function rowsOf(data: KnowledgeAudit, project: Project): Row[] {
     })),
     ...groupAuditHints(data.items).map(refs=>{
       const t=refs[0]
-      return { status:t.status, kind:t.kind, reason:t.reason, title:t.alias ? t.text + '（' + t.alias + '）' : t.text,
+      const reason=t.lesson_status==='missing' || t.lesson_status==='mention'
+        ? t.reason+'。补讲本目标并复核出处' : t.reason
+      return { status:t.status, kind:t.kind, reason, title:t.alias ? t.text + '（' + t.alias + '）' : t.text,
         refs, targets:titles(t.node_ids), body:t.lesson_status, excerpt:t.excerpt,
         page:t.lesson_node && t.lesson_page ? titles([t.lesson_node]) + ' · ' + t.lesson_page : undefined }
     }),

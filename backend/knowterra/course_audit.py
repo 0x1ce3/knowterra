@@ -4,6 +4,7 @@ import re
 import unicodedata
 
 from .semantic_outline import chapter_header, heading_key, teaching_units
+from .source_cues import source_cues
 
 _NUMBER = re.compile(r"^\s*(?:\d+(?:\.\d+){0,3}[.、:]?\s+|[（(]\d+[）)]\s*)")
 _CONTENTS = {"目录", "本章目录", "本章内容", "本节内容", "contents", "outline"}
@@ -175,6 +176,7 @@ def page_checklist(page):
         return ["目录，仅核对提及范围"]
     result = [label for kind, label in (("figure","图形待核"), ("table","表格待核"), ("formula","公式待核"))
               if kind in page.media]
+    result.extend(dict.fromkeys(cue.hint for cue in source_cues(page.text)))
     remaining = 200
     for i, s in enumerate(lines):
         medium = ("代码待核" if _CODE.search(s) else "表格待核" if " | " in s
@@ -230,6 +232,10 @@ def inventory(materials, *, headings_only=False):
                 for line in directory:
                     add("heading", line)
                 continue
+            if not directory:
+                for cue in source_cues(page.text):
+                    add("concept", cue.label, cue.line, explicit=True)
+                    seen["concept", cue.label]["inference"] = cue.basis
             for kind in page.media:
                 if kind == "table" and " | " in page.text:
                     continue
@@ -406,6 +412,27 @@ def _lesson_evidence(terms, pair, targets):
     return mention or {"lesson_status": "pending" if pending else "missing"}
 
 
+def _local_glossary(items, unit_of):
+    """Reuse explicit translations only inside one material and teaching unit."""
+    translations = defaultdict(set)
+    for item in items:
+        original, alias = item["text"], item.get("alias")
+        if item["kind"] != "concept" or not alias or original.isascii() == alias.isascii():
+            continue
+        english, chinese = (original, alias) if original.isascii() else (alias, original)
+        pair = item["material_id"], item["page"]
+        translations[pair[0], unit_of[pair], heading_key(english)].add(chinese)
+    return {key: next(iter(names)) for key, names in translations.items() if len(names) == 1}
+
+
+def _bilingual_target(term, node):
+    """Require an explicit pair, not English words merely used in an example."""
+    if not term.isascii() or not re.search("[一-鿿]", node.title):
+        return False
+    title, label = re.escape(heading_key(node.title)), re.escape(heading_key(term))
+    return bool(re.search(rf"(?:^|[\s,:;。]){title}\s*\(\s*{label}\s*\)", heading_key(node.summary)))
+
+
 def course_audit(materials, definition, checklist=()):
     """Separate map matching from lesson evidence. Neither certifies teaching quality.
 
@@ -433,6 +460,7 @@ def course_audit(materials, definition, checklist=()):
     # Limit heading lookups to the same source unit (a chapter may span files).
     unit_of = {(m.id, p.number): i for i,u in enumerate(_index_pages(materials))
                for m,p in u.pages.values()}
+    glossary = _local_glossary(items, unit_of)
     for n in nodes.values():
         for h in n.outline_headings:
             for u in {unit_of.get((r.material_id, r.page)) for r in n.source_refs}:
@@ -443,6 +471,10 @@ def course_audit(materials, definition, checklist=()):
         pair = item["material_id"], item["page"]
         kind, text = item["kind"], item["text"]
         terms = [item.get("title", text)]
+        if kind == "concept" and text.isascii() and not item.get("alias"):
+            translation = glossary.get((pair[0], unit_of[pair], heading_key(text)))
+            if translation:
+                item = {**item, "alias": translation, "alias_from_unit": True}
         if item.get("alias"):
             terms.append(item["alias"])
         targets = [n for n in by_page[pair] if n.level in {"section", "leaf"}]
@@ -470,6 +502,12 @@ def course_audit(materials, definition, checklist=()):
             matches = [n for n in targets if any(_matches(t, n) or _key(t) in aliases[n.id] for t in terms)]
             if len(matches) == 1:
                 status, reason, targets = "matched", "同页目标命中", matches
+                if item.get("alias_from_unit"):
+                    reason = "同一材料、同章原文译名与本页节点吻合"
+                elif not item.get("alias") and _bilingual_target(text, matches[0]):
+                    terms.append(matches[0].title)
+                    item = {**item, "alias": matches[0].title}
+                    reason = "本页原词与地图所列译名成对，仍需核对译义"
             elif matches:
                 status, reason, targets = "duplicate", "同一目标有多个候选归属", matches
             elif kind == "manual":
@@ -483,6 +521,15 @@ def course_audit(materials, definition, checklist=()):
                 reason = "原页词项未直接命中，需核对译名或遗漏"
         elif kind in {"figure","visual_only","table","formula","code","unknown"}:
             reason = "已定位原页，需核对图意、数值或步骤"
+        if item.get("inference"):
+            reason = f"推断待核 · {item['inference']}。{reason}"
+        if kind == "concept" and item.get("explicit") and pair not in directory:
+            if status == "uncovered":
+                reason += "。核对后补入现有节点，独立目标可新增节点"
+            elif status == "translation":
+                reason += "。先核对原词和适用范围，勿按页码归并"
+            elif status == "duplicate":
+                reason += "。确认主讲节点并保留关联"
         result = dict(**item, status=status, reason=reason, node_ids=[n.id for n in targets])
         if kind in {"concept", "manual"} and status not in {"matched", "duplicate"}:
             # Retain the local context for grouping, never present a mere
@@ -540,7 +587,7 @@ def coverage_advisories(node, lesson, sources):
         lines = [s.strip() for s in source["text"].splitlines() if s.strip() and not s.strip().isdecimal()]
         if source.get("visual_only") or not lines or lines[0].casefold() in _CONTENTS:
             continue
-        goals = {}
+        goals = {cue.label: None for cue in source_cues(source["text"])}
         for i, line in enumerate(lines):
             if _CODE.search(line) or " | " in line:
                 continue
@@ -552,6 +599,8 @@ def coverage_advisories(node, lesson, sources):
             terms = [term, alias] if alias else [term]
             if not any(_matches(t, node) for t in terms):
                 continue
+            if not alias and _bilingual_target(term, node):
+                terms.append(node.title)
             state = _lesson_evidence(terms, pair, [current])["lesson_status"]
             if state in {"missing", "mention"}:
                 gaps.append(f"{term}（{alias}）" if alias else term)
