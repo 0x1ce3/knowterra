@@ -58,6 +58,7 @@ function NodeDocumentViewer({
 }: DocumentFloatingViewerProps) {
   const currentPage = useRef<ReadingPageContext | null>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const [tabBar, setTabBar] = useState<HTMLDivElement | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [retry, setRetry] = useState(0)
   const [requested, setRequested] = useState(false)
@@ -202,16 +203,17 @@ function NodeDocumentViewer({
       }}
     >
       <Card
-        className={`terra-sanctum flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${hasContent ? 'h-full max-h-[52rem]' : ''}`}
-        style={{ maxWidth: fullscreen ? undefined : hasContent ? '76rem' : '48rem' }}
+        className={`terra-sanctum @container/reader flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${hasContent ? 'h-full max-h-[62rem]' : ''}`}
+        style={{ maxWidth: fullscreen ? undefined : hasContent ? '94rem' : '48rem' }}
       >
-        <div className="terra-sanctum-header flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5 sm:px-4">
-          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        <div className="terra-sanctum-header flex shrink-0 flex-wrap items-center justify-between gap-1 border-b px-2 py-2 @lg/reader:px-5">
+          <div ref={setTabBar} className="min-w-0 empty:hidden" />
+          {!hasContent && <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
             <span className="truncate">{region.title}</span>
             <span>/</span>
             <span className="truncate font-medium text-foreground">{node.title}</span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          </div>}
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 @lg/reader:gap-2">
             {!node.lesson && modelConfigured && !shouldPrepare && (
               <Button type="button" size="sm" onClick={() => setRequested(true)}>生成微课</Button>
             )}
@@ -219,12 +221,12 @@ function NodeDocumentViewer({
               type="button"
               variant="outline"
               size="sm"
-              className="h-7 gap-1.5 text-xs"
+              className="h-8 gap-1.5 px-2 text-xs"
               aria-label="关联到问答"
               onClick={() => onAskNode(node, undefined, currentPage.current)}
             >
               <MessageSquare className="size-3.5" />
-              <span className="hidden sm:inline">关联到问答</span>
+              <span className="hidden @lg/reader:inline">关联到问答</span>
             </Button>
             <Button type="button" variant="ghost" size="icon-sm" aria-pressed={fullscreen}
               aria-label={fullscreen ? '退出全屏阅读' : '全屏阅读'}
@@ -245,8 +247,8 @@ function NodeDocumentViewer({
           </div>
         </div>
 
-        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain" role="region" aria-label="课程阅读区" data-lesson-scroll tabIndex={0}>
-          <div className="mx-auto w-full min-w-0 max-w-3xl space-y-4 px-4 py-5 sm:px-6 sm:py-8">
+        <div className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain ${hasContent ? '[container-type:size]' : ''}`} role="region" aria-label="课程阅读区" data-lesson-scroll tabIndex={0}>
+          <div className={hasContent ? 'mx-auto w-full min-w-0 max-w-[96rem]' : 'mx-auto w-full min-w-0 max-w-3xl space-y-4 px-4 py-5 sm:px-6 sm:py-8'}>
             {shouldPrepare && (job.state === 'failed' ? (
               <Alert variant="destructive">
                 <AlertDescription className="flex flex-wrap items-center gap-2 wrap-anywhere">
@@ -255,7 +257,7 @@ function NodeDocumentViewer({
                 </AlertDescription>
               </Alert>
             ) : (
-              <div role="status" className="space-y-2 text-sm">
+              <div role="status" className={preview ? 'space-y-2 border-b px-5 py-3 text-sm' : 'space-y-2 text-sm'}>
                 <p className="flex items-center gap-2">
                   <LoaderCircle className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
                   <span>{generationLabel} · 已用 {elapsedSeconds} 秒</span>
@@ -271,7 +273,7 @@ function NodeDocumentViewer({
               </div>
             ))}
             {lesson ? (
-              <LessonReader key={initialPageId ?? undefined} initialPageId={initialPageId} onReadingPageChange={handleReadingPage} project={project} node={node} lesson={lesson} preview={preview}
+              <LessonReader key={initialPageId ?? undefined} tabBar={tabBar} initialPageId={initialPageId} onReadingPageChange={handleReadingPage} project={project} node={node} lesson={lesson} preview={preview}
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated} onClose={onClose}
                 onExperimentReady={onLessonCreated} onRetry={modelConfigured ? retryLesson : undefined}
                 retryDisabled={preparing || job.state === 'failed'}

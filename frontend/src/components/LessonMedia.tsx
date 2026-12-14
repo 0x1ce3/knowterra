@@ -16,7 +16,7 @@ export function AnnotatedSlide({ projectId, slide }: { projectId: string; slide:
   const { material_id, page } = slide.source
   const url = `/api/projects/${projectId}/materials/${material_id}/pages/${page}/image`
   return (
-    <figure className="space-y-3 rounded-lg border p-3">
+    <figure className="@container/media min-w-0 space-y-3 rounded-lg border bg-card p-3">
       <figcaption className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
         {slide.caption}
         {loaded && (reading || slide.notes.length > 0) && (
@@ -26,7 +26,7 @@ export function AnnotatedSlide({ projectId, slide }: { projectId: string; slide:
           <a href={url} target="_blank" rel="noreferrer">放大原图</a>
         </Button>}
       </figcaption>
-      <div className={cn('grid gap-4', overlay && (reading || slide.notes.length > 0) && 'xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')}>
+      <div className={cn('grid gap-4', overlay && (reading || slide.notes.length > 0) && '@[41rem]/media:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')}>
         {missing ? <p className="rounded-md bg-muted p-3 text-sm">当前环境缺少第 {page} 页原图。</p> : (
           <div className="relative self-start rounded border">
             <img src={url} alt={slide.caption} className="block h-auto w-full" onLoad={() => setLoaded(true)}
@@ -102,7 +102,7 @@ export function SearchTrace({ trace, onLine, codeText }: { trace: NonNullable<Le
   const step = steps[index]
   useEffect(() => { onLine(step?.line ?? null) }, [step?.line, onLine])
   return (
-    <section className="space-y-3 rounded-lg border p-3" aria-label="二分查找推演">
+    <section className="@container/media min-w-0 space-y-3 rounded-lg border bg-card p-3" aria-label="二分查找推演">
       <div className="flex flex-wrap items-center gap-2">
         <label htmlFor={targetId} className="text-sm font-medium">目标值</label>
         <Input id={targetId} type="number" value={input} className="w-24" onChange={event => {
@@ -140,14 +140,14 @@ export function AnnotatedCode({ projectId, sourceCode, activeLine, onLine }: {
   const { material_id, page } = sourceCode.source
   const url = `/api/projects/${projectId}/materials/${material_id}/pages/${page}/image`
   return (
-    <figure className="space-y-3 rounded-lg border p-3">
+    <figure className="@container/media min-w-0 space-y-3 rounded-lg border bg-card p-3">
       <figcaption className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
         课件源代码 · 第 {page} 页 · {sourceCode.first_line ? '原页文本行号' : '片段行号'}
         <Button asChild variant="outline" size="sm">
           <a href={url} target="_blank" rel="noreferrer">查看代码原页</a>
         </Button>
       </figcaption>
-      <div className="grid gap-3 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+      <div className="grid gap-3 @[41rem]/media:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <pre className="overflow-x-auto rounded-md bg-muted/60 py-2 text-xs leading-6"><code>
           {sourceCode.text.split('\n').map((line, index) => (
             <span key={index} className={cn('block w-full min-w-max pr-3', activeLine === index + 1 && 'bg-primary/15')}>

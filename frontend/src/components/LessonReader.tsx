@@ -1,11 +1,15 @@
-import { ArrowRight, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Progress } from '@/components/ui/progress'
+import { createPortal } from 'react-dom'
+import { ReadingRoute } from './ReadingRoute'
+import { TreeSketch } from './TreeSketch'
+import { companionIndex, forkLabels, sharedExample, treeSketch } from '@/lib/reading-layout'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -51,49 +55,6 @@ function reviewIndex(pages: LessonPage[], id: string | null) {
   return exact >= 0 ? exact : Math.max(0, pages.findIndex(page => resolvePageKind(page) === 'formal'))
 }
 
-function LessonStepper({ pages, index, visited, onSelect, visible }: {
-  pages: LessonPage[]; index: number; visited: ReadonlySet<string>; onSelect: (index: number) => void; visible: boolean
-}) {
-  const track = useRef<HTMLDivElement>(null)
-  const active = useRef<HTMLButtonElement>(null)
-  useLayoutEffect(() => {
-    if (!visible || !track.current || !active.current) return
-    const bounds = track.current.getBoundingClientRect()
-    const step = active.current.getBoundingClientRect()
-    const offset = step.left < bounds.left ? step.left - bounds.left :
-      step.right > bounds.right ? step.right - bounds.right : 0
-    if (offset) track.current.scrollBy({ left: offset })
-  }, [index, pages.length, visible])
-
-  return <nav aria-label="讲解目录" className="min-w-0 space-y-2 border-b pb-3">
-    <div className="flex items-center gap-3">
-      <span className="shrink-0 text-xs font-semibold text-muted-foreground tabular-nums">第 {index + 1} / {pages.length} 拍</span>
-      <Progress value={100 * (index + 1) / pages.length} aria-label="当前拍数" className="h-1 flex-1" />
-    </div>
-    <div ref={track} data-lesson-stepper
-      className="flex w-full min-w-0 gap-1.5 overflow-x-auto overscroll-x-contain p-1 motion-safe:scroll-smooth">
-      {pages.map((item, i) => {
-        const kind = resolvePageKind(item)
-        const current = index === i
-        const seen = visited.has(item.id) && !current
-        return <Button key={item.id} ref={current ? active : undefined} variant="ghost" size="sm"
-          data-kind={kind ?? undefined} aria-current={current ? 'page' : undefined}
-          aria-label={`${i + 1}. ${item.title}${seen ? '，已阅读' : ''}`} title={item.title}
-          className={cn('terra-beat shrink-0 gap-1.5 rounded-full border px-2 text-xs',
-            current ? 'border-[var(--beat-rule)] bg-card text-[var(--beat-ink)] shadow-xs hover:bg-card hover:text-[var(--beat-ink)]'
-              : 'border-transparent text-muted-foreground')}
-          onClick={() => onSelect(i)}>
-          <span aria-hidden="true" className={cn('grid size-5 shrink-0 place-items-center rounded-full text-[10px] tabular-nums',
-            current ? 'bg-[var(--beat-paper)] text-[var(--beat-ink)]' : seen ? 'bg-primary text-primary-foreground' : 'bg-muted')}>
-            {seen ? <Check className="size-3" /> : i + 1}
-          </span>
-          <span className="max-w-24 truncate">{kind ? pageKinds[kind].label : item.title}</span>
-        </Button>
-      })}
-    </div>
-  </nav>
-}
-
 function PageHeading({ page }: { page: LessonPage }) {
   const kind = resolvePageKind(page)
   const metadata = kind ? pageKinds[kind] : null
@@ -108,8 +69,8 @@ function PageHeading({ page }: { page: LessonPage }) {
   </header>
 }
 
-function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab }: {
-  project: Project; page: LessonPage; onRelated: (id: string) => void
+function ReadingPage({ project, page, pages, onRelated, onSource, experiment, onOpenLab }: {
+  project: Project; page: LessonPage; pages?: LessonPage[]; onRelated: (id: string) => void
   experiment?: boolean; onOpenLab?: () => void
   onSource: (materialId: string, page: number) => void
 }) {
@@ -130,45 +91,74 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
       visibleBlocks.find(block => block.type === 'binary-traversal' && ['stack', 'queue', 'leaves'].includes(block.mode))
     : undefined
   const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
+  const includeImages = !experiment || showExperimentContext || linkedTraversal || visibleBlocks.some(block => block.type === 'binary-traversal')
+  const slides = includeImages ? page.images : []
+  const code = !experiment || page.trace || linkedTraversal ? page.code : null
+  const companion = experiment || slides.length || code ? -1 : companionIndex(visibleBlocks, kind === 'hook')
+  const paired = !experiment && (slides.length > 0 || Boolean(code) || companion >= 0)
+  const fork = companion < 0 ? undefined : forkLabels(visibleBlocks[companion])
+  const example = pages && companion >= 0 && visibleBlocks[companion].type === 'prediction'
+    ? sharedExample(page, pages) : undefined
+  const sketch = fork && treeSketch('root', { root: ['left', 'right'], left: [null, null], right: [null, null] },
+    { root: fork[0], left: fork[1], right: fork[2] })
+  const summary = page.claim && <Card data-kind={kind ?? undefined}
+    className="terra-beat min-w-0 gap-1 rounded-lg border-[var(--beat-rule)] border-l-4 bg-[var(--beat-paper)] px-4 py-3 shadow-none">
+    <p className="text-xs font-semibold text-[var(--beat-ink)]">{kind === 'counter' ? '避坑要点' : '本页要点'}</p>
+    <LessonText className="font-medium leading-7 text-foreground" text={page.claim} />
+  </Card>
+  const deferSummary = kind === 'hook' && visibleBlocks.some(block => block.type === 'prediction')
+  const slideViews = slides.map((slide, i) => <AnnotatedSlide key={i} projectId={project.id} slide={slide} />)
+  const codeView = code && <AnnotatedCode projectId={project.id} sourceCode={code} activeLine={activeLine} onLine={setActiveLine} />
   return (
-    <article className="mx-auto w-full min-w-0 space-y-6 wrap-anywhere">
-      <PageHeading page={page} />
-      {page.claim && <Card data-kind={kind ?? undefined}
-        className="terra-beat min-w-0 gap-1 border-[var(--beat-rule)] border-l-4 bg-[var(--beat-paper)] px-4 py-3 shadow-none">
-        <p className="text-xs font-semibold text-[var(--beat-ink)]">{kind === 'counter' ? '避坑要点' : '本页要点'}</p>
-        <LessonText className="font-medium leading-7 text-foreground" text={page.claim} />
-      </Card>}
-      <LessonText className="text-base leading-8" text={page.introduction} />
-      {!page.images.length && visibleBlocks.some(block => block.type === 'binary-traversal') &&
-        <p className="text-sm text-muted-foreground">本页未附原图，树形仅供推演。</p>}
-      {(!experiment || showExperimentContext || linkedTraversal || visibleBlocks.some(block => block.type === 'binary-traversal')) && page.images.map((slide, index) =>
-        <AnnotatedSlide key={page.id + ':' + slide.source.material_id + ':' + slide.source.page + ':' + index} projectId={project.id} slide={slide} />
-      )}
-      {experiment && page.trace && <SearchTrace trace={page.trace} codeText={page.code?.text} onLine={setActiveLine} />}
-      {visibleBlocks.map((block, index) => <DocumentSection key={index} block={block}
-          onPredictionAnswered={showExperimentContext && block.type === 'prediction'
-            ? () => setAnsweredPredictions(previous => previous.includes(index) ? previous : [...previous, index])
-            : undefined}
-          onLine={block === linkedTraversal ? setActiveLine : undefined}
-          firstLine={block === linkedTraversal ? page.code?.first_line : undefined}
-          codeText={block === linkedTraversal ? page.code?.text : undefined} />)}
-      {page.code && (!experiment || page.trace || linkedTraversal) && (
-        <AnnotatedCode projectId={project.id} sourceCode={page.code} activeLine={activeLine} onLine={setActiveLine} />
-      )}
-      {onOpenLab && hasExperiment(page) && <Button onClick={onOpenLab}>打开本页实验</Button>}
-      {page.sources && page.sources.length > 0 && (
-        <div className="flex flex-wrap gap-2" aria-label="课件依据">
-          {page.sources.map(source => {
-            const title = project.materials.find(item => item.id === source.material_id)?.filename
-            return <Button key={`${source.material_id}:${source.page}`} variant="outline" size="sm" className="h-auto max-w-full whitespace-normal text-start"
-              onClick={() => onSource(source.material_id, source.page)}>
-              {title ?? '课件'} · 第 {source.page} 页
-            </Button>
-          })}
-        </div>
-      )}
-      {related && (kind !== 'close' || experiment) && <Button variant="outline" className="h-auto max-w-full whitespace-normal text-start"
-        onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
+    <article className={cn('mx-auto grid w-full min-w-0 grid-cols-1 items-start gap-y-5 wrap-anywhere',
+      paired ? '@[65rem]/reader:grid-cols-[minmax(0,1.16fr)_minmax(0,1fr)] @[65rem]/reader:grid-rows-[auto_1fr] @[65rem]/reader:gap-x-8' : 'max-w-3xl')}>
+      <div className="min-w-0 space-y-5">
+        <PageHeading page={page} />
+        {!deferSummary && summary}
+        <LessonText className="text-base leading-8" text={page.introduction} />
+      </div>
+      {paired && <aside aria-label="本页图解与示例"
+        className="min-w-0 space-y-5 @[65rem]/reader:col-start-2 @[65rem]/reader:row-span-2 @[65rem]/reader:row-start-1">
+        {slideViews}
+        {codeView}
+        {example && <TreeSketch title="本节演示用树" tree={example} />}
+        {companion >= 0 && !example && (sketch
+          ? <TreeSketch title={visibleBlocks[companion].title} tree={sketch} />
+          : <DocumentSection block={visibleBlocks[companion]} />)}
+      </aside>}
+      <div className="min-w-0 space-y-5">
+        {!page.images.length && visibleBlocks.some(block => block.type === 'binary-traversal') &&
+          <p className="text-sm text-muted-foreground">本页未附原图，树形仅供推演。</p>}
+        {!paired && slideViews}
+        {experiment && page.trace && <SearchTrace trace={page.trace} codeText={page.code?.text} onLine={setActiveLine} />}
+        {visibleBlocks.map((block, index) => (index !== companion || example) && <DocumentSection key={index} block={block}
+            onPredictionAnswered={showExperimentContext && block.type === 'prediction'
+              ? () => setAnsweredPredictions(previous => previous.includes(index) ? previous : [...previous, index])
+              : undefined}
+            onLine={block === linkedTraversal ? setActiveLine : undefined}
+            firstLine={block === linkedTraversal ? page.code?.first_line : undefined}
+            codeText={block === linkedTraversal ? page.code?.text : undefined} />)}
+        {!paired && codeView}
+        {deferSummary && summary && <Collapsible className="space-y-2">
+          <CollapsibleTrigger asChild><Button variant="outline" size="sm">核对本页要点</Button></CollapsibleTrigger>
+          <CollapsibleContent>{summary}</CollapsibleContent>
+        </Collapsible>}
+        {onOpenLab && hasExperiment(page) && <Button onClick={onOpenLab}>打开本页实验</Button>}
+        {page.sources && page.sources.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 text-muted-foreground" aria-label="课件依据">
+            <FileText aria-hidden="true" className="mr-1 size-4" />
+            {page.sources.map(source => {
+              const title = project.materials.find(item => item.id === source.material_id)?.filename
+              return <Button key={`${source.material_id}:${source.page}`} variant="link" size="sm" className="h-auto max-w-full whitespace-normal px-1 text-start text-xs leading-5 text-muted-foreground underline decoration-border underline-offset-4"
+                title={title} aria-label={`${title ?? '课件'} · 第 ${source.page} 页`} onClick={() => onSource(source.material_id, source.page)}>
+                {project.materials.length > 1 ? title : '课件'} · 第 {source.page} 页
+              </Button>
+            })}
+          </div>
+        )}
+        {related && (kind !== 'close' || experiment) && <Button variant="outline" className="h-auto max-w-full whitespace-normal text-start"
+          onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
+      </div>
     </article>
   )
 }
@@ -404,7 +394,7 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   )
 }
 
-export function LessonReader({ project, node, lesson, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false, initialPageId, onReadingPageChange }: {
+export function LessonReader({ tabBar, project, node, lesson, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false, initialPageId, onReadingPageChange }: {
   project: Project; node: KnowledgeNode; lesson: NonNullable<KnowledgeNode['lesson']>; onProgress: UpdateProgress
   onSource: (materialId: string, page: number) => void; onRelated: (id: string) => void
   onAsk?: (question: string, page: ReadingPageContext | null) => void
@@ -413,6 +403,7 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
   onRetry?: () => void
   retryDisabled?: boolean
   preview?: boolean
+  tabBar: HTMLDivElement | null
   initialPageId?: string | null
   onReadingPageChange?: (page: ReadingPageContext | null) => void
 }) {
@@ -545,18 +536,18 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
     .find(item => item.id === page.next_node_id) : undefined
   const canMarkExplored = !preview && lesson.status !== 'failed' && !page?.placeholder
     && !hasPractice && !hasNext && !project.progress[node.id]?.explored
-  const status = review?.state === 'review' ? '待回学' : project.progress[node.id]?.explored ? '已探索' :
+  const status = project.progress[node.id]?.mastered ? '已掌握' : review?.state === 'review' ? '待回学' : project.progress[node.id]?.explored ? '已探索' :
     review?.state === 'unseen' ? '未探索' : '探索中'
 
+  const bar = <TabsList className="terra-lesson-tabs max-w-full [&_button]:px-2 [&_button]:text-xs @lg/reader:[&_button]:px-4 @lg/reader:[&_button]:text-sm" aria-label="微课内容">
+    <TabsTrigger value="reading">基础讲解</TabsTrigger>
+    {hasLab && <TabsTrigger value="lab">交互实验</TabsTrigger>}
+    {hasPractice && <TabsTrigger value="practice">测验</TabsTrigger>}
+  </TabsList>
+
   return (
-    <div className="mx-auto w-full min-w-0 space-y-6 wrap-anywhere">
-      <header className="space-y-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-2xl leading-tight font-bold tracking-tight sm:text-3xl" tabIndex={-1} ref={heading}>{node.title}</h2>
-          {!preview && <Badge variant="secondary">{status}</Badge>}
-        </div>
-        {lesson.goal && <LessonText className="text-sm leading-7 text-muted-foreground" text={`学完能做到 · ${lesson.goal}`} />}
-      </header>
+    <div className="mx-auto w-full min-w-0 wrap-anywhere">
+      <h2 className="sr-only" tabIndex={-1} ref={heading}>{node.title} · {activePage?.title}</h2>
       {(lesson.status === 'partial' || lesson.status === 'failed') && (
         <Alert variant={lesson.status === 'failed' ? 'destructive' : 'default'}>
           <AlertDescription className="flex flex-wrap items-center gap-2">
@@ -571,65 +562,71 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
         暂无可阅读的讲解页。
         <Button variant="outline" size="sm" onClick={onClose}>返回地图</Button>
       </AlertDescription></Alert> : <Tabs value={activeTab} onValueChange={value => switchTab(value as LessonTab)}>
-        <TabsList className="terra-lesson-tabs w-full sm:w-fit" aria-label="微课内容">
-          <TabsTrigger value="reading">基础讲解</TabsTrigger>
-          {hasLab && <TabsTrigger value="lab">交互实验</TabsTrigger>}
-          {hasPractice && <TabsTrigger value="practice">测验</TabsTrigger>}
-        </TabsList>
-
-        <TabsContent value="reading" forceMount hidden={activeTab !== 'reading'} className="space-y-5">
-          <LessonStepper pages={lesson.pages} index={safeIndex} visited={visited} onSelect={goTo} visible={activeTab === 'reading'} />
-          {review?.state === 'review' && review.page === page.id && !page.placeholder && (
-            <Alert className="border-amber-200 bg-amber-50 text-amber-950">
-              <AlertDescription className="text-amber-950">根据上次作答 · {review.hint}</AlertDescription>
-            </Alert>
-          )}
-          {review?.state === 'passed' && experimentPages.length > 0 && !page.placeholder && !hasExperiment(page) && (
-            <Button variant="outline" size="sm" onClick={() => openLab(experimentPages[0].id)}>
-              已通过练习，直接去实验
-            </Button>
-          )}
-          {page.placeholder ? (
-            <div className="space-y-3">
-              <PageHeading page={page} />
-              <Alert>
-                <AlertDescription className="flex flex-wrap items-center gap-2">
-                  该页暂不可用
-                  {hasNext ? <Button variant="outline" size="sm" onClick={() => goTo(safeIndex + 1)}>跳到下一页</Button>
-                    : hasPractice && <Button variant="outline" size="sm" onClick={() => switchTab('practice', true)}>查看测验</Button>}
-                </AlertDescription>
+        {tabBar ? createPortal(bar, tabBar) : bar}
+        <TabsContent value="reading" forceMount hidden={activeTab !== 'reading'}
+          className="grid min-w-0 grid-cols-1 @3xl/reader:grid-cols-[clamp(13rem,20%,17rem)_minmax(0,1fr)]">
+          <ReadingRoute pages={lesson.pages} node={node} goal={lesson.goal} status={preview ? undefined : status}
+            index={safeIndex} visited={visited} onSelect={goTo} visible={activeTab === 'reading'} />
+          <div className="flex min-w-0 flex-col gap-5 px-4 py-5 @lg/reader:p-7 @[80rem]/reader:px-10">
+            {review?.state === 'review' && review.page === page.id && !page.placeholder && (
+              <Alert className="border-amber-200 bg-amber-50 text-amber-950">
+                <AlertDescription className="text-amber-950">根据上次作答 · {review.hint}</AlertDescription>
               </Alert>
-            </div>
-          ) : (
-            <ReadingPage key={page.id} project={project} page={page} onSource={onSource} onRelated={onRelated}
-              onOpenLab={() => openLab(page.id)} />
-          )}
-          {closePage && !preview && <Card className="gap-3 border-emerald-200 bg-emerald-50 px-4 py-4 shadow-none">
-            <h4 className="font-semibold text-emerald-900">探索结算</h4>
-            <div className="flex flex-wrap items-center gap-2">
-              {hasPractice && <Button onClick={() => switchTab('practice', true)}>进入实战测验</Button>}
-              {canMarkExplored && <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>}
-              {project.progress[node.id]?.mastered
-                ? <Badge variant="outline" className="border-emerald-300 text-emerald-800"><Check aria-hidden="true" />已掌握</Badge>
-                : project.progress[node.id]?.explored && <Badge variant="outline" className="border-emerald-300 text-emerald-800">已探索</Badge>}
-              {nextNode && <Button variant="outline" className="h-auto max-w-full whitespace-normal text-start"
-                onClick={() => onRelated(nextNode.id)}>
-                继续探索 · {nextNode.title}<ArrowRight aria-hidden="true" />
+            )}
+            {review?.state === 'passed' && experimentPages.length > 0 && !page.placeholder && !hasExperiment(page) && (
+              <Button variant="outline" size="sm" onClick={() => openLab(experimentPages[0].id)}>
+                已通过练习，直接去实验
+              </Button>
+            )}
+            {page.placeholder ? (
+              <div className="space-y-3">
+                <PageHeading page={page} />
+                <Alert>
+                  <AlertDescription className="flex flex-wrap items-center gap-2">
+                    该页暂不可用
+                    {hasNext ? <Button variant="outline" size="sm" onClick={() => goTo(safeIndex + 1)}>跳到下一页</Button>
+                      : hasPractice && <Button variant="outline" size="sm" onClick={() => switchTab('practice', true)}>查看测验</Button>}
+                  </AlertDescription>
+                </Alert>
+              </div>
+            ) : (
+              <ReadingPage key={page.id} project={project} page={page} pages={lesson.pages} onSource={onSource} onRelated={onRelated}
+                onOpenLab={() => openLab(page.id)} />
+            )}
+            {closePage && !preview && <Card className="gap-3 border-emerald-200 bg-emerald-50 px-4 py-4 shadow-none">
+              <h4 className="font-semibold text-emerald-900">探索结算</h4>
+              <div className="flex flex-wrap items-center gap-2">
+                {hasPractice && <Button onClick={() => switchTab('practice', true)}>进入实战测验</Button>}
+                {canMarkExplored && <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>}
+                {project.progress[node.id]?.mastered
+                  ? <Badge variant="outline" className="border-emerald-300 text-emerald-800"><Check aria-hidden="true" />已掌握</Badge>
+                  : project.progress[node.id]?.explored && <Badge variant="outline" className="border-emerald-300 text-emerald-800">已探索</Badge>}
+                {nextNode && <Button variant="outline" className="h-auto max-w-full whitespace-normal text-start"
+                  onClick={() => onRelated(nextNode.id)}>
+                  继续探索 · {nextNode.title}<ArrowRight aria-hidden="true" />
+                </Button>}
+                {!nextNode && <Button variant="outline" onClick={onClose}>返回地图</Button>}
+              </div>
+            </Card>}
+            {!closePage && canMarkExplored && <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>}
+            {markError && <Alert variant="destructive"><AlertDescription>{markError}</AlertDescription></Alert>}
+            <nav className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-4" aria-label="讲解分页">
+              {(!closePage || preview || nextNode) && <Button variant="ghost" size="sm" onClick={onClose}>
+                <MapIcon aria-hidden="true" />返回地图
               </Button>}
-              {!nextNode && <Button variant="outline" onClick={onClose}>返回地图</Button>}
-            </div>
-          </Card>}
-          {!closePage && canMarkExplored && <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>}
-          {markError && <Alert variant="destructive"><AlertDescription>{markError}</AlertDescription></Alert>}
-          <nav className="flex flex-wrap items-center justify-between gap-2 border-t pt-4" aria-label="讲解分页">
-            <Button variant="outline" size="sm" disabled={safeIndex === 0} onClick={() => goTo(safeIndex - 1)}>上一页</Button>
-            <span className="text-sm text-muted-foreground">{safeIndex + 1} / {lesson.pages.length}</span>
-            <Button variant="outline" size="sm" disabled={!hasNext} onClick={() => goTo(safeIndex + 1)}>下一页</Button>
-            {(!closePage || preview || nextNode) && <Button variant="ghost" size="sm" onClick={onClose}>返回地图</Button>}
-          </nav>
+              <div className="ml-auto flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={safeIndex === 0} onClick={() => goTo(safeIndex - 1)}>
+                  <ArrowLeft aria-hidden="true" />上一页
+                </Button>
+                <Button size="sm" disabled={!hasNext} onClick={() => goTo(safeIndex + 1)}>
+                  下一页<ArrowRight aria-hidden="true" />
+                </Button>
+              </div>
+            </nav>
+          </div>
         </TabsContent>
 
-        {hasLab && <TabsContent value="lab" forceMount hidden={activeTab !== 'lab'} className="space-y-5">
+        {hasLab && <TabsContent value="lab" forceMount hidden={activeTab !== 'lab'} className="mx-auto w-full min-w-0 max-w-5xl space-y-5 p-4 sm:p-7">
           {canGenerateLab && activeTab === 'lab' && <ExperimentGeneration projectId={project.id} nodeId={node.id}
             onReady={showExperiment} />}
           {experimentPages.length > 1 && (
@@ -649,7 +646,7 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
           ))}
         </TabsContent>}
 
-        {hasPractice && <TabsContent value="practice" forceMount hidden={activeTab !== 'practice'}>
+        {hasPractice && <TabsContent value="practice" forceMount hidden={activeTab !== 'practice'} className="mx-auto w-full min-w-0 max-w-3xl p-4 sm:p-7">
           {!practiceOpened && practiceCount === 0 && <p role="status" className="text-sm text-muted-foreground">练习题生成中…</p>}
           {practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
             onReady={setGeneratedPracticeCount} />}
