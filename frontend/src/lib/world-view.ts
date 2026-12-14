@@ -982,7 +982,7 @@ export function createWorld(
       nextWorldFrame = (now - nextWorldFrame >= frameMs ? now : nextWorldFrame) + frameMs
     } else nextWorldFrame = 0
     const delay = 86
-    const obscured = (clock || outer) && dialogOpen
+    const obscured = dialogOpen
     if (dirty || paced || (motion && !obscured && now - last >= delay - 6)) {
       if (clock) clock.value = motion ? now / 1000 : 0
       if (motion && !outer) {
@@ -2157,14 +2157,23 @@ export function createWorld(
       moved()
     },
   )
-  let dialogOpen = !!document.querySelector('[role=dialog]')
-  const dialogs = new MutationObserver(() => {
-    const open = !!document.querySelector('[role=dialog]')
+  // The reader lives inside the workspace, while sheets are portalled to body.
+  // Closing the last one must also wake an in-flight camera transition.
+  const dialogSelector = '[role="dialog"],[role="alertdialog"]'
+  const hasDialog = () => document.querySelector(dialogSelector) !== null
+  const touchesDialog = (node: Node) => node instanceof Element &&
+    (node.matches(dialogSelector) || node.querySelector(dialogSelector) !== null)
+  let dialogOpen = hasDialog()
+  const dialogs = new MutationObserver(records => {
+    if (!records.some(record =>
+      Array.from(record.addedNodes).some(touchesDialog) || Array.from(record.removedNodes).some(touchesDialog)
+    )) return
+    const open = hasDialog()
     if (open === dialogOpen) return
     dialogOpen = open
     changed()
   })
-  dialogs.observe(document.body, { childList: true })
+  dialogs.observe(document.body, { childList: true, subtree: true })
   const observer = new ResizeObserver(adjust)
   observer.observe(host)
   controls.addEventListener('change', changed)

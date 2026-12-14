@@ -173,11 +173,26 @@ async function run(page, name, result) {
   await page.waitForTimeout(500)
   await shot('quiz')
   await page.getByRole('tab', { name: '基础讲解' }).click()
+  // A portalled sheet can close while the inline lesson is still open.
+  await button('打开行囊').click()
+  await button('收起行囊').click()
+  await button('收起行囊').waitFor({ state: 'hidden' })
   await button('返回地图').click()
   await page.getByRole('tab', { name: '测验' }).waitFor({ state: 'hidden' })
   await check()
   await page.waitForTimeout(700)
   await shot('back')
+  // Check navigation in place. Reloading first would reset a stuck camera.
+  const layer = await host.getAttribute('data-rendered-map')
+  await button('本层目录').click()
+  await page.locator('[aria-label="本层目录"]').getByRole('button', { name: item.first }).first().click()
+  await button('关闭文档').click()
+  await button('返回上层地图').click()
+  await page.waitForFunction(old => {
+    const scene = document.querySelector('[data-frames]')
+    return scene?.dataset.phase === 'ready' && scene.dataset.renderedMap !== old
+  }, layer)
+  result.returnedWithoutReload = true
   const refresh = page.waitForResponse(r => r.url().split('?')[0] === endpoint)
   await page.reload({ waitUntil: 'domcontentloaded' })
   result.mastered = (await (await refresh).json()).progress[item.node_id]?.mastered
