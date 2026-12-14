@@ -3,10 +3,13 @@ export type Order = 'pre' | 'in' | 'post'
 export type TraversalPhase = 'enter' | 'visit' | 'after_left' | 'finish' | 'check' | 'pushed' | 'processed' | 'split'
 export type Tree = { root: string; children: TreeChildren }
 
+export type FramePhase = TraversalPhase | 'left' | 'right' | 'popped' | 'printLeaf' | 'enqueueLeft' | 'printQueue'
+
 export interface Frame {
   node: string
   action: string
-  phase?: TraversalPhase
+  phase?: FramePhase
+  pointer?: string | null
   output: string[]
   pending?: string[]
   heights?: Record<string, number>
@@ -39,12 +42,13 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
     const named = label(node)
     const operator = mode === 'expression' && (left !== null || right !== null)
     const preorder = (mode === 'orders' || mode === 'expression') && order === 'pre'
-    push(node, preorder ? `进入 ${named}。下一步先输出当前结点，再处理它的左子树。` :
+    push(node, mode === 'leaves' ? `进入 ${named}，检查左右孩子是否都为空。` : preorder ? `进入 ${named}。下一步先输出当前结点，再处理它的左子树。` :
       `进入 ${named}。先看左孩子，完成左边后回到当前结点。`, 'enter')
     if (mode === 'leaves') {
       if (left === null && right === null) {
+        push(node, `检查 ${named}，左右都为空，满足叶结点条件。`, 'check')
         output.push(named)
-        push(node, `访问 ${named}：左右都为空，输出叶结点。`, 'check')
+        push(node, `输出叶结点 ${named}。`, 'printLeaf')
       } else push(node, `检查 ${named}：至少有一个孩子，继续走子树。`, 'check')
     }
     if (mode === 'expression' && order === 'in' && operator) output.push('(')
@@ -71,43 +75,59 @@ export function recursiveFrames(tree: Tree, order: Order, mode: 'orders' | 'leav
   return frames
 }
 
-export function waitingFrames(tree: Tree, order: Order, queue: boolean) {
+export function waitingFrames(tree: Tree, order: Order, queue: boolean, labels: Record<string, string> = {}) {
+  const name = (id: string) => Object.hasOwn(labels, id) ? labels[id] : id
   const frames: Frame[] = []
   const output: string[] = []
   const pending: Array<{ node: string; revisit?: boolean }> = []
-  function push(node: string, action: string, phase: TraversalPhase) {
-    frames.push({ node, action, phase, output: [...output], pending: pending.map(item => item.revisit ? `${item.node}（回访）` : item.node) })
+  function push(node: string, action: string, phase: FramePhase, pointer?: string | null) {
+    frames.push({ node, action, phase, pointer: pointer ? name(pointer) : pointer, output: [...output],
+      pending: pending.map(item => item.revisit ? `${name(item.node)}（回访）` : name(item.node)) })
   }
   if (!queue && order === 'in') {
     let current: string | null = tree.root
     while (current !== null || pending.length) {
       while (current !== null) {
         pending.push({ node: current })
-        push(current, `压入 ${current}，沿左指针向下。`, 'pushed')
-        current = tree.children[current][0]
+        const parent: string = current
+        push(parent, `压入 ${name(parent)}，保留返回位置。`, 'pushed', parent)
+        current = tree.children[parent][0]
+        push(current ?? parent, `沿 ${name(parent)} 的左指针移动。`, 'left', current)
       }
       const { node } = pending.pop()!
-      output.push(node)
-      push(node, `左侧已经处理完。弹出并输出 ${node}，再转向右孩子。`, 'processed')
+      push(node, `左侧处理完毕，弹出 ${name(node)}。输出暂时不变。`, 'popped', node)
+      output.push(name(node))
+      push(node, `打印 ${name(node)}。`, 'processed', node)
       current = tree.children[node][1]
+      push(current ?? node, `沿 ${name(node)} 的右指针移动。`, 'right', current)
     }
     return frames
   }
   pending.push({ node: tree.root })
-  push(tree.root, `把根 ${tree.root} 放入${queue ? '队列' : '栈'}。`, 'pushed')
+  push(tree.root, `把根 ${name(tree.root)} 放入${queue ? '队列' : '栈'}。`, 'pushed')
   while (pending.length) {
     const { node, revisit } = (queue ? pending.shift() : pending.pop())!
     const [left, right] = tree.children[node]
-    const postVisit = !queue && order === 'post'
-    if (!postVisit || revisit) output.push(node)
+    if (queue) {
+      push(node, `取出队首 ${name(node)}。`, 'popped', node)
+      output.push(name(node))
+      push(node, `打印 ${name(node)}。`, 'printQueue', node)
+      if (left) pending.push({ node: left })
+      push(node, left ? `左孩子 ${name(left)} 入队。` : '左孩子为空，跳过。', 'enqueueLeft', node)
+      if (right) pending.push({ node: right })
+      push(node, right ? `右孩子 ${name(right)} 入队。` : '右孩子为空，跳过。', 'processed', node)
+      continue
+    }
+    const postVisit = order === 'post'
+    if (!postVisit || revisit) output.push(name(node))
     if (!revisit) {
       if (postVisit) pending.push({ node, revisit: true })
-      const next = queue ? [left, right] : [right, left]
+      const next = [right, left]
       for (const child of next) if (child !== null) pending.push({ node: child })
     }
     push(node, postVisit
-      ? (revisit ? `两棵子树都已处理，回访并输出 ${node}。` : `先记下回访 ${node}，再把它的孩子安排到栈顶。`)
-      : `${queue ? '队首出队' : '栈顶弹出'}并输出 ${node}。${queue ? '先左后右入队。' : '先右后左压栈。'}`, 'processed')
+      ? (revisit ? `两棵子树都已处理，回访并输出 ${name(node)}。` : `先记下回访 ${name(node)}，再把它的孩子安排到栈顶。`)
+      : `栈顶弹出并输出 ${name(node)}。先右后左压栈。`, 'processed')
   }
   return frames
 }

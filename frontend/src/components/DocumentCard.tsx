@@ -36,10 +36,11 @@ interface DocumentCardProps {
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
-export function DocumentSection({ block, onLine, codeText, onPredictionAnswered }: {
+export function DocumentSection({ block, onLine, codeText, firstLine, onPredictionAnswered }: {
   block: Block
   onLine?: (line: number | null) => void
   codeText?: string
+  firstLine?: number | null
   onPredictionAnswered?: () => void
 }) {
   const isBoard = block.type !== 'formula' && block.type !== 'text' && block.type !== 'prediction'
@@ -49,7 +50,7 @@ export function DocumentSection({ block, onLine, codeText, onPredictionAnswered 
       content = <GenericLab lab={block} />
       break
     case 'binary-traversal':
-      content = <BinaryTraversal block={block} onLine={onLine} codeText={codeText} />
+      content = <BinaryTraversal block={block} onLine={onLine} codeText={codeText} firstLine={firstLine} />
       break
     case 'prediction':
       content = <PredictionExercise prediction={block} onAnswered={onPredictionAnswered} />

@@ -85,10 +85,12 @@ export interface SourceRef {
 export interface LessonImage {
   source: SourceRef
   caption: string
+  reading?: { kind: 'tree' | 'current' | 'ratio'; points: Record<string, [number, number]>; angle?: number | null; direction?: string | null; relation?: string | null } | null
   notes: Array<{ label: string; detail: string; x: number; y: number }>
 }
 
 export interface LessonCode {
+  first_line?: number | null
   source: SourceRef
   text: string
   notes: Array<{ line: number; detail: string }>

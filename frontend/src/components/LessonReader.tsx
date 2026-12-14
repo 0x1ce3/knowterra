@@ -126,7 +126,8 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
     ? blocks
     : blocks.filter(block => isExperiment(page, block) === Boolean(experiment))
   const linkedTraversal = page.code
-    ? visibleBlocks.find(block => block.type === 'binary-traversal' && block.code_lines)
+    ? visibleBlocks.find(block => block.type === 'binary-traversal' && block.code_lines) ??
+      visibleBlocks.find(block => block.type === 'binary-traversal' && ['stack', 'queue', 'leaves'].includes(block.mode))
     : undefined
   const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
   return (
@@ -138,15 +139,18 @@ function ReadingPage({ project, page, onRelated, onSource, experiment, onOpenLab
         <LessonText className="font-medium leading-7 text-foreground" text={page.claim} />
       </Card>}
       <LessonText className="text-base leading-8" text={page.introduction} />
-      {(!experiment || showExperimentContext) && page.images.map((slide, index) =>
-        <AnnotatedSlide key={index} projectId={project.id} slide={slide} />
+      {!page.images.length && visibleBlocks.some(block => block.type === 'binary-traversal') &&
+        <p className="text-sm text-muted-foreground">本页未附原图，树形仅供推演。</p>}
+      {(!experiment || showExperimentContext || linkedTraversal || visibleBlocks.some(block => block.type === 'binary-traversal')) && page.images.map((slide, index) =>
+        <AnnotatedSlide key={page.id + ':' + slide.source.material_id + ':' + slide.source.page + ':' + index} projectId={project.id} slide={slide} />
       )}
-      {experiment && page.trace && <SearchTrace trace={page.trace} onLine={setActiveLine} />}
+      {experiment && page.trace && <SearchTrace trace={page.trace} codeText={page.code?.text} onLine={setActiveLine} />}
       {visibleBlocks.map((block, index) => <DocumentSection key={index} block={block}
           onPredictionAnswered={showExperimentContext && block.type === 'prediction'
             ? () => setAnsweredPredictions(previous => previous.includes(index) ? previous : [...previous, index])
             : undefined}
           onLine={block === linkedTraversal ? setActiveLine : undefined}
+          firstLine={block === linkedTraversal ? page.code?.first_line : undefined}
           codeText={block === linkedTraversal ? page.code?.text : undefined} />)}
       {page.code && (!experiment || page.trace || linkedTraversal) && (
         <AnnotatedCode projectId={project.id} sourceCode={page.code} activeLine={activeLine} onLine={setActiveLine} />

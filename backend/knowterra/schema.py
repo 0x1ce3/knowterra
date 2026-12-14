@@ -176,10 +176,25 @@ class ImageNote(BaseModel):
     y: Annotated[float, Field(ge=0, le=100)]
 
 
+Percent = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False, strict=True)]
+
+
+class DiagramReading(BaseModel):
+    """A tentative reading from the extraction pass, never a teacher certification."""
+    kind: Literal["tree", "current", "ratio"]
+    points: dict[ShortText, tuple[Percent, Percent]] = Field(default_factory=dict, max_length=40)
+    root: ShortText | None = None
+    children: dict[ShortText, tuple[ShortText | None, ShortText | None]] = Field(default_factory=dict, max_length=40)
+    relation: ShortText | None = None
+    angle: float | None = None
+    direction: Literal["垂直纸面向外", "垂直纸面向里"] | None = None
+
+
 class LessonImage(BaseModel):
     source: SourceRef
     caption: BodyText
     notes: list[ImageNote] = Field(default_factory=list)
+    reading: DiagramReading | None = None
 
 
 class CodeNote(BaseModel):
@@ -190,6 +205,7 @@ class CodeNote(BaseModel):
 class LessonCode(BaseModel):
     source: SourceRef
     text: BodyText
+    first_line: Annotated[int, Field(ge=1)] | None = None
     notes: list[CodeNote] = Field(default_factory=list)
 
     @model_validator(mode="after")

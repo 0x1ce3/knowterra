@@ -92,15 +92,17 @@ class Verification:
         if not issues:
             if not page.placeholder:
                 for field, text in prose(page):
-                    if "倍" not in text:
+                    if "倍" not in text and "相当于" not in text:
                         continue
                     for pair, multiplier, excerpt in ratios(text):
                         if not any(names == pair and value == multiplier
                                    for ref in page.sources
-                                   for names, value, _ in ratios(snippets.get((ref.material_id, ref.page), ""))):
+                                   for names, value, _ in ratios(snippets.get((ref.material_id, ref.page), ""))) and not any(
+                                       names == pair and value == multiplier for image in page.images if image.reading
+                                       for names, value, _ in ratios(image.reading.relation or "")):
                             self.flags.append(f"{page.id}：正文复核 · 倍率待核 · {field} · 「{excerpt}」未找到同向原文依据。")
             return page
-        conflict = next((item for item in issues if item.rule in {"引文冲突", "原式冲突", "倍率冲突"}), None)
+        conflict = next((item for item in issues if item.rule in {"引文冲突", "原式冲突", "倍率冲突", "媒体冲突", "指针步骤冲突"}), None)
         issue = conflict or next((item for item in issues if not item.needs_judgment), issues[0])
         sources = []
         terms = set(re.findall(r"[a-zA-Z]{2,}|[一-鿿]{2,6}|\d+", issue.quote))

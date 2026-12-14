@@ -24,11 +24,14 @@ _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, as
 _WRONG = re.compile(r"错误(?:做法|示范|示例|解法|推导|答案|步骤)|错法|误以为|误写|误算|反例|错在|不正确|不能写成|不能认为")
 _ROOT = re.compile(r"(?:分母|除数)(?:为|是|等于)\s*(?:0|零)(?:时)?[，, ]*(?:也|仍|依然)?(?:可以|能|可)(?:直接)?(?:相除|除|约分|计算)")
 _NEGATIVE = re.compile(rf"(?<![\w+-])-(\d{{0,6}})([a-zA-Z])\s*([<>≤≥])\s*({_NUM})\s*(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\s*\2\s*([<>≤≥])\s*({_NUM})(?![.0-9/+*^-])", re.ASCII)
-_LINEAR = re.compile(rf"(?<![\w.+*/^-])(-?\d{{0,6}})([a-zA-Z])([+-]\d{{1,8}})?=({_NUM})"
-                     rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\2=({_NUM})(?![\w.+*/^-])", re.ASCII)
-_GROUPED = re.compile(rf"(?<![\w.+*/^-])(-?\d{{1,6}})\(([a-zA-Z])([+-]\d{{1,8}})\)=({_NUM})"
-                      rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\2=({_NUM})(?![\w.+*/^-])", re.ASCII)
+_START = r"(?<![\w.²³)}\]α-ω+*/^-])"
+_POLYNOMIAL = re.compile(
+    rf"{_START}(-?\d{{0,6}})([a-zA-Z])(?:(²|\^2|\^\{{2\}})(?:([+-]\d{{0,6}})\2)?)?([+-]\d{{1,8}})?=({_NUM})"
+    rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\2=({_NUM})(?![\w.²³+*/^-])", re.ASCII)
 _POWER = re.compile(r"(?<![\w.^+*/-])(\d{1,6})\^(?:\{(\d{1,2})\}|(\d{1,2}))(?![\w.^])", re.ASCII)
+_AFFINE = re.compile(rf"{_START}(-?\d{{0,6}})\((-?\d{{0,6}})([a-zA-Z])([+-]\d{{1,8}})\)"
+                     rf"(?:/([1-9]\d{{0,5}}))?([+-]\d{{1,6}})?=({_NUM})"
+                     rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\3=({_NUM})(?![\w.+*/^-])", re.ASCII)
 _INDEX = re.compile(r"(?:长度为|长度是|长度等于)\s*(\d{1,7})\s*的数组[^。；\n]{0,32}?(?:合法下标|最大下标|最后一个下标)(?:为|是)\s*(-?\d{1,7})(?![\d.+-])")
 _QUOTE = re.compile(r"(?:课件原文|课件原句|课件明确写道|原文写道)(?:为|是|中|写道)?[：:\s]*[「“]([^」”]{4,180})[」”]")
 _RISK = re.compile(r"(?:两边|两侧)(?:同时|都|各)?(?:除以|约去)\s*[a-zA-Zα-ω]|"
@@ -38,6 +41,7 @@ _SWAP = re.compile(r"\b([a-zA-Z_]\w*)\s*=\s*([a-zA-Z_]\w*)\s*;\s*\2\s*=\s*\2\s*-
 _DIGITS = "零一二三四五六七八九"
 _COUNT = r"(?:[一二三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九]|\d{1,5})"
 _RATIO = re.compile(rf"([一-鿿A-Za-z]{{1,12}}?)(?:等于|是|为)([一-鿿A-Za-z]{{1,12}})的({_COUNT})倍")
+_PARTS = re.compile(rf"([一-鿿A-Za-z]{{1,12}}?)相当于({_COUNT})份([一-鿿A-Za-z]{{1,12}})")
 _TOTAL = re.compile(rf"(?<![负零百千万点十\d])({_COUNT})(米|千米|厘米|毫米|秒|分钟|小时|克|千克|升|毫升|元|页)"
                     rf"[，,]\s*(?:再|又)(?:走|跑|用|花|加|读|行驶|增加|加入)了?({_COUNT})\2"
                     rf"[，,]\s*(?:一共|共计|总计|合计)(?:走|跑|用|花|读|行驶|为)?了?({_COUNT})\2(?![每/平方])")
@@ -130,6 +134,8 @@ def ratios(text):
         match = _RATIO.fullmatch(clause.strip())
         if match:
             yield (match[1], match[2]), _count(match[3]), match[0]
+        elif match := _PARTS.fullmatch(clause.strip()):
+            yield (match[1], match[3]), _count(match[2]), match[0]
 
 
 def arithmetic(text):
@@ -159,14 +165,22 @@ def arithmetic(text):
         k = int(factor or 1)
         if k and (new != dict(zip("<>≤≥", "><≥≤"))[sign] or Fraction(result) * (-k) != Fraction(rhs)):
             return "不等号方向", f"两边除以 {-k}，{name} 的不等号必须反向，边界也要同时相除。"
-    for pattern in (_GROUPED, _LINEAR):
-        for match in pattern.finditer(text.replace(" ", "")):
-            coeff, name, offset, rhs, result = match.groups()
-            k = -1 if coeff == "-" else int(coeff or 1)
-            delta = int(offset or 0) * (k if pattern is _GROUPED else 1)
-            lhs = k * Fraction(result) + delta
-            if lhs != Fraction(rhs):
-                return "代回原式", f"把 {name}={result} 代回，左边为 {lhs}，右边为 {rhs}。"
+    def coefficient(raw):
+        return -1 if raw == "-" else 1 if raw in ("", "+") else int(raw)
+
+    for match in _AFFINE.finditer(text.replace(" ", "")):
+        outer, inner, name, offset, divisor, extra, rhs, answer = match.groups()
+        lhs = coefficient(outer) * (coefficient(inner) * Fraction(answer) + int(offset)) / int(divisor or 1) + int(extra or 0)
+        if lhs != Fraction(rhs):
+            return "代回原式", f"把 {name}={answer} 代回含括号的原式，左边为 {lhs}，右边为 {rhs}。"
+    for match in _POLYNOMIAL.finditer(text.replace(" ", "")):
+        coeff, name, square, linear, offset, rhs, result = match.groups()
+        value = Fraction(result)
+        lhs = coefficient(coeff) * value ** (2 if square else 1) + int(offset or 0)
+        if linear:
+            lhs += coefficient(linear) * value
+        if lhs != Fraction(rhs):
+            return "代回原式", f"把 {name}={result} 代回，左边为 {lhs}，右边为 {rhs}。"
     text = _POWER.sub(_power, text)
     for match in _CHAIN.finditer(text):
         raw = match[0].strip()
@@ -203,16 +217,24 @@ def _tree_issue(tree, text):
                 return f"组件中 {parent} 的{direction}孩子为 {actual}。"
     if not all(re.fullmatch("[A-Z]", name) for name in tree.children):
         return
-    match = re.search(r"(先序|前序|中序|后序)(?:遍历)?(?:输出|结果|序列|顺序)(?:为|是|[：:])\s*([A-Z][A-Z、，, ]+)", text)
+    if tree.labels:
+        return
+    if tree.mode == "stack" and tree.default_order == "in":
+        text = re.sub(r"(?:出栈|打印)(?:序列|顺序)", "中序序列", text)
+    if tree.mode == "leaves":
+        text = re.sub(r"叶[结节]点(?:输出|打印)(?:序列|顺序)?", "叶序列", text)
+    match = re.search(r"(先序|前序|中序|后序|叶)(?:遍历)?(?:输出|结果|序列|顺序)(?:为|是|[：:])\s*([A-Z][A-Z、，, ]*)", text)
     if not match:
         return
     sequence = re.sub(r"[^A-Z]", "", match[2])
-    if len(sequence) != len(tree.children) or not set(sequence) <= tree.children.keys():
+    if (match[1] != "叶" and len(sequence) != len(tree.children)) or not set(sequence) <= tree.children.keys():
         return
     def order(name):
         if not name:
             return ""
         left, right = map(order, tree.children[name])
+        if match[1] == "叶":
+            return left + right or name
         if match[1] == "后序":
             return left + right + name
         return left + name + right if match[1] == "中序" else name + left + right
@@ -251,6 +273,53 @@ def _calculations(text):
             yield parts[0], Fraction(parts[1]), match[0].strip()
 
 
+def _diagram_issue(page, trees, snippets):
+    for tree in trees:
+        if tree.mode != "leaves" and re.search(r"(?:输出|打印|统计|判定|检查)(?:所有|全部)?叶[结节]点", tree.title):
+            yield "叶结点实验", "只输出左右孩子均为空的结点，须使用 leaves 模式。"
+        if page.code and len(trees) == 1 and tree.mode == "stack" and tree.default_order == "in":
+            # One explicit C loop only. A recursive routine or a fragment cannot establish this order.
+            code = re.sub(r"/\*.*?\*/|//[^\n]*", "", page.code.text, flags=re.S)
+            pushes = re.findall(r"\bPush\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)", code)
+            if len(pushes) == 1 and len(re.findall(r"\bprintf\s*\(", code)) == 1:
+                stack, var = map(re.escape, pushes[0])
+                pop = re.search(rf"\b{var}\s*=\s*Pop\s*\(\s*{stack}\s*\)", code)
+                output = re.search(rf"\bprintf\s*\([^;]*,\s*{var}\s*->\s*Data\s*\)", code)
+                left = re.search(rf"\b{var}\s*=\s*{var}\s*->\s*Left\b", code)
+                if pop and output and left and output.start() < left.start() < pop.start():
+                    yield "源码打印次序", "源码在左移前就打印，实验却在出栈后打印，请核对遍历方式。"
+    for image in page.images:
+        data = image.reading
+        if not data:
+            continue
+        if data.kind == "tree":
+            if data.points:
+                for parent, pair in data.children.items():
+                    for side, child in enumerate(pair):
+                        if child and ((data.points[child][0] - data.points[parent][0]) * (2 * side - 1) < 0):
+                            yield "原图左右", f"{parent} 与 {child} 的横坐标和左右边不符。"
+            for tree in trees:
+                if tree.children.keys() == data.children.keys() and (
+                        data.root != tree.root or data.children != tree.children):
+                    yield "原图树结构", "原图识读与实验的根或左右孩子不一致。"
+        elif data.kind == "ratio" and data.relation:
+            source = snippets.get((image.source.material_id, image.source.page), "")
+            for pair, value, excerpt in ratios(data.relation):
+                if any(names == pair and v != value for names, v, _ in ratios(source)):
+                    yield "倍率图文", f"原图识读「{excerpt}」与同页文字不符。"
+        elif data.kind == "current":
+            for _, text in prose(page):
+                if _WRONG.search(text) or re.search(r"[?？]|假如|如果|反向|反转", text):
+                    continue
+                for direction in re.findall(r"(?:磁场方向|磁场|dB)(?:为|是|指向)?(垂直纸面向[里外])", text):
+                    if data.direction and direction != data.direction:
+                        yield "电流元方向", f"按图中电流元与位矢的叉积，方向应为{data.direction}。"
+                # A schematic need not be to scale. Only compare claims about a measured angle.
+                for angle in re.findall(r"(?:从图中|图上)量得(?:的)?夹角(?:约为|为|约)?(\d{1,3})[°度]", text):
+                    if data.angle is not None and abs(int(angle) - data.angle) > 5:
+                        yield "图上夹角", f"由图上两个矢量量得约 {data.angle}°，需核对标注。"
+
+
 def inspect_page(page, snippets):
     """Return independently reproducible contradictions and narrowly selected semantic risks."""
     if page.placeholder:
@@ -260,6 +329,18 @@ def inspect_page(page, snippets):
     code = page.code.text if page.code else "\n".join(sources) if len(sources) == 1 else ""
     trees = [b for b in page.blocks if b.type == "binary-traversal"]
     issues = []
+    for label, reason in _diagram_issue(page, trees, snippets):
+        issues.append(Concern("title", "图与实验", "媒体冲突", label + " · " + reason, reason))
+    sources.extend(image.reading.relation for image in page.images if image.reading and image.reading.relation)
+    for i, block in enumerate(page.blocks):
+        if block.type == "steps" and not _WRONG.search(block.title):
+            for first, second in zip(block.steps, block.steps[1:]):
+                joined = f"{first.title} {first.text} {second.title} {second.text}"
+                if _WRONG.search(joined) or re.search("[?？]", joined):
+                    continue
+                pair = "先" + first.text.rstrip("。；") + "，再" + second.text
+                if orig := reversed_pointer(code, pair):
+                    issues.append(Concern(f"blocks.{i}", "跨步骤指针", "指针步骤冲突", joined, orig))
     calculations = None
     for field, text in prose(page):
         block = page.blocks[int(field.split(".")[1])] if field.startswith("blocks.") else None
@@ -274,7 +355,7 @@ def inspect_page(page, snippets):
                     or re.search(r"无定义|没有意义|不可计算|不能除以|(?:是|为)错误|不成立|(?:结果)?不存在$", sentence)):
                 continue
             args = field, sentence
-            if "倍" in sentence:
+            if "倍" in sentence or "相当于" in sentence:
                 for pair, multiplier, _ in ratios(sentence):
                     for source in sources:
                         for names, value, excerpt in ratios(source):

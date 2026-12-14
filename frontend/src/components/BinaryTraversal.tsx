@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { Block } from '@/lib/api'
 import { ordered, reconstruct, recursiveFrames, waitingFrames, type Order, type Tree } from '@/lib/binary-traversal'
+import { lineLabel, traversalLines } from '@/lib/lesson-media'
 import { PredictionPrompt } from './PredictionPrompt'
 import { StepControls } from './labs/StepControls'
 
@@ -77,7 +78,7 @@ function TreeDiagram({ tree, active, visible, labels, heights }: {
     <div ref={container} className="terra-binary-diagram nodrag nowheel h-64 rounded-lg border bg-muted/20" aria-label="程序生成的树图">
       <ReactFlow nodes={nodes} edges={layout.links.map(edge => ({
         ...edge, hidden: Boolean(visible && !visible.has(edge.target)),
-      }))} fitView minZoom={0.12} maxZoom={1.4} panOnDrag={false} zoomOnScroll={false}
+      }))} fitView minZoom={0.25} maxZoom={1.4} panOnDrag={false} zoomOnScroll={false}
         zoomOnPinch={false} zoomOnDoubleClick={false} preventScrolling={false} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} />
     </div>
   )
@@ -95,14 +96,17 @@ const instructions: Record<TraversalBlock['mode'], string> = {
 
 const split = (text: string) => text.trim().split(/[\s,，]+/).filter(Boolean)
 
-export function BinaryTraversal({ block, onLine, codeText }: {
+export function BinaryTraversal({ block, onLine, codeText, firstLine }: {
   block: TraversalBlock
   onLine?: (line: number | null) => void
   codeText?: string
+  firstLine?: number | null
 }) {
   const base = useMemo(() => ({ root: block.root, children: block.children }), [block.root, block.children])
   const startOrder = block.mode === 'reconstruct' && block.default_order !== 'post' ? 'pre' : block.default_order ?? 'pre'
   const [order, setOrder] = useState<Order>(startOrder)
+  const [compact, setCompact] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+    navigator.hardwareConcurrency <= 4 || Object.keys(base.children).length > 24)
   const [swapped, setSwapped] = useState(false)
   const [index, setIndex] = useState(0)
   const [answer, setAnswer] = useState<number | null>(null)
@@ -120,7 +124,7 @@ export function BinaryTraversal({ block, onLine, codeText }: {
   [block.mode, submitted, order])
   const frames = useMemo(() => {
     if (rebuilt) return rebuilt.frames
-    if (block.mode === 'stack' || block.mode === 'queue') return waitingFrames(tree, order, block.mode === 'queue')
+    if (block.mode === 'stack' || block.mode === 'queue') return waitingFrames(tree, order, block.mode === 'queue', block.labels)
     if (block.mode === 'reconstruct') return []
     return recursiveFrames(tree, order, block.mode, block.labels ?? {})
   }, [rebuilt, block.mode, block.labels, tree, order])
@@ -132,8 +136,11 @@ export function BinaryTraversal({ block, onLine, codeText }: {
   const prediction = guided ? block.prediction : null
   const checkpoint = prediction ? frames.findIndex(item => item.node === prediction.node && item.phase === (prediction.phase ?? 'after_left')) : -1
   const atCheckpoint = checkpoint >= 0 && activeIndex === checkpoint
+  const lines = useMemo(() => codeText && guided ? traversalLines(codeText, block.mode, order, block.code_lines) : {},
+    [codeText, guided, block.mode, order, block.code_lines])
   const phase = frame?.phase
-  const codeLine = guided && phase && (!atCheckpoint || answer !== null) ? block.code_lines?.[phase] ?? null : null
+  const awaiting = atCheckpoint && answer === null
+  const codeLine = phase && !awaiting ? lines[phase] ?? null : null
   const currentCode = codeLine === null ? undefined : codeText?.split('\n')[codeLine - 1]?.trim()
   useEffect(() => {
     onLine?.(codeLine)
@@ -148,6 +155,7 @@ export function BinaryTraversal({ block, onLine, codeText }: {
 
   function changeOrder(value: string) {
     if (value !== 'pre' && value !== 'in' && value !== 'post') return
+    setAnswer(null)
     setOrder(value)
     setIndex(0)
     if (block.mode === 'reconstruct') {
@@ -174,6 +182,9 @@ export function BinaryTraversal({ block, onLine, codeText }: {
 
   const canSwitch = ['orders', 'stack', 'expression', 'reconstruct'].includes(block.mode)
   const height = block.mode === 'height'
+  const [left, right] = (rebuilt?.tree ?? tree).children[frame.node]
+  const display = (id: string | null) => id === null ? '空' :
+    block.labels && Object.hasOwn(block.labels, id) ? block.labels[id] : id
   return (
     <div className="space-y-3" aria-label={block.title}>
       <p className="text-sm leading-relaxed">{prediction
@@ -182,6 +193,7 @@ export function BinaryTraversal({ block, onLine, codeText }: {
       <div className="terra-binary-workspace grid gap-3">
         <div className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" aria-pressed={compact} onClick={() => setCompact(!compact)}>静态步骤</Button>
             {canSwitch && (
               <ToggleGroup type="single" value={order} onValueChange={changeOrder} variant="outline">
                 <ToggleGroupItem value="pre">先序</ToggleGroupItem>
@@ -191,7 +203,7 @@ export function BinaryTraversal({ block, onLine, codeText }: {
             )}
             {block.mode !== 'reconstruct' && block.mode !== 'expression' && (
               <Button size="sm" variant="outline" aria-pressed={swapped}
-                onClick={() => { setSwapped(!swapped); setIndex(0) }}>交换根的左右子树</Button>
+                onClick={() => { setSwapped(!swapped); setIndex(0); setAnswer(null) }}>交换根的左右子树</Button>
             )}
           </div>
           {rebuilt && (
@@ -208,13 +220,15 @@ export function BinaryTraversal({ block, onLine, codeText }: {
           <StepControls step={activeIndex} length={frames.length} onChange={move} nextDisabled={atCheckpoint && answer === null} />
           <div className="space-y-2 rounded-md border p-3 text-sm" aria-live="polite">
             <p>{frame.action}</p>
+            {compact && !rebuilt && <p>结点 {display(frame.node)} · 左 {display(left)} · 右 {display(right)}</p>}
             {codeLine !== null && (
               <p className="text-muted-foreground">
-                原代码第 {codeLine} 行{currentCode && (
+                {lineLabel(codeLine, firstLine)}{currentCode && (
                   <code className="ml-2 break-all rounded bg-muted px-1 py-0.5 text-foreground">{currentCode}</code>
                 )}
               </p>
             )}
+            {frame.pointer !== undefined && <p>当前指针 · {frame.pointer ?? '空'}</p>}
             {frame.pending && (
               <p>{block.mode === 'queue' ? '队首 → 队尾' : '栈底 → 栈顶'} · {frame.pending.join(' → ') || '空'}</p>
             )}
@@ -226,10 +240,24 @@ export function BinaryTraversal({ block, onLine, codeText }: {
           </div>
           {prediction && atCheckpoint && <PredictionPrompt prediction={prediction} answer={answer} onAnswer={setAnswer} />}
         </div>
-        <ReactFlowProvider>
+        {compact ? (
+          <ol className="nodrag nowheel max-h-64 space-y-2 overflow-y-auto rounded-md border p-3 text-sm" aria-label="步骤记录">
+            {frames.slice(0, activeIndex + 1).map((step, i) => {
+              const line = step.phase && (!awaiting || i < activeIndex) ? lines[step.phase] : null
+              return <li key={i} aria-current={i === activeIndex ? 'step' : undefined}
+                className="break-words aria-[current=step]:font-semibold">
+                {i + 1}. {step.action} {line && lineLabel(line, firstLine)}
+                {step.pointer !== undefined && <span> · 指针 {step.pointer ?? '空'}</span>}
+                {step.pending && <span> · {block.mode === 'queue' ? '队列' : '栈'} {step.pending.join(' ') || '空'}</span>}
+                {!height && !rebuilt && <span> · 输出 {step.output.join(' ') || '空'}</span>}
+                {step.lists?.map(list => <span key={list.name}> · {list.name} {list.values.join(' ') || '空'}</span>)}
+              </li>
+            }).reverse()}
+          </ol>
+        ) : <ReactFlowProvider>
           <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
             visible={rebuilt ? new Set(frames.slice(0, activeIndex + 1).map(item => item.node)) : undefined} />
-        </ReactFlowProvider>
+        </ReactFlowProvider>}
       </div>
     </div>
   )

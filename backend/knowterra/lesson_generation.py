@@ -20,6 +20,7 @@ from .course_audit import coverage_advisories, mentions_hint, page_checklist, re
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
 from .lesson_verification import Verification
+from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
     PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
@@ -136,6 +137,7 @@ def _retain_sibling_diagram_fact(plan: "EvidencePlan") -> None:
 
 
 class EvidenceFact(BaseModel):
+    diagram: dict | None = None
     id: Identifier
     kind: Literal["concept", "figure", "code", "example", "boundary"] = "concept"
     detail: BodyText
@@ -144,6 +146,11 @@ class EvidenceFact(BaseModel):
     excerpt: BodyText | None = None
     text_lines: list[int] = Field(default_factory=list, max_length=8)
     formal_quotes: dict[Literal["definition", "reason", "boundary"], BodyText] = Field(default_factory=dict)
+
+    @field_validator("diagram", mode="before")
+    @classmethod
+    def optional_diagram(cls, value):
+        return value if isinstance(value, dict) and len(str(value)) <= 6000 else None
 
     @model_validator(mode="before")
     @classmethod
@@ -350,16 +357,24 @@ def _resolve_code_lines(composed: dict, snippets: dict[tuple[str, int], str]) ->
         return
     for page in pages:
         code = page.get("code") if isinstance(page, dict) else None
-        if not isinstance(code, dict) or "source_lines" not in code:
+        if isinstance(page, dict) and isinstance(page.get("images"), list):
+            for image in page["images"]:
+                if isinstance(image, dict):
+                    image.pop("reading", None)
+        if not isinstance(code, dict):
             continue
         source = SourceRef.model_validate(code.get("source"))
         lines = snippets.get((source.material_id, source.page), "").splitlines()
+        if "source_lines" not in code:
+            code["first_line"] = source_line(lines, code.get("text"))
+            continue
         span = code["source_lines"]
         if (not isinstance(span, list) or len(span) != 2
                 or any(type(number) is not int for number in span)
                 or not 1 <= span[0] <= span[1] <= len(lines)):
             raise ValueError("code.source_lines must select valid consecutive lines in the cited source")
         start, end = span
+        code["first_line"] = next((i for i in range(start, end + 1) if lines[i - 1].strip()), None)
         code["text"] = "\n".join(lines[start - 1:end])
 
 
@@ -394,6 +409,7 @@ def _attach_evidence_code(
             continue
         page.code = LessonCode(
             source=source,
+            first_line=start,
             text="\n".join(lines[start - 1:end]),
             notes=[CodeNote(line=min(fact.text_lines) - start + 1, detail=fact.detail) for fact in facts],
         )
@@ -732,7 +748,7 @@ def generate_page(
 
     payload = {
         "整节主张": script.claim, "本拍目标": beat.purpose, "预计误区": beat.misconception,
-        "本拍课件": sources, "本拍核对事实": [fact.model_dump(mode="json", exclude={"method"}) for fact in facts],
+        "本拍课件": sources, "本拍核对事实": [fact.model_dump(mode="json", exclude={"method", "diagram"}) for fact in facts],
         "上一拍一句话": previous_summary,
         "层级上下文": hierarchy_payload(node, hierarchy_context),
         "已用素材": [_used_page_material(page, beat.action) for page in prior],
@@ -1198,6 +1214,16 @@ def _generate_scripted_lesson(
             image_hooks=image_hooks,
         )
         # Review the complete beat before preview, including any continuation.
+        assigned = [facts[fid] for fid in beat.fact_ids]
+        for screen in (page, *(overflow or ())):
+            traversal = any(b.type == "binary-traversal" for b in screen.blocks)
+            visual = [f for f in plan.facts if f.source in screen.sources and f.diagram and (
+                f.id in beat.fact_ids or any(image.source == f.source for image in screen.images)
+                or (traversal and f.diagram.get("kind") == "tree"))]
+            bind_media(screen, visual, images, review_flags)
+            if not screen.placeholder and traversal:
+                _attach_evidence_code({screen.id: screen}, dict.fromkeys(beat.fact_ids, screen.id),
+                                      plan.model_copy(update={"facts": assigned}), snippets, image_hooks)
         page = verification.screen(page, snippets, pages, script.claim, node, number)
         if overflow:
             overflow[0] = verification.screen(overflow[0], snippets, [*pages, page], script.claim, node, number)
@@ -1298,7 +1324,7 @@ def _lesson_content_fingerprint(
         return None, {}, {}
     payload = [
         settings.model, settings.fast_model,
-        EVIDENCE_PROMPT_VERSION, "ui93c4-verification-v1",
+        EVIDENCE_PROMPT_VERSION, "ui93c5-media-v1",
         node.title,
         node.summary,
         node.level,
@@ -1540,7 +1566,7 @@ def _generate_lesson(
         text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         return [{"type": "text", "text": text}, *image_content] if image_content else text
 
-    extraction_prompt = EXTRACTION + "".join(hook.extraction_guidance for hook in image_hooks.values())
+    extraction_prompt = EXTRACTION + (VISION_GUIDANCE if images else "") + "".join(hook.extraction_guidance for hook in image_hooks.values())
 
     def extract_plan():
         lines_by_source = {
@@ -1645,7 +1671,7 @@ def _generate_lesson(
         if (source["material_id"], source["page"]) in code_sources else source
         for source in evidence
     ]
-    lesson_input = {**task, "课件依据": lesson_sources, "已核对出处的证据": plan.model_dump(mode="json"),
+    lesson_input = {**task, "课件依据": lesson_sources, "已核对出处的证据": plan.model_dump(mode="json", exclude={"facts": {"__all__": {"diagram"}}}),
                     "层级上下文": hierarchy_payload(node, hierarchy_context), "教学定位": LEVEL_GUIDANCE[node.level]}
     lesson_input["初读要求"] = reading_guidance("demo", plan.facts, evidence)
     if chapter_context:
@@ -1701,6 +1727,8 @@ def _generate_lesson(
             lesson.generation_stats = GenerationStats()
             verification = Verification(settings, lesson.generation_stats, lesson.review_flags)
             for index, page in enumerate(lesson.pages):
+                bind_media(page, [f for f in plan.facts if composed["coverage"].get(f.id) == page.id
+                                  or any(image.source == f.source for image in page.images)], images, lesson.review_flags)
                 lesson.pages[index] = verification.screen(
                     page, snippets, lesson.pages[:index], lesson.goal or node.title, node, index + 1)
             if lesson.generation_stats.withheld_pages:
