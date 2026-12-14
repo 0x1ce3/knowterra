@@ -38,6 +38,7 @@ class RouteTests(TestCase):
         caution = "不能因为第一个人参加就推断第二个人参加。"
         self.assertFalse(conditions([screen(paragraph(caution),kind="close")]))
         self.assertTrue(conditions([screen(paragraph("两人的选择不能相同。"),kind="close")]))
+
     def test_keep_scope_and_direction_and_exclude_refuted_claims(self):
         statement = "同一正数作分子时，只有分母相同，两个商才相等。"
         task = proof_task(statement)
@@ -132,7 +133,8 @@ class RouteTests(TestCase):
         snippets = {("intro", 1): "发生次数相同而总数不同时，两组频率可能不同。"}
         for sentence, decision in [
             ("只有总次数相同，频率才一定相等。", "uncertain"),
-            ("同为正的发生次数时，只有总次数相同，频率才相等。零次时均为零。", "pass"),
+            ("两组发生次数同为正数时，只有总次数相同，频率才相等。", "uncertain"),
+            ("两组发生次数相同且为正数时，只有总次数相同，频率才相等。零次时均为零。", "pass"),
         ]:
             pages = [screen(paragraph(sentence), kind="close")]
             self.assertTrue(categorical_claim(pages))
