@@ -315,6 +315,17 @@ def _fresh_walk(pages, goal):
     return None
 
 
+def _bottom_first_definition(sentence: str) -> str | None:
+    # Require the entire affirmative definition, including both conditions.
+    match = re.fullmatch(
+        r"(?:(?:上一[拍页节](?:我们)?(?:看到|讲过)|由此可见|因此|可见)[，：])?"
+        r"((?:最后一层|底层)(?:的)?(?:结点|节点)?(?:靠左连续|从左到右连续)[、，且]"
+        r"(?:上层|上面各层|其余各层)(?:都|必须)?(?:全满|填满)的(?:二叉)?树(?:才是|就是|是)完全二叉树)",
+        sentence,
+    )
+    return match[1] if match else None
+
+
 def executable_groups(pages, goal):
     """Only use rules with direct supporting text. Otherwise keep model assembly."""
     for page in pages:
@@ -370,6 +381,9 @@ def executable_groups(pages, goal):
                 quote = sentence.strip()
                 if not 8 <= len(quote) <= 160 or re.search("错误|误以为|并非|有人说|误区|不能认为", quote):
                     continue
+                if ("完全二叉树" in goal and (definition := _bottom_first_definition(quote))
+                        and not re.search(re.escape(definition) + r"\s*[?？]", body)):
+                    return _complete_tree(page, definition)
                 if ("完全二叉树" in goal and "完全二叉树" in quote
                         and re.search(r"除(?:了)?(?:可能的)?(?:最后一层|底层|(?:第|高度)?\s*d\s*[-−]\s*1\s*层)外.{0,9}(?:全满|填满)", quote)
                         and re.search(r"(?:最后一层|底层).{0,10}(?:全部靠左|靠左连续|左对齐|从左到右连续)", quote)):

@@ -7,10 +7,27 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from backend.knowterra import lesson_generation as generation, lesson_script, model
+from backend.knowterra.lesson_exercises import executable_groups
 from backend.knowterra.schema import LessonPage
 from test_semantic_outline import deck
 
 MAAS = model.Settings(url="https://api.modelarts-maas.com/openai/v1", model="OpenPangu-2.1-pro")
+
+
+class DefinitionOrderTests(TestCase):
+    def test_bottom_first_requires_both_affirmative_conditions(self):
+        def build(sentence):
+            page = SimpleNamespace(kind="formal", id="formal-2", sources=[object()], placeholder=False,
+                                   degraded=False, introduction=sentence, claim=None, blocks=[], code=None)
+            return executable_groups([page], "判断完全二叉树")
+
+        rule = "底层节点靠左连续、其余各层全满的二叉树是完全二叉树"
+        groups = build("由此可见，" + rule + "。")
+        self.assertEqual([len(g) for g in groups], [2, 2])
+        self.assertTrue(all(q.evidence == rule and q.review_page == "formal-2" for g in groups for q in g))
+        for invalid in (rule.replace("靠左", "靠右"), rule.replace("全满", "未满"),
+                        "有人说" + rule, rule + "吗？", rule + "？", rule.replace("、其余各层全满", "")):
+            self.assertIsNone(build(invalid))
 
 
 class SourceSplitTests(TestCase):
