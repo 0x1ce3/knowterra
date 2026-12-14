@@ -47,7 +47,7 @@ from .store import MaterialRecord, Store
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d2", "pages-d3", "checks-d2", "practice-d4")
+LESSON_VERSIONS = ("script-d2", "pages-d3", "checks-d2", "practice-d5")
 _CALL_STATS_LOCK = Lock()
 
 

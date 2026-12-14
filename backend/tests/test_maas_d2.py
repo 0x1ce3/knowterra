@@ -10,6 +10,43 @@ from test_semantic_outline import deck, draft, node
 
 
 class LiveRegressions(TestCase):
+    def test_course_partition_compaction_preserves_each_chapter(self):
+        mapped = []
+        for i in range(1, 9):
+            groups = []
+            for j in range(4):
+                n = model.Node(id=f"c{i}-{j}", title="标题", summary="原有摘要",
+                               source_refs=[dict(material_id=f"deck{i}", page=j+1)],
+                               level="leaf" if j else "chapter", parent_id=f"c{i}-0" if j else None)
+                groups.append(model.Region(id=f"r{i}-{j}", title=n.title, summary=n.summary, nodes=[n]))
+            mapped.append((i, None, (groups, [], [groups[0].nodes[0].id])))
+        self.assertEqual(model._course_regions(mapped[:1]), mapped[0][2][0])
+        result = model._course_regions(mapped)
+        self.assertEqual(len(result), 8)
+        self.assertEqual([r.nodes for r in result], [[g.nodes[0] for g in p[2][0]] for p in mapped])
+
+    def test_walk_without_keyed_diagram_requires_explicit_order(self):
+        from backend.knowterra.lesson_exercises import executable_groups
+        from test_lesson_practice import course
+        page = course().pages[0]
+        page.blocks = []
+        page.claim = "先序遍历固定为访问根、遍历左子树、遍历右子树；访问非空结点。"
+        groups = executable_groups([page], "先序遍历")
+        question = groups[0][1]
+        self.assertIn(question.evidence, page.claim)
+        self.assertIn("以 K 为根", question.question)
+        self.assertEqual(question.options[question.answer_index], "D")
+        self.assertIsNone(executable_groups([page], "先序遍历和中序遍历"))
+        for wrong in ("先序遍历是左子树、右子树、根。", "错误的先序遍历是根、左子树、右子树。"):
+            page.claim = wrong
+            self.assertIsNone(executable_groups([page], "先序遍历"))
+
+    def test_audit_accepts_parenthesized_qualifier_not_inside_compound(self):
+        from backend.knowterra.course_audit import _matches
+        n = model.Node(id="walk", title="先序遍历（递归）", summary="计算加速度（瞬时）", source_pages=[1])
+        self.assertTrue(_matches("先序遍历", n))
+        self.assertFalse(_matches("速度", n))
+
     def test_rejoin_metadata_only(self):
         prefix = '{"facts":[{"id":"x"}]}'
         raw = prefix + ',"prerequisites":["a"],"likely_confusions":[]}'

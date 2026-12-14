@@ -1143,10 +1143,26 @@ def _map_from_hierarchy(definition: ProjectDefinition) -> ProjectDefinition:
     return ProjectDefinition.model_validate({**dict(definition), "exploration_map": exploration_map})
 
 
+def _course_regions(mapped):
+    """Keep small courses as-is, compact storage within teaching units on overflow."""
+    regions = [r for _, _, (groups, _, _) in mapped for r in groups]
+    reserve = MAX_PROJECT_REGIONS - 1  # optional course overview
+    if len(regions) <= reserve and len({r.id for r in regions}) == len(regions):
+        return regions
+    # The chapter tree, namespaced IDs, dependencies and evidence live on nodes
+    # and edges, independently of how a provider partitions a chapter.
+    batches = []
+    for number, unit, (groups, _, chapter_ids) in mapped:
+        nodes = [n for group in groups for n in group.nodes]
+        chapter = next(n for n in nodes if n.id == chapter_ids[0])
+        batches.append(dict(id=f"ppt-{number}-storage", title=chapter.title,
+                            summary=chapter.summary, nodes=nodes))
+    return [Region.model_validate(r) for r in pack_regions(batches)]
+
+
 def _generate_course_outline(
     settings: Settings, units: list[Unit], project_title: str | None,
 ) -> ProjectDefinition:
-    regions = []
     edges = []
     chapters = {}
     catalog = []
@@ -1179,8 +1195,10 @@ def _generate_course_outline(
     # One short excerpt per distinct page at most. Avoid multiplying long
     # chapter text by every nested node in a large course.
     quoted = set()
+    regions = _course_regions(mapped)
+    if len(regions) > MAX_PROJECT_REGIONS or sum(len(x[2][1]) for x in mapped) > MAX_PROJECT_EDGES:
+        raise ModelError("课程超过地图容量，请按独立知识域分开导入，原图未截断。", 422)
     for _, unit, (groups, internal, chapter_ids) in mapped:
-        regions.extend(groups)
         edges.extend(internal)
         local = {n.id: n for region in groups for n in region.nodes}
         for node in local.values():

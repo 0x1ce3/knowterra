@@ -138,6 +138,32 @@ def _normalization(page, quote):
     return [[first, second], [third, transfer]]
 
 
+def _fresh_walk(pages, goal):
+    """A fully specified new input when the lesson teaches a rule without a keyed diagram."""
+    orders = [("先序遍历", "pre", "根左右"), ("中序遍历", "in", "左根右"), ("后序遍历", "post", "左右根")]
+    selected = [x for x in orders if x[0] in goal]
+    if len(selected) != 1 or any(x in goal for x in ("非递归", "重建", "表达式", "还原")):
+        return None
+    if any(isinstance(b, BinaryTraversalBlock) for p in pages for b in p.blocks):
+        return None  # Never bypass a failed label/slot check.
+    term, order, steps = selected[0]
+    parts = {"根": r"(?:访问|输出)?根(?:结点|节点)?", "左": r"(?:遍历)?左子树", "右": r"(?:遍历)?右子树"}
+    rule = r"\s*(?:、|，|,|→|->)\s*".join(parts[ch] for ch in steps)
+    for page in pages:
+        if page.kind != "formal" or not page.sources or page.placeholder or page.degraded:
+            continue
+        body = practice_page_content(page)
+        match = re.search(r"(?:^|[。！？\s])(" + term + r"(?:固定|的顺序|的次序)?(?:为|是|：|:)\s*" +
+                          rule + r")(?=[。；，\s]|$)", body)
+        if match:
+            tree = BinaryTraversalBlock(type="binary-traversal", title="练习输入", mode="orders",
+                    root="K", default_order=order, children={
+                        "K": ("M", "D"), "M": (None, "W"), "W": (None, None),
+                        "D": ("J", None), "J": (None, None)})
+            return _traversal(page, tree, match[1])
+    return None
+
+
 def executable_groups(pages, goal):
     """Only use rules with direct supporting text. Otherwise keep model assembly."""
     for page in pages:
@@ -181,4 +207,4 @@ def executable_groups(pages, goal):
                         and re.search(r"全空间|全区间|总概率|整个空间", excerpt)
                         and re.search(r"为\s*1|等于\s*1|=\s*1", excerpt)):
                     return _normalization(page, excerpt.strip())
-    return None
+    return _fresh_walk(pages, goal)

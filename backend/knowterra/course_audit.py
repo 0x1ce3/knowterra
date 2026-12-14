@@ -341,7 +341,7 @@ def _position(key, text):
             if not re.search(r"[a-z0-9非不]$", left) and not re.match("[a-z0-9]", right):
                 return i
         elif (not left or re.search(r"(?:[\s,、。:;(与和及]|解释|区分|比较|理解|掌握|包括|介绍|以及|所谓|所说的|称为|例如)$", left)) and (
-                not right or re.match(r"[\s,、。:;)与和及的是否指表要意为只必能不需]|定义为|就是", right)):
+                not right or re.match(r"[\s,、。:;()与和及的是否指表要意为只必能不需]|定义为|就是", right)):
             return i
         start = i+1
     return -1
