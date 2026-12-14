@@ -104,14 +104,19 @@ class LessonScript(BaseModel):
         return self
 
 
-def _normalize_beats(beats: list[Beat], maximum: int) -> list[Beat]:
+def _normalize_beats(beats: list[Beat], maximum: int, *, verified_plan: bool = False) -> list[Beat]:
     """Combine adjacent same-action beats before validating count and sequence."""
     counts = Counter(beat.action for beat in beats)
     index = 0
     while index + 1 < len(beats):
         current, following = beats[index:index + 2]
         limit = 2 if current.action in {"formal", "demo"} else 1
-        if current.action != following.action or (len(beats) <= maximum and counts[current.action] <= limit):
+        # The provider often adds an intuition before the formal definition.
+        # Fold the two goals together only when the complete reasoning fits.
+        combine_intro = (verified_plan and len(beats) > maximum and current.action == "intuition"
+                         and following.action == "formal" and counts["counter"] == 1)
+        if not combine_intro and (current.action != following.action or (
+                len(beats) <= maximum and counts[current.action] <= limit)):
             index += 1
             continue
         refs = {(ref.material_id, ref.page): ref for ref in current.source_refs + following.source_refs}
@@ -121,7 +126,10 @@ def _normalize_beats(beats: list[Beat], maximum: int) -> list[Beat]:
             continue
         purpose = "，".join(dict.fromkeys((current.purpose, following.purpose)))
         misconception = "，".join(dict.fromkeys(filter(None, (current.misconception, following.misconception))))
-        merged = Beat(action=current.action, purpose=purpose[:200], misconception=misconception[:200] or None,
+        if len(purpose) > 200 or len(misconception) > 200:
+            index += 1
+            continue
+        merged = Beat(action=following.action, purpose=purpose, misconception=misconception or None,
                       source_refs=list(refs.values()), fact_ids=facts)
         beats[index:index + 2] = [merged]
         counts[current.action] -= 1
@@ -223,6 +231,12 @@ def generate_script(
         prompt = prompt.replace("beats 有 3 至 7 拍", f"beats 必须有 {minimum} 至 {maximum} 拍").replace(
             "示例只展示字段，实际输出 3 至 7 拍", "示例只展示字段，拍数按本节要求"
         )
+        if maximum == 5:
+            prompt = prompt.replace(
+                "hook（悬念）、intuition（直觉）、formal（形式）、demo（演示）、\ncounter（反例）、transfer（迁移）、close（收束）",
+                "hook（悬念）、formal（直觉与定义）、demo（演示）、counter（反例）、close（收束）",
+            )
+            prompt += "\n只用以上五种动作各一次，直觉并入 formal，不设单独的直觉和迁移拍。"
         if minimum == maximum == 5 and require_counter:
             prompt = prompt.replace("formal、demo 各最多 2 次", "formal、demo 各恰好 1 次")
         prompt += (
@@ -293,7 +307,7 @@ def generate_script(
                     beat.fact_ids.clear()
                 assigned.update(beat.fact_ids)
             if facts is not None:
-                beats = _normalize_beats(beats, maximum)
+                beats = _normalize_beats(beats, maximum, verified_plan=teaching is not None)
             script = LessonScript.model_validate({**draft, "beats": beats}, strict=True)
             if facts is None and script.redundant_facts:
                 raise ValueError("没有可核对的事实，不能声明冗余。")

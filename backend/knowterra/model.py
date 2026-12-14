@@ -364,7 +364,7 @@ _KNOWLEDGE_RULES = f"""
 节点字段为 id、title、summary、level、parent_id、source_pages、headings、icon。ID 是短英文 slug。
 headings 仅填输入明确列出的原目录项字符串数组。无原目录全部填 []。每项只给一个具体主节点；chapter 不汇总下级 headings，其他节点填 []。
 按原分类建立父子关系。原目录子项需要单独节点，不可把全部 headings 塞进同一节点。
-source_pages 填 1–12 个本单元给出的 [来源 编号]，同页可对应多个目标。返回前核对并集含全部编号，包括标题页、目录和末页。封面可与紧邻的首个相关知识点共用引用。
+source_pages 只填 1–12 个本单元来源的整数编号，如 [16,17]，禁止字符串和区间。超过12页则按独立方法拆成子节点。同页可对应多个目标。返回前核对并集含全部编号，包括标题页、目录和末页。封面可与紧邻的首个相关知识点共用引用。
 regions 只做容器。每个节点（包括 chapter）都必须写在 regions[].nodes 里。chapter 仅引用章首及目录，不能列全章页码。不要把 region.id 当作 parent_id。
 仅需轻量 icon，预设为 {", ".join(PRESET_ICON_KEYS)}。不写正文、测验或绘图脚本。
 """
@@ -517,15 +517,20 @@ def _normalize_chapter_container(outline, unit):
     if not nodes or any(n.get("level") == "chapter" for n in nodes):
         return
     # Only recover a missing parent when the original chapter exists and
-    # the children explicitly name one unique container as their parent.
+    # the children explicitly name a region or the original chapter number.
     ids = {n["id"] for n in nodes}
     parents = {n.get("parent_id") for n in nodes if n.get("parent_id") not in ids}
     owners = [r for r in regions if r.get("id") in parents]
-    if len(parents) != 1 or len(owners) != 1 or None in parents:
+    if len(parents) != 1 or None in parents or len(owners) > 1:
         return
-    owner = owners[0]
-    owner["nodes"].insert(0, dict(id=owner["id"], level="chapter", title=owner["title"],
-                                  summary=owner["summary"], source_pages=[min(unit.pages)], headings=[]))
+    parent = next(iter(parents))
+    if not owners and not (isinstance(parent, str) and re.fullmatch(
+            rf"ch(?:apter)?[-_]?{re.escape(unit.header[0])}", parent, re.I)):
+        return
+    owner = owners[0] if owners else regions[0]
+    label = owner if owners else outline
+    owner["nodes"].insert(0, dict(id=parent, level="chapter", title=label["title"],
+                                  summary=label.get("summary") or label["description"][:200], source_pages=[min(unit.pages)], headings=[]))
 
 
 def _normalize_catalogue_owners(definition, unit):
@@ -562,7 +567,8 @@ def _missing_source_request(definition, unit):
          '{"links":[{"id":"已有节点ID","source_pages":[编号]}],"add":[{"region":"已有区域ID",'
          '"id":"新ID","title":"知识点","summary":"目标","parent_id":"所属章或节ID","source_pages":[编号]}]}。'
          "逐页依据内容归属，只用未归属编号。关联已有节点不能超过 slots。独立目标或不足容量时新增 leaf，"
-         "每个新节点至多12页。图、公式、代码须归具体知识点，禁止编造目录或用页段命名。"},
+         "每个新节点至多12页。图、公式、代码须归具体知识点，禁止编造目录或用页段命名。"
+         "封面、课程说明、目录与尾页可归导览。遍历全部遗漏页，source_pages只填整数。"},
         {"role": "user", "content": json.dumps({"节点": catalog, "来源未归属": missing}, ensure_ascii=False)},
     ], set(missing)
 
@@ -601,7 +607,7 @@ def _request_outline(
         key = sha256(json.dumps([settings.url, settings.model, messages], sort_keys=True).encode()).digest()
         cached = settings.chapters.get(key)
     correction = None
-    for attempt in ([-1, 0, 1] if cached else [0, 1]):
+    for attempt in ([-1, 0, 1, 2] if cached else [0, 1, 2]):
         try:
             response = cached if attempt < 0 else complete(settings, messages)
         except ModelError as error:
@@ -614,6 +620,9 @@ def _request_outline(
             if correction and "regions" not in outline:
                 outline = _apply_source_patch(correction[0], outline, correction[1])
                 response = json.dumps(outline, ensure_ascii=False)
+            for region in outline.get("regions", []):
+                if "summary" not in region and region.get("nodes"):
+                    region["summary"] = "、".join(n["title"] for n in region["nodes"])[:180]
             if per_file:
                 _normalize_chapter_container(outline, unit)
             # Only catalogue IDs from the model may reach the assembler.
@@ -624,6 +633,24 @@ def _request_outline(
             # Old offline snapshots can predate the heading protocol. A live
             # response cannot opt out of coverage checks by omitting a field.
             semantic = bool(unit.header) or any("headings" in item for item in nodes)
+            for item in nodes:
+                if isinstance(item.get("source_pages"), list):
+                    item["source_pages"] = [
+                        int(m[1]) if isinstance(p, str) and (m := re.fullmatch(r"\[来源\s+([1-9][0-9]{0,6})\]", p))
+                        else p for p in item["source_pages"]
+                    ]
+            if per_file and unit.header and not correction:
+                # A long target must be split by meaning. Return its excess, still
+                # unowned pages to the patch pass, never silently drop coverage.
+                overflow = False
+                for item in nodes:
+                    pages = item.get("source_pages")
+                    if isinstance(pages, list) and len(pages) > 12 and all(
+                            type(p) is int and p in index_map for p in pages):
+                        item["source_pages"] = list(dict.fromkeys(pages))[:12]
+                        overflow = True
+                if overflow:
+                    response = json.dumps(outline, ensure_ascii=False)
             if not per_file and len(index_map) >= 2:
                 first, second = list(index_map)[:2]
                 cover = index_map[first][1]
@@ -673,15 +700,15 @@ def _request_outline(
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             if attempt < 0:
                 continue
-            if attempt:
-                detail = str(error).splitlines()[0][:180] if type(error) is ValueError else "结构或引用不合法"
-                raise ModelError(f"知识地图未通过核对：{detail}") from error
-            if str(error).startswith("来源未归属") and per_file:
+            if str(error).startswith("来源未归属") and not correction and (per_file or settings.configured):
                 request = _missing_source_request(definition, unit)
                 if request:
                     messages, missing = request
                     correction = response, missing
                     continue
+            if attempt:
+                detail = str(error).splitlines()[0][:180] if type(error) is ValueError else "结构或引用不合法"
+                raise ModelError(f"知识地图未通过核对：{detail}") from error
             messages.append({"role": "user", "content": (
                 "上次输出无法验证。请重新生成，严格遵守 JSON 格式、source_pages 只引用给出的编号，"
                 "并用已有唯一节点 ID 连接关系。原因：" + str(error).splitlines()[0][:180]
