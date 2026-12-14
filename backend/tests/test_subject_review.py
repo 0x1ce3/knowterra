@@ -248,3 +248,12 @@ class SubjectReview(unittest.TestCase):
         self.assertTrue(application_error("边界线整体向外扩1米。", "面积增加1平方米。"))
         self.assertFalse(application_error("边界线整体向外扩1米。", "信息不足，无法确定面积增加多少。"))
         self.assertFalse(application_error("边界线向外扩，面积由1变成2平方米。", "面积增加1平方米。"))
+
+    def test_wrong_option_feedback_cannot_invent_scaling_law(self):
+        from knowterra.lesson_derivations import ambiguous_scaling
+        stem = "将高度函数整体乘2，向外斜率如何改变？"
+        self.assertTrue(ambiguous_scaling(stem, ["斜率乘2。","4倍对应平方缩放。"]))
+        self.assertTrue(ambiguous_scaling(stem, ["若改为平方缩放，两边会同为4倍。"]))
+        self.assertFalse(ambiguous_scaling(stem, ["线性算子只引入一次系数2，不能变为4倍。"]))
+        self.assertFalse(ambiguous_scaling(stem, ["平方缩放未必变为4倍。"]))
+        self.assertFalse(ambiguous_scaling("边长变为两倍，面积怎样变化？", ["4倍对应平方缩放。"]))

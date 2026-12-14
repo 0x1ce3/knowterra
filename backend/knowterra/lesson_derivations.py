@@ -125,3 +125,15 @@ def application_error(stem, explanation):
             and re.search(r"强度|排水能力|每秒|每分钟", stem)
             and not re.search(r"累计|累积|每单位时间|每分钟排|持续了?\s*[一二三四五六七八九十两\d]+|时间积分", stem + explanation)):
         return "每单位时间排水量与累计水量不同，核对时间区间与量纲。"
+
+
+def ambiguous_scaling(stem, notes):
+    """Do not imply that differentiating u² gives a fixed multiple of du."""
+    if not re.search(r"高度函数|法向导数|二阶变化率|梯度|Δu", stem):
+        return False
+    for note in notes:
+        for statement in re.split(r"[。；\n]", note):
+            if (re.search(r"平方缩放.{0,12}\d+倍|\d+倍对应平方缩放", statement)
+                    and not re.search(r"比例因子|缩放系数|倍数的平方|并非|不能|不对应|未必", statement)):
+                return True
+    return False

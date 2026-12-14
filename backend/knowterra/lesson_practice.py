@@ -4,7 +4,7 @@ import re
 import unicodedata
 from typing import get_args
 
-from .lesson_derivations import application_error, derivation_error, topology_error
+from .lesson_derivations import ambiguous_scaling, application_error, derivation_error, topology_error
 from .lesson_checks import arithmetic, equation_answers, ratios
 from .lesson_reading import _defined
 from .schema import BinaryTraversalBlock, LessonQuestion, PracticeSkill
@@ -109,6 +109,8 @@ def bind_solution(question, body, quote, skill, verdicts):
         raise ValueError("逐项反馈重复或空泛，请分别指出误区和推理。")
     if error := application_error(question.question, question.explanation):
         raise ValueError(error)
+    if ambiguous_scaling(question.question, [question.explanation, *question.feedback]):
+        raise ValueError("不能用含混的平方缩放解释倍数。区分函数乘常数和函数本身平方，只解释题设中实际出现的变换。")
     roots = equation_answers(question.question, question.options)
     if roots is not None and roots != [question.answer_index]:
         raise ValueError("逐项代入原方程后，满足条件的选项不唯一或与答案不符。")
