@@ -219,3 +219,44 @@ class LiveRegressions(TestCase):
         self.assertIn("模长", _normalize_amplitude_claim("系数 A 由归一化唯一确定。", goal))
         for text in ["A 取正根时唯一确定。", "归一化无法唯一确定 A。", "模长唯一确定。"]:
             self.assertEqual(_normalize_amplitude_claim(text, goal), text)
+
+    def test_repeated_expanded_directory_requires_full_prefix(self):
+        prefix = "Examples\nRead\nCompare\nDecide"
+        title = "Chapter 4 " + prefix
+        for extra in (prefix + "\nInputs\nOutputs", "Examples\nRead\nDecide\nInputs\nOutputs"):
+            for n in (1, 2):
+                mat = deck(title, *([extra] * n))
+                unit = model.teaching_units(model._build_material_source_index([mat])[0])[0]
+                self.assertEqual("Inputs" in unit.section_titles, n == 2 and extra.startswith(prefix))
+
+    def test_exact_closing_only_and_duplicate_relationships(self):
+        for text in ("Thanks! Questions?\n5", "Thanks! Questions?\nHash complexity"):
+            mat = deck("Chapter 2 Arrays\nTypes\nLayout", "整数", "内存", text)
+            unit = model.teaching_units(model._build_material_source_index([mat])[0])[0]
+            raw = draft(node("a", "元素类型", [2], "section", "chapter-arrays", "Types"),
+                        node("b", "存储布局", [3], "section", "chapter-arrays", "Layout"))
+            raw["edges"] = [dict(source="a", target="b", label=s) for s in ("先修", "应用")]
+            with patch.object(model, "complete", return_value=json.dumps(raw)):
+                def generate():
+                    return model._request_outline(model.Settings(), [], unit.pages, unit=unit, per_file=True)
+                if text.endswith("5"):
+                    result = generate()
+                    self.assertEqual(result._nodes_by_id()["chapter-arrays"].source_pages, [1, 4])
+                    self.assertEqual([e.label for e in result.edges], ["先修、应用"])
+                else:
+                    with self.assertRaises(model.ModelError):
+                        generate()
+
+    def test_numbered_walk_must_agree_with_order(self):
+        from backend.knowterra.lesson_exercises import executable_groups
+        from backend.knowterra.schema import BinaryTraversalBlock
+        from test_lesson_practice import course
+        page = course().pages[1]
+        page.introduction = "先序遍历依次访问根、左子树、右子树，编号是访问次序。"
+        tree = BinaryTraversalBlock(type="binary-traversal", title="访问", mode="orders", root="R",
+                children={"R": ("A", "B"), "A": (None, None), "B": (None, None)},
+                labels={"R": "1", "A": "2", "B": "3"})
+        page.blocks = [tree]
+        self.assertIsNotNone(executable_groups([page], "先序遍历"))
+        tree.labels = {"R": "1", "A": "3", "B": "2"}
+        self.assertIsNone(executable_groups([page], "先序遍历"))

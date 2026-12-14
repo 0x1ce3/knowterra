@@ -600,6 +600,13 @@ def _bind_directory_pages(outline, unit):
         if n in used:
             continue
         lines = [heading_key(s) for s in page.text.splitlines() if s.strip()]
+        if (not page.visual_only and re.fullmatch(
+                r"(?:thanks?|thank you|谢谢(?:大家)?|感谢聆听)[!！。.]?\s*(?:questions?[?？]?)?(?:\s*\d+)?",
+                page.text.strip(), re.I)):
+            chapters = [b for b in nodes if b.get("level") == "chapter" and len(b["source_pages"]) < 12]
+            if len(chapters) == 1:
+                chapters[0]["source_pages"].append(n)
+                continue
         if len(lines) < 3 or not all(s in known for s in lines):
             continue
         owners = [b for b in nodes if b.get("level") == "section" and
@@ -650,8 +657,10 @@ def _normalize_chapter_container(outline, unit):
     if len(parents) != 1 or None in parents or len(owners) > 1:
         return
     parent = next(iter(parents))
-    if not owners and not (isinstance(parent, str) and re.fullmatch(
-            rf"ch(?:apter)?[-_]?{re.escape(unit.header[0])}", parent, re.I)):
+    slug = re.sub(r"[^a-z0-9]+", "-", unit.title.lower()).strip("-")
+    if not owners and not (isinstance(parent, str) and (
+            re.fullmatch(rf"ch(?:apter)?[-_]?{re.escape(unit.header[0])}", parent, re.I) or
+            (slug and parent.lower().replace("_", "-") in {f"chapter-{slug}", f"{slug}-chapter"}))):
         return
     owner = owners[0] if owners else regions[0]
     label = owner if owners else outline
@@ -675,6 +684,18 @@ def _retain_catalogue_variants(outline, unit):
     if len(chapters) != 1:
         return
     chapter = chapters[0]
+    # Legacy slide fonts may encode a single symbol in the private-use
+    # area. Recover the literal original label, never a guessed translation.
+    for n in nodes:
+        labels = n.get("headings", [])
+        for i, h in enumerate(labels):
+            if h in unit.section_titles:
+                continue
+            matches = [original for original in unit.section_titles
+                       if len(original) == len(h) and sum(a != b for a, b in zip(original, h)) == 1
+                       and all(a == b or "\ue000" <= a <= "\uf8ff" for a, b in zip(original, h))]
+            if len(matches) == 1:
+                labels[i] = matches[0]
     bound = {heading_key(h) for n in nodes if n.get("level") in {"section", "leaf"}
              for h in n.get("headings", [])}
     known = {heading_key(h) for h in unit.section_titles}
@@ -810,6 +831,18 @@ def _request_outline(
                 _split_catalogue_targets(outline, unit)
                 _retain_catalogue_variants(outline, unit)
                 _bind_directory_pages(outline, unit)
+                # A pair may carry both containment and a prerequisite.
+                # Retain both labels while respecting the one-edge contract.
+                edges = {}
+                for edge in outline.get("edges", []):
+                    pair = edge["source"], edge["target"]
+                    if pair in edges:
+                        first = edges[pair]
+                        if edge["label"] != first["label"]:
+                            first["label"] += "、" + edge["label"]
+                    else:
+                        edges[pair] = edge
+                outline["edges"] = list(edges.values())
             # A source correction must see the exact chapter IDs we showed
             # to the provider, including a recovered container.
             response = json.dumps(outline, ensure_ascii=False)

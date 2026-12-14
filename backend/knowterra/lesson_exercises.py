@@ -145,12 +145,18 @@ def executable_groups(pages, goal):
             continue
         body = practice_page_content(page)
         for block in page.blocks:
-            if not isinstance(block, BinaryTraversalBlock) or block.mode != "orders" or block.labels:
+            if not isinstance(block, BinaryTraversalBlock) or block.mode != "orders":
                 continue
             term = {"pre": "先序遍历", "in": "中序遍历", "post": "后序遍历"}[block.default_order]
             if (term not in goal or term not in body or not all(block.children[block.root])
                     or len(block.children) > 10 or any(not re.fullmatch(r"[\w-]{1,6}", key) for key in block.children)):
                 continue
+            if block.labels:
+                # Annotations may be the visit numbers shown alongside the
+                # node names. Never substitute a value label for a node ID.
+                order = _walk(block.root, block.children, ("pre", "in", "post").index(block.default_order))
+                if block.labels != {key: str(i) for i, key in enumerate(order, 1)} or "编号" not in body:
+                    continue
             for match in re.finditer(term, body):
                 excerpt = body[max(0, match.start()-20):match.end()+128].strip()
                 if all(c in excerpt for c in "根左右"):

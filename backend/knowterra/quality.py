@@ -1,9 +1,10 @@
 """Model-based review of a lesson, using only material visible before answering."""
 
+from dataclasses import replace
 import json
 import logging
 
-from .model import ModelError, Settings, complete, decode_object
+from .model import ModelError, Settings, complete, decode_object, supports_maas_lesson_streaming
 from .lesson_content import normalize_page_math, prose_advisories
 from .lesson_generation import _validate_page_action, _validate_practice, verify_single_answer
 from .lesson_practice import practice_page_content
@@ -118,7 +119,9 @@ def score_lesson(settings: Settings, lesson: Lesson, *, comparison: bool = False
                for group in lesson.practice],
     })
     try:
-        response = complete(settings, [
+        scoring = (replace(settings, stream=True, disable_thinking=True)
+                   if supports_maas_lesson_streaming(settings) else settings)
+        response = complete(scoring, [
             {"role": "system", "content": SCORE_PROMPT},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ])

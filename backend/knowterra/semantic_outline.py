@@ -80,7 +80,28 @@ class Unit:
                     and not re.search(r"[。；;{}=]|https?://", v) for v in items):
                 for item in items:
                     other.setdefault(heading_key(item), item)
-        return list((other | result).values())
+        # Some decks repeat the whole unnumbered outline with the current
+        # section expanded. Require an exact complete prefix and the same
+        # expansion on separate slides. A lone body list is not a directory.
+        known = other | result
+        if self.header and len(known) >= 3:
+            repeats = defaultdict(set)
+            for material, page in self.pages.values():
+                lines = [v.strip() for v in page.text.splitlines() if v.strip() and not v.strip().isdigit()]
+                if lines and heading_key(lines[0]) == heading_key(self.title):
+                    lines = lines[1:]
+                if [heading_key(s) for s in lines[:len(known)]] != list(known):
+                    continue
+                extra = tuple(lines[len(known):])
+                if 2 <= len(extra) <= 16 and all(
+                        len(s) <= 80 and re.search(r"[^\W\d_]", s)
+                        and not re.search(r"[。；;{}=]|https?://", s) for s in extra):
+                    repeats[extra].add((material.id, page.number))
+            for extra, pages in repeats.items():
+                if len(pages) > 1:
+                    for item in extra:
+                        known.setdefault(heading_key(item), item)
+        return list(known.values())
 
 
 def teaching_units(index):
