@@ -75,6 +75,11 @@ def topology_error(stem, answer):
 
 def application_error(stem, explanation):
     """Reject explicit mismatches even if both a writer and a solver chose the same key."""
+    if (re.search(r"(?:边界|轮廓).{0,10}向外扩", stem)
+            and re.search(r"面积.{0,5}(?:增加|增大)\s*\d+\s*平方|(?:总量|累积值).{0,6}(?:不变|保持)", explanation)
+            and not re.search(r"恒为零|处处为零|半径|边长|面积(?:是|为|从|由|增加)|周长|形状是|边界总长", stem)
+            and not re.search(r"不一定|无法|不足|不能确定|未给|无法确定", explanation)):
+        return "边界外移的距离不是增加的面积。保持区域固定，考查函数变化或方向变化。"
     if (re.search(r"产气|产水|排气|排水|进水|注水", stem)
             and re.search(r"边界|流量计|流出|出口", stem)
             and re.search(r"总产|产[水气].{0,8}减半|源强度总量", stem + explanation)

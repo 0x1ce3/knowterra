@@ -123,6 +123,23 @@ def equates_positive_counts(claims):
         text.strip()) for text in claims)
 
 
+def unsupported_converse(claims, sources):
+    """Check explicit inversions of a ratio or a sufficient condition."""
+    for claim in claims:
+        task = proof_task(claim)
+        if isinstance(task, dict) and task["固定条件"] == "原文条件":
+            if (re.fullmatch(r"(?:两组)?频率(?:一定)?相同", task["假设"])
+                    and re.fullmatch(r"发生次数和(?:试验)?总次数(?:都)?(?:分别)?相同",task["需推出"])):
+                return "两个比值相等不要求分子与分母分别相等。1/2 与 2/4 的频率相同，两项次数都不同。"
+        # A task asking for a stable beat can require even spacing. Do not
+        # infer that requirement just from one example of a timing reference.
+        if (re.fullmatch(r"(?:要|若要|为了)(?:得到|获得|保持|形成)稳定(?:的)?拍点[，,]拍点(?:的)?间隔必须(?:相等|相同|一致)[。；]?", claim)
+                and re.search(r"等(?:时|时间)间隔的?拍点.{0,8}(?:参照|参考)", sources)
+                and not re.search(r"必须等|稳定(?:的)?拍点(?:是|指|要求|即)|间隔(?:必须|应当|要)(?:相等|一致|相同)|缺一不可", sources)):
+            return "原文给出的是一种参照方式，缺少反推必要条件的依据。改为介绍该参照方式。"
+    return None
+
+
 def categorical_claim(screens):
     return bool(conditions(screens))
 
@@ -332,7 +349,10 @@ class Verification:
         purpose = screens[0].kind
         reserve = application or (claims and purpose in {"demo", "counter", "close"})
         shared = self.stats.verification_calls < MAX_CALLS
-        if equates_positive_counts(claims):
+        unproven = unsupported_converse(claims, "".join(material))
+        if unproven:
+            reason = unproven
+        elif equates_positive_counts(claims):
             reason = "发生次数同为正数不能保证次数相等。1/2 与 2/4 频率相等，总次数不同。"
         elif excludes_repetition(claims, material):
             reason = "原文只要求组合，等时值的声音也可组成节奏，不能附加长短必须不同的限制。"

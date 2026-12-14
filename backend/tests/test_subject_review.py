@@ -233,3 +233,18 @@ class SubjectReview(unittest.TestCase):
         self.assertTrue(equates_positive_counts(claims(statement)))
         self.assertFalse(equates_positive_counts(claims(statement.replace("同为正数","相同且为正数"))))
         self.assertFalse(equates_positive_counts(claims("固定分子后，"+statement)))
+
+    def test_converses_and_moving_boundaries(self):
+        from knowterra.lesson_verification import unsupported_converse
+        from knowterra.lesson_derivations import application_error
+        bad = "只有当发生次数和试验总次数都分别相同时，两组频率才一定相同；只保证发生次数相同，频率可能不同。"
+        self.assertTrue(unsupported_converse([bad], "频率为发生次数除以试验总次数。"))
+        self.assertFalse(unsupported_converse(["若发生次数和试验总次数分别相同，两组频率一定相同。"], ""))
+        beat = "要得到稳定拍点，拍点间隔必须相等。"
+        source = "先稳定拍点。等时间隔的拍点给出参照。"
+        self.assertTrue(unsupported_converse([beat], source))
+        self.assertFalse(unsupported_converse([beat], source + "稳定拍点要求间隔相等。"))
+        self.assertFalse(unsupported_converse(["等时间隔的拍点可以给出参照。"],source))
+        self.assertTrue(application_error("边界线整体向外扩1米。", "面积增加1平方米。"))
+        self.assertFalse(application_error("边界线整体向外扩1米。", "信息不足，无法确定面积增加多少。"))
+        self.assertFalse(application_error("边界线向外扩，面积由1变成2平方米。", "面积增加1平方米。"))
