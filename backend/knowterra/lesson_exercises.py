@@ -236,6 +236,59 @@ def _interval_area(page, quote):
     return [[first, second], [third, last]]
 
 
+def _buffer_order(page, quote):
+    """Solve interleaved insert/remove operations against arrival timestamps."""
+    items = ("甲", "乙", "丙", "丁")
+    pivot = sha256(quote.encode()).digest()[0] % len(items)
+    a, b, c, d = items[pivot:] + items[:pivot]
+
+    def simulate(actions, fifo):
+        pending, arrivals, output = [], {}, []
+        for time, item in enumerate(actions):
+            if item:
+                pending.append(item)
+                arrivals[item] = time
+            else:
+                chosen = pending.pop(0 if fifo else -1)
+                if chosen != (min if fifo else max)(arrivals, key=arrivals.get):
+                    raise ValueError("取出顺序与到达时刻不符")
+                del arrivals[chosen]
+                output.append(chosen)
+        return output
+
+    first = _exercise(page, quote, "过程预测",
+                      f"队列起初为空，依次存入 {a}、{b}，取出一个，再存入 {c}。第二次取出的是谁？",
+                      [(b, f"第一次取走 {a}，{b} 已在等候。"), (a, "第一次已经取走它。"),
+                       (c, f"新存入的 {c} 排在 {b} 后面。")],
+                      simulate([a, b, None, c, None], True)[1],
+                      f"先到先取。移走 {a} 后，队列由 {b} 变成 {b}、{c}，队首先出。")
+    second = _exercise(page, quote, "错误诊断",
+                       f"堆栈起初为空，依次存入 {a}、{b}、{c}。学生说接下来会先取出 {a}，"
+                       "他把堆栈误当成了哪种取出规则？",
+                       [("最早存入的先取", "他按到达先后取出，套用了队列的规则。"),
+                        ("最后存入的先取", f"按这条规则会得到 {c}。"),
+                        ("第二个存入的先取", f"第二个存入的是 {b}。")],
+                       "最早存入的先取" if simulate([a, b, c, None], True)[0] == a else "",
+                       f"堆栈最后存入的先取，栈顶是 {c}。学生却从最早的 {a} 开始。")
+    third = _exercise(page, quote, "条件变化",
+                      f"原计划用队列，现在改用空堆栈。依次存入 {a}、{b}，取一次，再依次存入 {c}、{d}，"
+                      "接下来连续取两次，后一次得到谁？",
+                      [(c, f"先取走 {d}，下面紧接着是 {c}。"), (a, f"{a} 还在最底下。"),
+                       (d, f"{d} 是新一轮第一次取出的。")],
+                      simulate([a, b, None, c, d, None, None], False)[-1],
+                      f"第一次取走 {b}。再存两项后，从栈顶往下是 {d}、{c}、{a}。")
+    last = _exercise(page, quote, "情境迁移",
+                     "装订机只有一个进出纸口，新样张总压在旧样张上面，取纸器只能吸最上面一张。"
+                     "设计师先送入封面，再送入插图，抽走一张校色，随后送入目录。"
+                     "连抽两张，第二张是哪一张？",
+                     [("封面", "校色抽走插图，目录取走后只剩封面。"),
+                      ("插图", "插图已被抽走校色。"), ("目录", "目录最后放进，所以先被吸走。")],
+                     simulate(["封面", "插图", None, "目录", None, None], False)[-1],
+                     "把唯一纸口看成栈顶，送样和校色分别对应压入和弹出。校色后只剩封面，"
+                     "新送的目录压在上面，连抽时先取目录，后取封面。")
+    return [[first, second], [third, last]]
+
+
 def _fresh_walk(pages, goal):
     """A fully specified new input when the lesson teaches a rule without a keyed diagram."""
     orders = [("先序遍历", "pre", "根左右"), ("中序遍历", "in", "左根右"), ("后序遍历", "post", "左右根")]
@@ -305,6 +358,12 @@ def executable_groups(pages, goal):
                         and re.search(r"全空间|全区间|总概率|整个空间", excerpt)
                         and re.search(r"为\s*1|等于\s*1|=\s*1", excerpt)):
                     return _normalization(page, excerpt.strip())
+        if "队列" in goal and "栈" in goal:
+            # Both orders must occur in the same affirmative statement.
+            match = re.search(r"(?:^|[。；：\s])((?:队列(?:先进先出|先存先取)[，、,](?:堆)?栈(?:后进先出|后存先取)"
+                              r"|(?:堆)?栈(?:后进先出|后存先取)[，、,]队列(?:先进先出|先存先取)))(?=[，,。；\s]|$)", body)
+            if match:
+                return _buffer_order(page, match[1])
         if page.kind == "formal":
             # Require a contiguous rule from this page, never just a topic name.
             for sentence in re.split(r"[。！？\n]", body):
@@ -312,7 +371,7 @@ def executable_groups(pages, goal):
                 if not 8 <= len(quote) <= 160 or re.search("错误|误以为|并非|有人说|误区|不能认为", quote):
                     continue
                 if ("完全二叉树" in goal and "完全二叉树" in quote
-                        and re.search(r"除(?:了)?(?:可能的)?(?:最后一层|底层|第\s*d\s*[-−]\s*1\s*层)外.{0,9}(?:全满|填满)", quote)
+                        and re.search(r"除(?:了)?(?:可能的)?(?:最后一层|底层|(?:第|高度)?\s*d\s*[-−]\s*1\s*层)外.{0,9}(?:全满|填满)", quote)
                         and re.search(r"(?:最后一层|底层).{0,10}(?:全部靠左|靠左连续|左对齐|从左到右连续)", quote)):
                     return _complete_tree(page, quote)
                 if (("区间" in goal or "概率密度" in goal) and "概率" in quote

@@ -10,6 +10,23 @@ from test_semantic_outline import deck, draft, node
 
 
 class LiveRegressions(TestCase):
+    def test_buffer_order_needs_both_explicit_sequences(self):
+        from backend.knowterra.lesson_generation import generate_lesson_practice
+        from backend.knowterra.lesson_exercises import executable_groups
+        from test_lesson_practice import course
+        l = course(practice_pending=True, goal="堆栈和队列暂存结点")
+        page = l.pages[1]
+        page.blocks = []
+        page.claim = "暂存结构不是细节：队列先存先取，堆栈后存先取，取出次序不同。"
+        result = generate_lesson_practice(model.Settings(), l, l.goal)
+        self.assertEqual(result.generation_stats.computed_questions, 4)
+        q = result.practice[1][1]
+        self.assertEqual(q.options[q.answer_index], "封面")
+        self.assertIn(q.evidence, page.claim)
+        for wrong in ("队列先存先取。", "队列后存先取，堆栈先存先取。", "队列先存先取，堆栈后存先取吗？"):
+            page.claim = wrong
+            self.assertIsNone(executable_groups([page], l.goal))
+
     def test_page_rate_limit_backs_off_once_without_replacing_the_prompt(self):
         from backend.knowterra import lesson_generation as gen
         ref = model.SourceRef(material_id="slides", page=3)
@@ -50,6 +67,7 @@ class LiveRegressions(TestCase):
         from backend.knowterra.lesson_exercises import executable_groups
         from test_lesson_practice import course
         for goal, quote, action, answer in [
+            ("完全二叉树", "完全二叉树高度 d 时除 d-1 层外全满，底层靠左连续。", "完全二叉树高度为 d。", "只增加乙组的加急席"),
             ("区间概率", "概率密度曲线下的面积就是区间概率。", "区间概率不是面积。", "右段"),
             ("完全二叉树", "完全二叉树除最后一层外各层全满，最后一层全部靠左。", "完全二叉树的最后一层可以不满。", "只增加乙组的加急席"),
         ]:

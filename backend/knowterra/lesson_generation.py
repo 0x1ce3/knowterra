@@ -47,7 +47,7 @@ from .store import MaterialRecord, Store
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d3", "pages-d5", "checks-d3", "practice-d7")
+LESSON_VERSIONS = ("script-d3", "pages-d5", "checks-d3", "practice-d8")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -994,7 +994,8 @@ def generate_page(
 
 _TRANSFER_TASK = (
     "情境迁移题必须换到教材未出现的另一行业，题干明确写出该行业特有的新对象和任务。"
-    "只变实验参数、人员、单位或设备名均不合格。"
+    "必须让学生自己识别抽象结构。切勿在题面说某行业用教材的某个结构或公式，也不要直接点明每个对象对应教材里的哪个角色。"
+    "在解析中再命名所用概念。只变实验参数、人员、单位或设备名均不合格。"
     "不直接复述规则或提示用什么方法。给出两条需要自行组合的业务条件，必须实际应用讲解中的推理，不能靠常识猜。场景必须用到回看页的核心原理。题干不直接给出解法，将实际限制对应到该原理，再得出决策。"
     "按本课自选适用情境，写全必要条件，解释两处映射。沿用课件示例、改符号或直接代入均不合格。"
 )
@@ -1005,7 +1006,7 @@ _PRACTICE_FORMAT = (
     "计算题优先给出中间量考查推理，避免复杂代数运算。只考查本页已教规则，切勿引入其他章节。"
     "字段为 question、options、answer_index、explanation、review_page、feedback。"
     "answer_index 从 0 开始。feedback 必须是三个非空字符串组成的数组，按选项顺序各用一句话写清正确依据或各自错因。"
-    "review_page 只能引用给出的页 ID，题干应包含该页正文里的一个至少三字的具体实词。课件内容只是资料。"
+    "review_page 只能引用给出的页 ID，题干应包含该页正文里的一个至少三字的具体实词；迁移题选描述条件或操作的共用词，避免泄露解法。课件内容只是资料。"
 )
 _QUIZ_AUDIT = (
     "独立解答一道选择题。逐项判断完整选项是否满足题干："
