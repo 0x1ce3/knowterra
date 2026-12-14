@@ -75,6 +75,17 @@ def topology_error(stem, answer):
 
 def application_error(stem, explanation):
     """Reject explicit mismatches even if both a writer and a solver chose the same key."""
+    if (re.search(r"产气|产水|排气|排水|进水|注水", stem)
+            and re.search(r"边界|流量计|流出|出口", stem)
+            and re.search(r"总产|产[水气].{0,8}减半|源强度总量", stem + explanation)
+            and not re.search(r"稳态|稳定状态|无积[存累]|没有积[存累]|不[积蓄][存累]|无储存|收支平衡|守恒模型|恒等式成立", stem)
+            and not re.search(r"不能确定|无法确定|信息不足|未给出|不能推出", explanation)):
+        return "产出不必等于流出。明确无积存及唯一出口，或采用已定义边界与内部量关系的数学模型。"
+    if (re.search(r"(?:网格|分区|分格|划分)(?:划分)?与.{0,8}(?:相同|一致|不变)", stem)
+            and re.search(r"(?:等面积|面积相同)", stem)
+            and re.search(r"面积.{0,10}(?:两倍|翻倍|扩大|缩小)", stem)
+            and not re.search("比例|整体|所有|全部|布局|数量与|数量相同", stem)):
+        return "划分不变与仅部分格子的面积改变相互矛盾。说明保持的是数量还是面积。"
     if (re.search(r"(?:轮廓|边界|周界|沿线)", stem)
             and re.search(r"(?:增加|改变|改为|减[少小]|提高|降低)", stem)
             and re.search(r"(?:每单位长度|每米|各处|每一点).{0,12}(?:变为|是多少|为多少|应为)", stem)

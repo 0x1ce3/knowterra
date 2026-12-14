@@ -203,3 +203,33 @@ class SubjectReview(unittest.TestCase):
         self.assertTrue(excludes_repetition(claim, material))
         self.assertFalse(excludes_repetition(["声音全一样长也可以组成节奏。"], material))
         self.assertFalse(excludes_repetition(claim, material + ["这次任务要求至少两种时值。"]))
+
+    def test_physical_balance_and_sampling_assumptions(self):
+        from knowterra.lesson_derivations import application_error
+        stem = "边界每米装有流量计，内部总产气速率减半，流出速率如何变化？"
+        self.assertTrue(application_error(stem,"总产气速率等于总流出速率。"))
+        self.assertFalse(application_error("稳态且只有此出口。" + stem,"总产气速率等于总流出速率。"))
+        self.assertFalse(application_error(stem,"无法确定，可能发生积存。"))
+        self.assertTrue(application_error("等面积网格，网格划分与首批相同，两格面积是其余的两倍。","不宜比较"))
+        self.assertFalse(application_error("等面积网格，第二批网格数量相同，两格面积是其余的两倍。","不宜比较"))
+
+    def test_repeated_calculation_ignores_irrelevant_counts(self):
+        from knowterra.lesson_transfer import repeated_calculation
+        from knowterra.schema import Quiz
+        def sample(text):
+            return Quiz(question=text, options=["0.375","0.5"], answer_index=0, explanation="3÷8")
+        first = sample("8个样方，2、5、7有，5有4株，频度是多少？")
+        same = sample("调查8个样方，样方2、5、7有，5有6株，按定义计算，频度是多少？")
+        self.assertEqual(repeated_calculation([first,same])[0][0],1)
+        different = sample("8个样方，1、5、7有，频度是多少？")
+        self.assertEqual(repeated_calculation([first,different]),[])
+
+    def test_positive_counts_are_not_necessarily_equal(self):
+        from knowterra.lesson_verification import equates_positive_counts, conditions
+        def claims(text):
+            page = LessonPage(id="test",kind="formal",title="比值",introduction=text)
+            return conditions([page])
+        statement="两组发生次数同为正数时，只有总次数相同，频率才相等。"
+        self.assertTrue(equates_positive_counts(claims(statement)))
+        self.assertFalse(equates_positive_counts(claims(statement.replace("同为正数","相同且为正数"))))
+        self.assertFalse(equates_positive_counts(claims("固定分子后，"+statement)))

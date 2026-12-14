@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d19", "checks-d25", "practice-d23")
+LESSON_VERSIONS = ("script-d5", "pages-d19", "checks-d26", "practice-d24")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1534,7 +1534,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
         ordinary = (
             '出三道短小的单选题，返回 {"questions":[题1,题2,题3]}。题一概念辨析，'
             "题二给一个具体错误步骤让学生诊断错因，题三改变一项条件让学生预测结果。正确项分散安排，不要全部放第一项。"
-            "每题选一个不同的小目标。优先选择能按本页一步核实的问题，避免复杂积分或多项条件。"
+            "三题场景、有效数据和所求量不能重复，不得重复计算同一指标。每题选一个不同的小目标。优先选择能按本页一步核实的问题，避免复杂积分或多项条件。"
             "检查每题三个选项不等价，严格只有一个正确项。"
         )
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -1547,6 +1547,8 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
     reviewed = set()
 
     def subject_check(flat):
+        if duplicates := lesson_transfer.repeated_calculation(flat):
+            return duplicates
         pending = [(i, q.model_dump_json()) for i, q in enumerate(flat) if q.model_dump_json() not in reviewed]
         if not pending:
             return []
@@ -1635,7 +1637,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                          + (lesson_transfer.design_for(goal) if target == "情境迁移" else "") + _PRACTICE_FORMAT},
                         {"role": "user", "content": json.dumps({
                             "主张": goal, "保留题干": retained, "可回跳讲解": allowed_pages,
-                            "淘汰题干": groups[i][j].question,
+                            "淘汰题干": groups[i][j].question if attempt == 0 else "上次情境无效，独立重构",
                             "原因": issues[0][1] if issues else f"该题只考查{groups[i][j].skill}。需要改考{target}。",
                         }, ensure_ascii=False, separators=(",", ":"))},
                     ]

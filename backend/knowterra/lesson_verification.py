@@ -115,6 +115,14 @@ def excludes_repetition(claims, material):
                and not re.search("误以为|错误|并非|未必|不意味着", claim) for claim in claims)
 
 
+def equates_positive_counts(claims):
+    # Positive numerators are not fixed numerators. Use a counterexample
+    # only when the stated premise contains no equality constraint.
+    return any(re.fullmatch(
+        r"(?:两组|两次|两批)?(?:事件)?发生次数(?:同为|均为|都为)正数?时[，,]只有(?:试验)?总次数相同[，,]频率才相等[。；，,]?",
+        text.strip()) for text in claims)
+
+
 def categorical_claim(screens):
     return bool(conditions(screens))
 
@@ -324,7 +332,9 @@ class Verification:
         purpose = screens[0].kind
         reserve = application or (claims and purpose in {"demo", "counter", "close"})
         shared = self.stats.verification_calls < MAX_CALLS
-        if excludes_repetition(claims, material):
+        if equates_positive_counts(claims):
+            reason = "发生次数同为正数不能保证次数相等。1/2 与 2/4 频率相等，总次数不同。"
+        elif excludes_repetition(claims, material):
             reason = "原文只要求组合，等时值的声音也可组成节奏，不能附加长短必须不同的限制。"
         elif (not any(p.placeholder for p in screens) and self.settings.configured and any(material)
                 and (shared or reserve and purpose not in self.reserves)):
