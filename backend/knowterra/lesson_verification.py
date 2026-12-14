@@ -100,10 +100,19 @@ def proof_task(sentence):
                 需推出=necessary, 其余陈述=tail.lstrip("，。；"),
                 任务="固定条件不变，先假设前件成立，证明后件或给出前件真且后件假的实例。")
     if re.search(r"相同且为正|相等且为正|同一正数", context):
-        task["代数约束"] = "用同一个 k>0 表示两边共用的量。若比较比值，另两量设为 x、y。将假设写成等式，确认分母非零再交叉相乘，约去非零的 k，检验要证结论。"
+        task["代数约束"] = "用同一个 k>0 表示两边共用的量。若比较比值，另两量设为 x、y。不得引入其他例题的 x≠y 等限制。将假设写成等式，确认分母非零再交叉相乘，约去非零的 k，检验要证结论。"
     elif "同为正" in context:
         task["代数约束"] = "两个正数可以不同，允许它们与其他量同时按比例改变。"
     return task
+
+
+def excludes_repetition(claims, material):
+    """A definition by combination alone does not require different durations."""
+    rule = "".join(material)
+    if "声音长短的组合" not in rule or re.search(r"必须|至少两种|不能相同|须有|必须不同|长短不一", rule):
+        return False
+    return any(re.search(r"声音(?:全|都)?一样长[，,]?(?:都|就|也)?(?:缺条件|不构成节奏|不算节奏)", claim)
+               and not re.search("误以为|错误|并非|未必|不意味着", claim) for claim in claims)
 
 
 def categorical_claim(screens):
@@ -271,7 +280,10 @@ class Verification:
                            key, text) for key, text in snippets.items()
                           if key not in refs and any(key[0] == ref[0] for ref in refs)]
             for score, key, text in sorted(candidates, reverse=True)[:1]:
-                if score >= 2:
+                # A neighbouring example might fix the very variable under
+                # test. Prefer an already cited, complete ratio definition.
+                has_ratio = re.search(r"频率.{0,8}发生.{0,8}次数除以.{0,6}总次数", known) and all("频率" in c and "次数" in c for c in claims)
+                if score >= 2 and not has_ratio:
                     extras[key] = text[:1200]
                     material.append(extras[key])
         # Distinguish the conventions needed to invoke a named rule from
@@ -312,7 +324,9 @@ class Verification:
         purpose = screens[0].kind
         reserve = application or (claims and purpose in {"demo", "counter", "close"})
         shared = self.stats.verification_calls < MAX_CALLS
-        if (not any(p.placeholder for p in screens) and self.settings.configured and any(material)
+        if excludes_repetition(claims, material):
+            reason = "原文只要求组合，等时值的声音也可组成节奏，不能附加长短必须不同的限制。"
+        elif (not any(p.placeholder for p in screens) and self.settings.configured and any(material)
                 and (shared or reserve and purpose not in self.reserves)):
             if not shared:
                 self.reserves.add(purpose)

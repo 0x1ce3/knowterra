@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d18", "checks-d24", "practice-d22")
+LESSON_VERSIONS = ("script-d5", "pages-d19", "checks-d25", "practice-d23")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -958,6 +958,7 @@ def generate_page(
     if beat.action in {"formal", "demo"}:
         payload["节点名"] = node.title
     if beat.action == "transfer":
+        prompt += "\n涉及空间几何时将各点的完整坐标代入曲面方程检查，区分投影与空间坐标。"
         prompt += "\n迁移必须用本课主张完成一个新的判断，条件自足。能比较前后两个方案时，只改变一个条件，不额外引入无关计算。若涉及正负或方向，选取非零且能逐步验算的简单例子。"
     if beat.action == "hook":
         payload["悬念页禁用标题词"] = node.title
@@ -1426,7 +1427,7 @@ def _repair_practice_question(
                 cfg = _quiz_settings(settings, tier="fast")
                 response = decode_object(_practice_call(cfg, [
                     {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"
-                     + (_TRANSFER_TASK if focus == "情境迁移" else "")},
+                     + (lesson_transfer.design_for(goal) if focus == "情境迁移" else "")},
                     {"role": "user", "content": json.dumps({
                         **({"上次草稿": draft, "拒绝原因": last_reason,
                             **({"逐项核题": verdicts} if verdicts is not None else {})} if rewrite else {
@@ -1537,7 +1538,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
             "检查每题三个选项不等价，严格只有一个正确项。"
         )
         with ThreadPoolExecutor(max_workers=2) as pool:
-            extra = pool.submit(author, _TRANSFER_TASK, True)
+            extra = pool.submit(author, lesson_transfer.design_for(goal), True)
             regular = author(ordinary).get("questions")
             if not isinstance(regular, list) or len(regular) != 3:
                 raise ValueError("基础组需三道题。")
@@ -1631,7 +1632,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                     retained = [q.question for q in flat if q is not groups[i][j]]
                     messages = [
                         {"role": "system", "content": f"为现有测验仅补一道{target}题，返回单题 JSON 对象。"
-                         + (_TRANSFER_TASK if target == "情境迁移" else "") + _PRACTICE_FORMAT},
+                         + (lesson_transfer.design_for(goal) if target == "情境迁移" else "") + _PRACTICE_FORMAT},
                         {"role": "user", "content": json.dumps({
                             "主张": goal, "保留题干": retained, "可回跳讲解": allowed_pages,
                             "淘汰题干": groups[i][j].question,

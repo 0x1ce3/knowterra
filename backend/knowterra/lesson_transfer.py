@@ -55,13 +55,21 @@ REVIEW = (
     "用两个满足题干却结果不同的实例反驳唯一性。若有矛盾设定、不确定与无法断定被列为两项、只知平均却求逐点值、光滑被当作无旋、全称被换成特例，应拒绝。"
     "区分一条闭路与所有闭路。有奇点时检查跨越的曲面。不要从局部结论无条件推出全局结论。"
     "对情境迁移，若仍是同一学科内纯数学或课内练习（哪怕换了几何对象），若去掉背景可以直接代入，或者两项业务事实无法映射到有效规则，判不合格。"
-    "例题可给自足新条件，无需与课件例子相同。按输入顺序只输出JSON对象，"
+    "例题可给自足新条件，无需与课件例子相同。按输入题目顺序只输出JSON对象，每道题恰好一个判断，不得把各选项分成多道题。"
     '{"reviews":[{"valid":true,"reason":"具体推算结论，错误时给出反例或错误步骤"}]}。'
 )
 
 
 def review_errors(response, count):
     rows = response.get("reviews")
+    # A reviewer may split one replacement into several option-level
+    # objections. Use those only to reject and regenerate, never to certify.
+    if count == 1 and isinstance(rows, list) and 2 <= len(rows) <= 5:
+        if all(isinstance(row, dict) and type(row.get("valid")) is bool
+               and isinstance(row.get("reason"), str) and len(row["reason"].strip()) >= 4 for row in rows):
+            issues = [row["reason"] for row in rows if not row["valid"]]
+            if issues:
+                return [(0, "；".join(reason[:100] for reason in issues)[:300])]
     if not isinstance(rows, list) or len(rows) != count:
         raise ValueError("逐题复核数量不符。")
     errors = []
@@ -102,3 +110,23 @@ def audit_fields(response):
                 raise ValueError("核题附注与逐项判定冲突，需要独立重算。")
         del data[field]
     return data
+
+
+def design_for(goal):
+    # Attach only constraints supported by this lesson. An unconditional
+    # example can steer unrelated subjects toward an invalid physical analogy.
+    if "闭曲面" in goal and ("收缩" in goal or "缩成" in goal):
+        return DESIGN + (
+            "本课的判断对象是完整、封口、可连续变形的二维表面。保持对象维数和量词。"
+            "可用三维建模工具的封闭选区，场景范围明确为实心球形空间。"
+            "试比较原空间与禁用内部一点后的操作结果。必须允许变形，不可改成绳圈、刚体平移或穿孔。"
+            "只问任意完整外壳能否在可用范围内收至一点，不要另设会直接给出答案的验收要求。"
+        )
+    if "外法向" in goal:
+        return DESIGN + "请区分外法向每单位长度的读数与边界总量，场景中给出外向观察约定。只知总量时不可推出局部值。"
+    if "第二类曲线积分" in goal or "环流量" in goal:
+        return DESIGN + (
+            "方向变化时明确读数是同一向量沿行进方向的有符号分量按路程累积，或沿法向累积。"
+            "两者不可替换。若比较变号，给出非零初值，场保持不变，只反转所选方向。"
+        )
+    return DESIGN

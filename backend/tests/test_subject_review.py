@@ -15,6 +15,8 @@ class SubjectReview(unittest.TestCase):
         for valid, invalid in [
             ("取 a=(0,0,xy)，rot rot a=(0,0,0)", "取 a=(0,0,xy)，rot rot a=(0,0,−2y)"),
             ("取 F=(0,yz,x²)，curl curl F=(0,0,-1)", "取 F=(0,yz,x²)，curl curl F=(0,0,-2)"),
+            ("平面 z=0 上以原点为圆心", "平面 z=1 上以原点为圆心"),
+            ("平面 x=-2 内以(-2,0,0)为圆心", "平面 x=-2 内圆心位于原点"),
             ("f 只要求连续，因此可以对其原函数求导", "f 只要求连续，因此可以对 f 求导"),
             ("位于原点的点电荷在原点以外旋度为零", "位于原点的点电荷在原点处旋度为零"),
         ]:
@@ -181,3 +183,23 @@ class SubjectReview(unittest.TestCase):
                 audit_fields(dict(raw, conclusion=note))
         self.assertIn("answer_index",audit_fields(dict(raw,answer_index=1)))
         self.assertIn("conclusion",audit_fields(dict(raw,conclusion={"choice":1})))
+
+    def test_only_use_option_level_objections_for_rejection(self):
+        from knowterra.lesson_transfer import design_for, DESIGN
+        yes = dict(valid=True,reason="推导可以验证")
+        no = dict(valid=False,reason="把面偷换成线")
+        self.assertEqual(review_errors(dict(reviews=[yes,no,yes]),1),[(0,no["reason"])])
+        with self.assertRaises(ValueError):
+            review_errors(dict(reviews=[yes,yes,yes]),1)
+        self.assertEqual(review_errors(dict(reviews=[yes]),1),[])
+        self.assertEqual(design_for("事件日期与记录日期"), DESIGN)
+        self.assertIn("二维表面",design_for("闭曲面能在其中收缩为一点"))
+        self.assertNotIn("二维表面",design_for("闭合路径上的环流量"))
+
+    def test_combination_alone_allows_repetition(self):
+        from knowterra.lesson_verification import excludes_repetition
+        material = ["节奏是声音长短的组合。"]
+        claim = ["声音全一样长，都缺条件。"]
+        self.assertTrue(excludes_repetition(claim, material))
+        self.assertFalse(excludes_repetition(["声音全一样长也可以组成节奏。"], material))
+        self.assertFalse(excludes_repetition(claim, material + ["这次任务要求至少两种时值。"]))

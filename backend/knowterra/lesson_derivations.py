@@ -45,6 +45,12 @@ def curl(vector):
 def derivation_error(text):
     compact = re.sub(r"[\s*·]", "", text.translate(str.maketrans(
         {"，": ",", "（": "(", "）": ")", "−": "-", "²": "^2", "³": "^3"})))
+    # A circle centre belongs to its plane. Limit this check to explicit
+    # Cartesian planes, excluding projections and local coordinate frames.
+    if not re.search(r"投影|局部坐标|新原点|平移坐标|坐标原点取|不是|不能|并非", compact):
+        plane = re.search(r"平面([xyz])=([+-]?\d{1,8}(?:\.\d{1,8})?)(?:上|内)(?:的圆)?(?:以原点为圆心|圆心(?:是|为|位于)原点)", compact)
+        if plane and float(plane[2]) != 0:
+            return "圆心必须位于所给平面。用三维坐标代入平面方程，不能把投影圆心当作空间原点。"
     for match in _DOUBLE.finditer(compact):
         try:
             terms = [polynomial(s) for s in match.groups()[1:]]
