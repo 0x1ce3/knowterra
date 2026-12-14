@@ -54,10 +54,13 @@ def _replace(page, issue, replacement):
     return LessonPage.model_validate(raw)
 
 
-def categorical_summary(screens):
+def categorical_claim(screens):
     """A necessary condition or universal claim deserves a counterexample check."""
-    return any(re.search(r"只有|只要|必须|一律|必然|(?<!不)一定|绝不|不可能|不能|才(?:能|可)|任何|总是|无论|唯一|当且仅当", text)
-               for screen in screens for _, text in prose(screen))
+    strong = (r"只有[^。？！\n]{1,100}才|当且仅当|一定会|必然|一律|绝不可能|必要条件|"
+              r"必须(?:有|出现|不同|同时)|要成立.{0,12}必须|才构成|才算|都缺条件|无论.{1,40}都")
+    if screens[0].kind == "close":
+        strong += r"|只有|只要|必须|(?<!不)一定|绝不|不可能|不能|才(?:能|可)|任何|总是|唯一"
+    return any(re.search(strong, text) for screen in screens for _, text in prose(screen))
 
 
 class Verification:
@@ -179,10 +182,11 @@ class Verification:
         """Review the entire worked example once, including any continuation before first display."""
         refs = dict.fromkeys((r.material_id, r.page) for screen in screens for r in screen.sources)
         material = [snippets.get(key, "")[:1800] for key in refs]
-        summary = screens[0].kind == "close"
-        check = ("独立审校收束页每一句的条件。区分充分、必要、可能和必然。尝试零值、相等、极端情形及其他合理路径。"
-                 "教学建议只在相应练习下成立时，不能宣称是普遍规律。说明实际测试的反例及判断。"
-                 if summary else
+        application = screens[0].kind == "transfer"
+        check = ("独立审校讲解中每一句的条件。区分充分、必要、可能和必然。主动构造零值、相等、重复或等价的反例。"
+                 "若原文只描述组合，不能要求各项互异。若描述比值，检查等比缩放。不能把建议说成普遍规律。"
+                 "注意错例中哪句话是学生误解，哪句是作者认可的结论。原文没有的新限制若不能证明则拒绝。说明反例及判断。"
+                 if not application else
                  "独立审校一项迁移任务。先还原题设、所有约束及边界分量，再逐项复算。"
                  "检查对象是否真的满足前提、是否漏掉边界或特殊情形、推导能否得出答案。只复述规则而未完成任务也不通过。")
         reason = "原文缺失、已有待核页或复核预算不足"
@@ -207,7 +211,7 @@ class Verification:
                 reason = verdict.basis if verdict.decision != "pass" else "复核依据无法定位"
             except (ValueError, ModelError, TypeError) as error:
                 reason = "复核未完成 " + type(error).__name__
-        rule = "收束条件" if summary else "迁移条件"
+        rule = "迁移条件" if application else "结论条件"
         record_block(self.stats, "正文复核", rule)
         self.stats.withheld_pages += len(screens)
         self.flags.append(f"{screens[0].id}：正文复核 · {rule} · 待核 · {reason}")

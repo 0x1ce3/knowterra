@@ -8,7 +8,7 @@ from unittest.mock import patch
 from knowterra.lesson_queue import LessonQueue
 from knowterra.lesson_generation import _writing_images, EvidenceFact
 from knowterra.lesson_script import _expand_proposal
-from knowterra.lesson_verification import Verification, categorical_summary
+from knowterra.lesson_verification import Verification, categorical_claim
 from knowterra.model import Settings
 from knowterra.schema import Edge, GenerationStats, SourceRef
 from knowterra.store import Store
@@ -96,14 +96,27 @@ class RouteTests(TestCase):
             ("同为正的发生次数时，只有总次数相同，频率才相等。零次时均为零。", "pass"),
         ]:
             pages = [screen(paragraph(sentence), kind="close")]
-            self.assertTrue(categorical_summary(pages))
+            self.assertTrue(categorical_claim(pages))
             gate = Verification(Settings(url="http://model.invalid", model="mock"), GenerationStats(), [])
             with patch("knowterra.lesson_verification.complete",
                        return_value=answer(decision, evidence="两组频率可能不同")) as call:
                 self.assertEqual(gate.verify_application(pages, snippets, "比较频率"), decision == "pass")
                 self.assertIn("零值", call.call_args.args[1][0]["content"])
                 self.assertEqual(gate.stats.withheld_pages, int(decision != "pass"))
-        self.assertFalse(categorical_summary([screen(paragraph("可以先从图中读出长度。"), kind="close")]))
+        self.assertFalse(categorical_claim([screen(paragraph("可以先从图中读出长度。"), kind="close")]))
+
+    def test_added_constraint_in_explanation_or_counterexample(self):
+        for kind in ("formal", "counter"):
+            for statement, decision in [
+                ("要成立，必须出现不同的时值。", "uncertain"),
+                ("只有各项长度都相同才称为等长组合。", "pass"),
+            ]:
+                pages = [screen(paragraph(statement), kind=kind)]
+                self.assertTrue(categorical_claim(pages))
+                gate = Verification(Settings(url="http://model.invalid", model="mock"), GenerationStats(), [])
+                with patch("knowterra.lesson_verification.complete", return_value=answer(decision)):
+                    self.assertEqual(gate.verify_application(pages, SOURCES, "比较组合"), decision == "pass")
+                self.assertEqual(gate.stats.withheld_pages, int(decision != "pass"))
 
     def test_line_locator_checks_physical_page_and_rejects_bad_quotes(self):
         p = project(target("tag", "主题分析", 1, anchor="没有这个引文"))

@@ -19,7 +19,7 @@ from .chapter_orchestrator import ChapterContext
 from .course_audit import coverage_advisories, mentions_hint, page_checklist, relevant_hint
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
-from .lesson_verification import Verification, categorical_summary
+from .lesson_verification import Verification, categorical_claim
 from .lesson_checks import cofactor_guide, inspect_page, operator_conflict, operator_rows
 from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_practice import (
@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d11", "checks-d8", "practice-d11")
+LESSON_VERSIONS = ("script-d5", "pages-d12", "checks-d9", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -856,6 +856,11 @@ def generate_page(
         p.kind == "intuition" and not (p.placeholder or p.degraded) for p in prior))
     if beat.action in {"formal", "demo", "counter"}:
         prompt += "\n" + _VISUAL_BLOCKS
+        prompt += (
+            "\n先尝试反例，再写结论。原文给出的可行做法或充分条件不能自动变成必要条件。"
+            "试相等、重复、零值、等比缩放和不同做法，保留与本题相关的例外及理由。"
+            "例子有差异不代表定义要求各项不同。反例必须真的违反原文中的条件。"
+        )
     if beat.action in {"formal", "demo"}:
         prompt += "\n" + _FORMAL_DEMO_HANDOFF
     if limit := PAGE_BODY_LIMITS.get(beat.action):
@@ -1686,12 +1691,14 @@ def _generate_scripted_lesson(
             if overflow:
                 overflow[0] = verification.screen(overflow[0], snippets, [*pages, page], script.claim, node, number)
             screens = [page, *(overflow or [])]
-            if (node.teaching_role == "lesson" and beat.action in {"transfer", "close"}
-                    and supports_maas_lesson_streaming(settings)
-                    and (categorical_summary(screens) if beat.action == "close" else
-                         any(b.type == "formula" for s in screens for b in s.blocks)
-                         or any(set(modes) & {"formula", "proof", "physics", "engineering"}
-                                for modes in teaching.modes.values()))):
+            check_example = beat.action == "transfer" and (
+                any(b.type == "formula" for s in screens for b in s.blocks)
+                or any(set(modes) & {"formula", "proof", "physics", "engineering"}
+                       for modes in teaching.modes.values()))
+            if (node.teaching_role == "lesson" and supports_maas_lesson_streaming(settings)
+                    and beat.action in {"formal", "demo", "counter", "transfer", "close"}
+                    and not any(s.placeholder for s in screens)
+                    and (check_example or categorical_claim(screens))):
                 if not verification.verify_application(screens, snippets, script.claim):
                     page = verification.withheld(page, node, number)
                     if overflow:
