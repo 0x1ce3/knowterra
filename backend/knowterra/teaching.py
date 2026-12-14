@@ -180,7 +180,20 @@ def classify(definition, pages):
             n.teaching_role = "review"
         preferred, issue = binding(n, pages)
         if preferred:
-            set_refs(n, [SourceRef(material_id=preferred[0], page=preferred[1])])
+            original = n.source_refs[0]
+            # A definition can start on one page and the worked example on
+            # the next. Never erase independent support for the latter just
+            # because the short anchor happens to quote the definition.
+            original_text = compact(_FOOTER.sub("", pages[key(original)].text))
+            corroborated = (_support(original_text, compact(n.summary)[:400]) >= 7
+                            or _support(original_text, compact(n.title)) >= 4)
+            corrected = SourceRef(material_id=preferred[0], page=preferred[1])
+            if corroborated and abs(original.page - corrected.page) == 1:
+                set_refs(n, sorted([original, corrected], key=lambda r: r.page))
+            elif corroborated:
+                n.teaching_role = "review"
+            else:
+                set_refs(n, [corrected])
             _, issue = binding(n, pages)
         if issue or n.teaching_role == "review":
             n.teaching_role = "review"

@@ -396,7 +396,7 @@ teaching_role 取 lesson（可独立教学，含有子题的核心理论）、co
 headings 仅填输入明确列出的原目录项字符串数组。无原目录全部填 []。每项只给一个具体主节点；chapter 不汇总下级 headings，其他节点填 []。
 按原分类建立父子关系。原目录子项需要单独节点，不可把全部 headings 塞进同一节点。
 source_pages 只填 1–12 个本单元[来源 N]的整数编号，如 [16,17]，禁止采用页脚印刷号、字符串和区间。超过12页则按独立方法拆成子节点。同页可对应多个目标。返回前逐项复核引用与目标相符，所有正文必须归属。标题与来源冲突时改正引用，不能改变教学目标来迁就错误页面。
-regions 只做容器。每个节点（包括 chapter）都必须写在 regions[].nodes 里。chapter 仅引用章首及目录，不能列全章页码。不要把 region.id 当作 parent_id。
+regions 只做容器。每个节点（包括 chapter）都必须写在 regions[].nodes 里。nodes 数组每个元素必须是完整对象，禁止写ID列表或另建节点表。chapter 仅引用章首及目录，不能列全章页码。不要把 region.id 当作 parent_id。
 仅需轻量 icon，预设为 {", ".join(PRESET_ICON_KEYS)}。不写正文、测验或绘图脚本。
 """
 WORLD_INSTRUCTIONS += _KNOWLEDGE_RULES
@@ -881,6 +881,19 @@ def _resolve_node_table(outline):
     """Accept lossless provider normalization, never infer or silently drop an ID."""
     regions = outline.get("regions", [])
     table = outline.get("nodes")
+    if not table and any(isinstance(member, str) for region in regions for member in region.get("nodes", [])):
+        # Accept a parallel detail table only when region IDs and ownership agree.
+        details = outline.pop("regions_full", [])
+        indexed = {r["id"]: r for r in details}
+        if len(indexed) != len(details) or set(indexed) != {r["id"] for r in regions}:
+            raise ValueError("区域只给出了编号，请把每个完整节点对象直接写入 regions[].nodes")
+        table = []
+        for region in regions:
+            row = indexed[region["id"]]
+            members = row.get("nodes_detail", row.get("nodes", []))
+            if set(region["nodes"]) != {n["id"] for n in members}:
+                raise ValueError("分区和节点明细归属不一致")
+            table.extend(members)
     if not isinstance(table, list) or not table:
         return
     if not all(isinstance(n, dict) and isinstance(n.get("id"), str) for n in table):
@@ -902,7 +915,7 @@ def _resolve_node_table(outline):
         region["nodes"] = expanded
     if not by_id.keys() <= used:
         raise ValueError("顶层节点表包含未归属的知识点")
-    outline.pop("nodes")
+    outline.pop("nodes", None)
 
 
 def _request_outline(

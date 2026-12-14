@@ -35,6 +35,30 @@ def project(*nodes):
 
 
 class TeachingTests(unittest.TestCase):
+    def test_mirrored_regions_require_identical_ownership(self):
+        outline = dict(regions=[dict(id="unit", nodes=["n"])],
+                       regions_full=[dict(id="unit", nodes_detail=[target("n", "引入", 1)])])
+        conflict = json.loads(json.dumps(outline))
+        conflict["regions_full"][0]["nodes_detail"][0]["id"] = "other"
+        with self.assertRaises(ValueError):
+            model._resolve_node_table(conflict)
+        model._resolve_node_table(outline)
+        self.assertEqual(outline["regions"][0]["nodes"][0]["title"], "引入")
+
+    def test_definition_anchor_does_not_displace_a_real_example_on_next_page(self):
+        pages = source_index(materials("定义：样本中位数是有序序列的中间值",
+                                       "五名运动员的个人成绩排序后取第三位。"))
+        ex = target("v", "中位数示例", 2, anchor="有序序列的中间值")
+        ex["summary"] = "五名运动员的个人成绩排序后，求样本中位数。"
+        graph = project(ex)
+        self.assertFalse(classify(graph, pages))
+        self.assertEqual(graph._nodes_by_id()["v"].source_pages, [1,2])
+        ex["summary"] = "取序列中间的数"
+        other = project(ex)
+        self.assertFalse(classify(other, pages))
+        self.assertEqual(other._nodes_by_id()["v"].source_pages, [1])
+
+
     def test_unfamiliar_relation_preserves_explanation_without_inventing_dependency(self):
         from knowterra.schema import Edge
         edge = Edge(source="a", target="b", label="两种表示的比较", relation="compare")
