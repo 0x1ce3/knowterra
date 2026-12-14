@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from knowterra.course_audit import course_audit, inventory, page_checklist
 from knowterra.lesson_generation import (
-    EvidenceFact, EvidencePlan, _lesson_content_fingerprint, _route_checklist, generate_lesson,
+    EvidenceFact, EvidencePlan, _lesson_content_fingerprint, _route_checklist, _source_checks, generate_lesson,
 )
 from knowterra.lesson_script import Beat, LessonScript, generate_script
 from knowterra.lesson_teaching import METHODS, TeachingPlan, delivery_advisories, review_cues, supplement
@@ -193,6 +193,11 @@ class TeachingTests(TestCase):
         self.assertFalse(delivery_advisories(guide,self.script(),[page,extra]))
         self.assertFalse(delivery_advisories(guide,self.script(),[page.model_copy(update={"placeholder":True})]))
 
+    def test_checks_only_carry_verbatim_local_evidence(self):
+        source = {("m", 2): "材料：观察值只保留整数，小数部分直接截去。"}
+        self.assertEqual(_source_checks(["数位「观察值只保留整数」", "按四舍五入法处理",
+                                        "取整「小数部分向上取整」"], source), ["观察值只保留整数"])
+
     def test_single_pass_integration_and_foreground_preview(self):
         calls, events = [],[]
         mock=_make_mock_responder("m",1,[])
@@ -209,11 +214,7 @@ class TeachingTests(TestCase):
         pages=[p for p in calls if "本拍课件" in p]
         self.assertEqual(pages[1]["本页教法"]["先备"],["往返时间 RTT"])
         self.assertIn("易混点",pages[2]["本页教法"])
-        for page in pages[1:]:
-            cues = page.get("全课易混点", page.get("本页教法", {}).get("易混点"))
-            self.assertEqual(cues, calls[1]["教学策略"]["易混点"][:3])
-        self.assertNotIn("全课易混点", pages[2])
-        self.assertNotIn("全课易混点", pages[0])
+        self.assertTrue(all("本页核对原句" not in page for page in pages))
         self.assertNotIn("本页教法",pages[0])
         self.assertNotIn("本页教法",pages[-1])
         self.assertTrue(lesson.practice_pending)

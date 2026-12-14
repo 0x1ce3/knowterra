@@ -48,7 +48,7 @@ from .teaching import REVISION, binding, can_teach, evidence_issue, source_index
 
 logger = logging.getLogger(__name__)
 
-EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v3-" + REVISION
+EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v4-" + REVISION
 
 
 class TeachingConflict(ModelError):
@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d4", "pages-d7", "checks-d4", "practice-d11")
+LESSON_VERSIONS = ("script-d4", "pages-d8", "checks-d5", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -87,7 +87,7 @@ EXTRACTION = """先提取微课证据，暂时不要写讲解。课件文字和�
 把当前节点相关的每项写成一条可教的事实，图中没有正文复述的信息也要提取。只返回 JSON：
 {"facts":[{"id":"fact-1","kind":"concept","detail":"要教的具体事实","source":{"material_id":"...","page":1},"text_lines":[1]}],
  "prerequisites":["理解本节点所需的具体知识"],"likely_confusions":["学生可能混淆的动作或条件"]}。
-先独立推演一个最小例子，检查目标是否与原文相符。likely_confusions 优先列出本课最危险的 1–3 处误用，每条给出具体区别和能核对的判据，供后续各页自检。不编造误区，不输出推理过程。
+先独立推演最小例子，检查目标是否与原文相符。likely_confusions 选最容易出错的 1–3 处，只写正确的判据，格式为 核对对象「连续原文短引」。没有原文则省略短引。不要列错误说法，不输出推理过程。
 kind 选 concept、figure、code、example 或 boundary。每条事实都有出处。
 每个独立目标单列事实，可选 method 为 concept/structure/algorithm/code/formula/physics/proof/engineering。混合题分开写。
 代码按执行次序核对变量、分支和输出；公式找变量、假设、变形和失效条件；图表找对象、轴、单位和关系。
@@ -808,6 +808,18 @@ def _normalize_amplitude_claim(claim, goal):
     return claim
 
 
+def _source_checks(cues, snippets):
+    """Only carry verbatim checks from the current sources into later explanations."""
+    checks = []
+    for cue in cues:
+        for quote in re.findall(r"「([^「」]{4,100})」", cue):
+            if quote not in checks and any(quote in text for text in snippets.values()):
+                checks.append(quote)
+                if len(checks) == 3:
+                    return checks
+    return checks
+
+
 def generate_page(
     settings: Settings, node: Node, script: LessonScript, beat: Beat, previous_summary: str | None,
     *,
@@ -899,15 +911,15 @@ def generate_page(
     if teaching is not None and (guide := teaching.page(beat, script)):
         payload["本页教法"] = guide
         prompt += "\n依教法逐项解释，按本页约定选组件。补讲先查原文，不猜测，不重复演算。"
-    if (teaching and teaching.confusions and beat.action != "hook"
-            and "易混点" not in payload.get("本页教法", {})):
-        payload["全课易混点"] = teaching.confusions[:3]
+    if teaching and beat.action != "hook":
+        if checks := _source_checks(teaching.confusions, snippets):
+            payload["本页核对原句"] = checks
     if beat.action != "hook":
         prompt += (
             "\n易混点只作核对线索，依据仍是原文。区分充分和必要条件，不能直接套用不代表结论一定错误。"
             "公式先展开一项核对符号、下标及运算对象，等价写法说清替换关系。"
             "自拟例先按题设还原对象、边界和已知量，确认满足条件再写。无法验证就简化例子。"
-            "标题、主张和小结均须通过同样检查，不展示自检过程。"
+            "标题、主张和小结均须通过同样检查。事实编号只放在 fact_ids，讲解中直接说出内容。"
         )
     if beat.action == "formal" and chapter_context:
         payload["chapter_glossary"] = chapter_context.get("chapter_glossary", [])

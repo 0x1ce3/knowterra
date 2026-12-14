@@ -163,6 +163,8 @@ def arithmetic(text):
     if not any(op in text for op in ("=", "＝", "/", "÷", "\\", "除数", "分母", "⇒", "→", "推出", "所以", "得到", "故")):
         return None
     text = text.translate(str.maketrans("×÷−＝", "*/-=")).replace(r"\times", "*").replace(r"\div", "/")
+    # A ratio sign between numbers denotes division. Don't reinterpret clock times.
+    text = re.sub(r"(?<=\d)\s*∶\s*(?=\d)", "/", text)
     text = re.sub(r"\\(le|ge)q?\b", lambda m: "≤" if m[1] == "le" else "≥", text)
     text = re.sub(r"[，,]\s*(?=推出|得到|所以|故)", "", text)
     text = re.sub(r"\\(?:d|t)?frac\{([+-]?\d+)\}\{([+-]?\d+)\}", r"(\1/\2)", text)
