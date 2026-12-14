@@ -170,3 +170,14 @@ class SubjectReview(unittest.TestCase):
             self.assertNotIn("answer_index",str(calls.call_args))
         with patch.object(gen,"complete",side_effect=[bad,bad]), self.assertRaises(ValueError):
             gen.verify_single_answer(cfg,q,body=body)
+
+    def test_extra_solver_notes_never_override_a_blind_verdict(self):
+        from knowterra.lesson_transfer import audit_fields
+        raw = dict(verdicts=[dict(correct=False,basis="遗漏一组"),dict(correct=True,basis="有四组")],
+                   skill="基础运算", evidence="分组计数", in_scope=True)
+        self.assertEqual(audit_fields(dict(raw, conclusion="应选第二项", 算式="2+2=4")),raw)
+        for note in ("应选第一项", "选A。", "没有正确选项"):
+            with self.assertRaises(ValueError):
+                audit_fields(dict(raw, conclusion=note))
+        self.assertIn("answer_index",audit_fields(dict(raw,answer_index=1)))
+        self.assertIn("conclusion",audit_fields(dict(raw,conclusion={"choice":1})))

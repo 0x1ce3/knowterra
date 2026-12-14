@@ -24,7 +24,9 @@ function profile(host) {
       if (+data.frames === frame) return
       frame = +data.frames
       times.push(performance.now())
-      const canvas = element.querySelector('canvas')
+      // The sky is a separate, lower-resolution 2D canvas.
+      const canvas = element.querySelector('canvas[data-world-renderer=webgl]') ||
+        element.querySelector('canvas[style*=relative]') || element.querySelector('canvas:only-of-type')
       resolutions.add(canvas.width + 'x' + canvas.height)
       models.add([data.coasts, data.habitats, data.wonders].join('|'))
     })

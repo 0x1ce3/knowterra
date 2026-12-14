@@ -79,3 +79,26 @@ def conflicting_verdict(rows):
     return any(row["correct"] is False and re.search(
         r"(?:故|因此|所以|可见|判定)[，, ]*(?:此项|本项|该项|此选项|该选项)(?:是|为)?正确[。.!！ ]*$",
         row["basis"]) for row in rows)
+
+
+def audit_fields(response):
+    """Allow redundant solver notes, never a second key or a missing verdict."""
+    data = dict(response)
+    for field in ("conclusion", "算式"):
+        value = data.get(field)
+        if not isinstance(value, str) or len(value) > 240:
+            continue
+        if field == "conclusion":
+            rows = data.get("verdicts")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                continue
+            winners = [i for i, row in enumerate(rows) if row.get("correct") is True]
+            labels = re.findall(r"(?:选项?为?|答案[是为]?)[：:“「 ]*([A-E])(?:项|[」”，。；,; ]|$)", value)
+            numbers = re.findall(r"第([一二三四五1-5])项", value)
+            indices = [ord(label) - ord("A") for label in labels] + [
+                int(n) - 1 if n.isdigit() else "一二三四五".index(n) for n in numbers]
+            if (any(winners != [index] for index in indices)
+                    or winners and re.search("无一正确|均不满足|没有正确|均错误|多项正确", value)):
+                raise ValueError("核题附注与逐项判定冲突，需要独立重算。")
+        del data[field]
+    return data

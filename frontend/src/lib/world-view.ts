@@ -134,6 +134,7 @@ export function createWorld(
   if (!context) throw new Error('WebGL2 unavailable')
   const renderer = new T.WebGLRenderer({ canvas: surface, context, alpha: true, antialias: true })
   const canvas = renderer.domElement
+  canvas.dataset.worldRenderer = 'webgl'
   host.appendChild(canvas)
   canvas.style.cssText = 'position:relative;display:block;width:100%;height:100%;touch-action:none'
   renderer.setPixelRatio(Math.min(1.55, window.devicePixelRatio))
