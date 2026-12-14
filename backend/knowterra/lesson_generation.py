@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d14", "checks-d13", "practice-d11")
+LESSON_VERSIONS = ("script-d5", "pages-d14", "checks-d14", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 

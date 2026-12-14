@@ -54,20 +54,32 @@ def _replace(page, issue, replacement):
     return LessonPage.model_validate(raw)
 
 
+def separate_alternatives(sentence):
+    """Distribute an explicit universal predicate over each unqualified alternative."""
+    split = re.fullmatch(r"([^，。；？！\n]+)，(都(?:缺条件|不可能|不能|必须|必然|一定)[^，。；？！\n]*)[。]?", sentence)
+    if not split or "或" not in split[1] or re.search(r"如果|若|除非|当|无论|只有|或者说|「|“", split[1]):
+        return [sentence]
+    cases = [s.strip() for s in re.split("或者?", split[1])]
+    if len(cases) not in (2, 3) or any(len(s) < 2 for s in cases):
+        return [sentence]
+    return [f"{case}，{split[2][1:]}。" for case in cases]
+
+
 def conditions(screens):
     """A necessary condition or universal claim deserves a counterexample check."""
     strong = (r"只有[^。？！\n]{1,100}才|当且仅当|一定会|必然|一律|绝不可能|必要条件|"
-              r"必须(?:有|出现|不同|同时)|要成立.{0,12}必须|才构成|才算|都缺条件|无论.{1,40}都")
+              r"必须(?:有|出现|不同|同时)|要成立.{0,12}必须|才构成|才算|都缺条件|无论.{1,40}都|"
+              r"或[^，。；]{2,40}，都(?:不能|不可能|必须|一定)")
     if screens[0].kind == "close":
-        strong += r"|只有|只要|必须|(?<!不)一定|绝不|不可能|不能(?!只|默认)|才(?:能|可)|任何|总是|唯一"
+        strong += r"|只有|只要|必须|(?<!不)一定|绝不|不可能|不能(?!只|默认|因为.{1,48}就(?:推|断定|认定))|才(?:能|可)|任何|总是|唯一"
     def asserted(sentence):
         # Do not spend a page review on a rejected misconception or a reading instruction.
         text = re.sub(r"(?:并非|不是|不一定|不能默认|不能一律|不能认为|不是说|并不|未必|不必)"
                       r"[^，；。！？\n]{0,10}?(?:必然|必须|一律|一定会)|不能一律|当成了?[「“]必然", "", sentence)
         return re.search(strong, text)
-    return list(dict.fromkeys(sentence.strip() for screen in screens for _, text in prose(screen)
+    return list(dict.fromkeys(claim for screen in screens for _, text in prose(screen)
                               for sentence in re.split(r"(?<=[。！？\n])", text)
-                              if asserted(sentence)))
+                              if asserted(sentence) for claim in separate_alternatives(sentence.strip())))
 
 
 def proof_task(sentence):
@@ -234,6 +246,7 @@ class Verification:
             "只审查待证断言，先尝试推翻作者。严格保留句内前提和量词，不把条件外的输入当反例。"
             "例如明确为正就不得取零。若命题是只有P才Q，必须尝试非P且Q，不能只验P且Q。"
             "有固定条件的结构化题已转换为正向推理，按假设推出结论，优先代数证明。"
+            "每项只检验该项给定的情形，其他要求都应满足。若称某种输入缺条件，须在原文中找出它违反的具体前提，否则拒绝。"
             "先固定断言给定的不变量。反例如果改变了共同量、正负、取值范围或比较对象，反例无效。"
             "通用数学推导可作证明，操作建议按教学语境判。原文说组合就允许元素重复，包括全部相同。"
             "未经原文证明就排除等值或重复是增加限制，应判uncertain。"

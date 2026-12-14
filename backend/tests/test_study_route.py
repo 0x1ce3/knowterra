@@ -27,6 +27,17 @@ def graph():
 
 
 class RouteTests(TestCase):
+    def test_universal_claims_cannot_skip_an_alternative(self):
+        for sentence in ("拍点不稳或声音全一样长，都缺条件。", "分母为零或者定义域外输入，都不能代入。"):
+            claims = conditions([screen(paragraph(sentence),kind="close")])
+            self.assertEqual(len(claims),2)
+            self.assertFalse(any("或" in c for c in claims))
+        note = "分母为零或者超出范围，须检查定义。"
+        self.assertFalse(conditions([screen(paragraph(note),kind="close")]))
+
+        caution = "不能因为第一个人参加就推断第二个人参加。"
+        self.assertFalse(conditions([screen(paragraph(caution),kind="close")]))
+        self.assertTrue(conditions([screen(paragraph("两人的选择不能相同。"),kind="close")]))
     def test_keep_scope_and_direction_and_exclude_refuted_claims(self):
         statement = "同一正数作分子时，只有分母相同，两个商才相等。"
         task = proof_task(statement)
