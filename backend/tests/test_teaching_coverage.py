@@ -33,7 +33,8 @@ class TeachingCoverageTests(TestCase):
         self.assertEqual(items["连续性"]["lesson_page"], "p")
         self.assertEqual(items["单值性"]["lesson_status"], "mention")
         self.assertEqual(items["有限性"]["status"], "uncovered")
-        self.assertEqual(items["有限性"]["lesson_status"], "missing")
+        self.assertEqual(items["有限性"]["lesson_status"], "unassigned")
+        self.assertEqual(items["有限性"]["node_ids"], [])
 
     def test_pending_not_missing_and_quiz_or_wrong_source_cannot_certify(self):
         self.assertEqual(panel("连续性", "连续性")["连续性"]["lesson_status"], "pending")
@@ -42,6 +43,10 @@ class TeachingCoverageTests(TestCase):
                                          options=["甲","乙"], answer_index=0, explanation="连续性表示不能突变。")])):
             item = panel("连续性", "连续性", "连续性表示邻近的函数值不会发生跳变。", **kwargs)["连续性"]
             self.assertEqual(item["lesson_status"], "missing")
+
+    def test_verified_goal_without_a_mention_is_missing(self):
+        item = panel("速度", "速度", "加速度表示速度随时间变化的快慢。")["速度"]
+        self.assertEqual(item["lesson_status"], "missing")
 
     def test_alias_must_be_explicit_and_preserve_distinct_qualifiers(self):
         items = panel("Min-heap(小顶堆): smallest first\nMax-heap(大顶堆): largest first", "小顶堆",
@@ -63,7 +68,72 @@ class TeachingCoverageTests(TestCase):
         for term, longer in [("速度", "加速度"), ("连续性", "非连续性"), ("平衡树", "非平衡树")]:
             item = panel("条件："+term, longer, longer+"表示需要另作解释的概念。")[term]
             self.assertNotEqual(item["status"], "matched")
-            self.assertEqual(item["lesson_status"], "missing")
+            self.assertEqual(item["lesson_status"], "unassigned")
+
+    def test_list_punctuation_and_nouns_generalize_beyond_the_fixture(self):
+        for text in ("性质：自反性，对称性，传递性", "关系的性质：自反性、对称性和传递性",
+                     "自反性、对称性以及传递性", "性质:自反性；对称性；传递性"):
+            self.assertEqual(page_checklist(deck(text).pages[0]), ["自反性", "对称性", "传递性"])
+        self.assertEqual(page_checklist(deck("存储结构：顺序存储和链式存储").pages[0]), ["顺序存储", "链式存储"])
+        for text in ("时间与空间的权衡", "当速度改变，物体具有加速度", "Last In, First Out"):
+            self.assertEqual(len(inventory([deck(text)])), 1)
+        for text in ("图", "栈", "树", "力"):
+            self.assertEqual(page_checklist(deck(text).pages[0]), [text])
+        self.assertEqual(page_checklist(deck("受力分析\n甲\n乙\n丙").pages[0]), ["受力分析"])
+
+    def test_definition_children_not_synonyms(self):
+        self.assertEqual(page_checklist(deck("氢气是一种可燃气体。").pages[0]), ["氢气", "可燃气体"])
+        for title in ("排序（Quicksort）", "查找（Binary Search）", "二叉树（BST）", "树（Binary Tree）"):
+            self.assertFalse(any(x.get("alias") for x in inventory([deck(title)])))
+        for text, expected in (("栈（Stack）", "Stack"), ("Depth First Search: (深度优先搜索)", "深度优先搜索"),
+                               ("Virtual Reality (VR)", "VR")):
+            self.assertEqual(inventory([deck(text)])[0]["alias"], expected)
+
+    def test_code_comments_are_not_semicolon_separated_terms(self):
+        page = deck("Elem current; // cursor\ncount++; // more\nelse return false;").pages[0]
+        self.assertEqual(page_checklist(page), ["代码待核"])
+
+    def test_paired_inputs_and_question_conditions_are_not_individual_synonyms(self):
+        hints = page_checklist(deck("温度和湿度测量值可以计算露点\n能否准确预测下一次降雨？").pages[0])
+        self.assertIn("温度和湿度", hints)
+        self.assertIn("准确预测", hints)
+        self.assertNotIn("温度和湿", hints)
+
+    def test_compound_name_must_match_a_complete_heading(self):
+        files = [deck("Datalink")]
+        for heading, expected in [("1.2 Data Link", "matched"), ("1.2 Data Link Layer", "translation")]:
+            graph, _ = generate(files, draft(node("x", "链路", [1])))
+            graph._nodes_by_id()["x"].outline_headings = [heading]
+            self.assertEqual(course_audit(files, graph)["items"][0]["status"], expected)
+
+    def test_exam_and_empty_claims_are_not_explanations(self):
+        for text in ("连续性是本节课的重要知识点。", "连续性是考试中经常涉及的问题。", "连续性是错误的说法。"):
+            self.assertEqual(panel("连续性", "连续性", text)["连续性"]["lesson_status"], "mention")
+        for text in ("所谓连续性，就是当自变量趋近该点时，函数值趋近该点的函数值。",
+                     "这里所说的连续性要求函数在这里没有突然跳变。"):
+            self.assertEqual(panel("连续性", "连续性", text)["连续性"]["lesson_status"], "evidence")
+
+    def test_unassigned_and_ambiguous_never_borrow_sibling_evidence(self):
+        for text in (None, "连续性要求邻近的函数值不会突变。"):
+            item = panel("条件：连续性、单值性", "单值性", text)["连续性"]
+            self.assertEqual((item["node_ids"], item["lesson_status"]), ([], "unassigned"))
+            self.assertNotIn("lesson_page", item)
+        files = [deck("弹性模量")]
+        graph, _ = generate(files, draft(node("x","弹性模量",[1]), node("y","弹性模量的测量",[1])))
+        row = course_audit(files, graph)["items"][0]
+        self.assertEqual(set(row["node_ids"]), {"x","y"})
+        self.assertEqual(row["lesson_status"], "ambiguous")
+
+    def test_unsupported_concept_is_not_routed_to_unrelated_formal_beat(self):
+        from knowterra.lesson_generation import _route_checklist
+        from knowterra.lesson_script import Beat
+        n = _sample_node("m")
+        n.title = "单值性"
+        beat = Beat(action="formal", purpose="解释单值性", source_refs=[n.source_refs[0]])
+        from types import SimpleNamespace
+        src = dict(**n.source_refs[0].model_dump(), 候选目标=["连续性", "单值性", "图形待核"])
+        result = _route_checklist([src], SimpleNamespace(beats=[beat]), {}, n)
+        self.assertEqual(result[1][0]["候选目标"], ["单值性", "图形待核"])
 
     def test_same_page_number_in_another_file_cannot_supply_body(self):
         files = [deck("连续性",key="a"),deck("连续性",key="b")]

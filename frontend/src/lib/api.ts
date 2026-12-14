@@ -211,7 +211,7 @@ export interface KnowledgeAudit {
   referenced_pages: number
   items: Array<SourceRef & {
     status: string; kind: string; reason: string; text: string; node_ids: string[]
-    alias?: string; line?: number | null; lesson_status?: string
+    alias?: string; line?: number | null; lesson_status?: string; context_ids?: string[]
     lesson_node?: string; lesson_page?: string; excerpt?: string
   }>
   conflicts: Array<SourceRef & { reason: string; text: string; expected: string[] }>

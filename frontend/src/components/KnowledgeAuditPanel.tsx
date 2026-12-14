@@ -5,20 +5,22 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api, errorText, type Citation, type KnowledgeAudit, type Project, type SourceRef } from '@/lib/api'
+import { groupAuditHints } from '@/lib/audit-groups'
 
 const labels: Record<string, string> = {
   uncovered: '未匹配', translation: '译名待核', conflict: '目录冲突', duplicate: '疑似重复', mention_only: '仅提及',
   review: '待核对', decision: '重组记录', matched: '已关联',
 }
 const bodyLabels: Record<string, string> = {
-  missing: '正文未检出', mention: '仅见词项', evidence: '有解释线索', pending: '待生成', unassigned: '缺具体归属',
+  unassigned: '缺具体归属', ambiguous: '归属冲突', missing: '正文未检出', mention: '仅见词项',
+  evidence: '有解释线索', pending: '待生成',
 }
 const kinds: Record<string, string> = {
   concept:'概念', code:'代码', formula:'公式', heading:'目录', table:'表格', figure:'图形',
   page:'原页', visual_only:'纯图', unknown:'媒体', retain:'保留', merge:'合并', group:'归组', review:'保留待核',
 }
-type Row = { status: string; reason: string; title: string; refs: SourceRef[]; targets: string; kind: string
-  body?: string; excerpt?: string; page?: string; line?: number | null }
+type Row = { status: string; reason: string; title: string; refs: (SourceRef & { line?: number | null })[]; targets: string; kind: string
+  body?: string; excerpt?: string; page?: string }
 
 function rowsOf(data: KnowledgeAudit, project: Project): Row[] {
   const names = new Map(project.regions.flatMap(r=>r.nodes.map(n=>[n.id,n.title] as const)))
@@ -34,9 +36,12 @@ function rowsOf(data: KnowledgeAudit, project: Project): Row[] {
       title: d.sources.map(n=>n.title).join('、') || '未确认的重组建议',
       refs:d.sources.flatMap(n=>n.refs), targets:d.target_id ? titles([d.target_id]) : '', reason:d.reason,
     })),
-    ...data.items.map(t=>({ status:t.status, kind:t.kind, reason:t.reason, title:t.alias ? t.text + '（' + t.alias + '）' : t.text,
-      refs:[t], targets:titles(t.node_ids), body:t.lesson_status, excerpt:t.excerpt, line:t.line,
-      page:t.lesson_node && t.lesson_page ? titles([t.lesson_node]) + ' · ' + t.lesson_page : undefined })),
+    ...groupAuditHints(data.items).map(refs=>{
+      const t=refs[0]
+      return { status:t.status, kind:t.kind, reason:t.reason, title:t.alias ? t.text + '（' + t.alias + '）' : t.text,
+        refs, targets:titles(t.node_ids), body:t.lesson_status, excerpt:t.excerpt,
+        page:t.lesson_node && t.lesson_page ? titles([t.lesson_node]) + ' · ' + t.lesson_page : undefined }
+    }),
   ]
 }
 
@@ -112,8 +117,8 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
         </Button>)}
       </div>
       <p className="text-xs text-muted-foreground">{body
-        ? '按同一来源页核对已关联或明确列出的概念。未生成单列，解释线索仍需核对原意。'
-        : '逐项核对原课件与地图。每页可能包含多项，译名差异和上位概括需单独确认。'}</p>
+        ? '仅已确认归属的目标计入待生成。解释线索仍需核对原意。'
+        : '同一课件和节点范围内的重复提示按组计数，可逐页核对。'}</p>
       <div className="grid min-w-0 gap-2 sm:grid-cols-2">
         <Select value={file} onValueChange={v=>{setFile(v);setFilter('');reset()}}>
           <SelectTrigger aria-label="筛选课件" className="w-full min-w-0"><SelectValue/></SelectTrigger>
@@ -133,7 +138,7 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
       {hits.slice(offset,offset+batchSize).map((row,i)=><article key={offset+i}
         className="min-w-0 space-y-1.5 border-t pt-3 text-sm wrap-anywhere">
         <h4 className="font-medium"><Badge variant="outline" className="mr-2">{kinds[row.kind]??row.kind}</Badge>{row.title}</h4>
-        <p className="text-xs text-muted-foreground">{row.reason}{row.line ? ' · 原文第 '+row.line+' 行' : ''}</p>
+        <p className="text-xs text-muted-foreground">{row.reason}{row.kind==='concept' && row.refs.length>1 ? ' · '+row.refs.length+' 处原文' : ''}</p>
         {row.body && <Badge variant="outline">{bodyLabels[row.body]}</Badge>}
         {row.excerpt && <blockquote className="border-l-2 pl-3 text-sm">
           <p className="text-xs text-muted-foreground">{row.page}</p>{row.excerpt}
@@ -142,7 +147,7 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
         <div className="flex flex-wrap gap-1">
           {row.refs.map((r,j)=><Button key={j} variant="secondary" size="sm" aria-expanded={selected===r}
             className="h-auto max-w-full whitespace-normal py-1 text-xs wrap-anywhere"
-            onClick={()=>setSelected(selected===r?undefined:r)}>{files.get(r.material_id)} · 第 {r.page} 页</Button>)}
+            onClick={()=>setSelected(selected===r?undefined:r)}>{files.get(r.material_id)} · 第 {r.page} 页{r.line ? ' · 第 '+r.line+' 行' : ''}</Button>)}
         </div>
         {selected && row.refs.includes(selected) && <SourceExcerpt key={selected.material_id+'/'+selected.page}
           projectId={project.id} source={selected}/>}

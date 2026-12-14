@@ -16,7 +16,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from .chapter_orchestrator import ChapterContext
-from .course_audit import coverage_advisories, page_checklist
+from .course_audit import coverage_advisories, page_checklist, relevant_hint
 from .lesson_content import BROKEN_QUESTION, PAGE_REFERENCE, normalize_page_math, practice_issues, prose_advisories
 from .lesson_quality import (
     PAGE_BODY_LIMITS, QuizVerdictError, log_page_advisories, page_body_size, page_material, validate_page_quality, validate_quiz_verdicts,
@@ -36,7 +36,7 @@ from .schema import (
 from .store import MaterialRecord, Store
 
 logger = logging.getLogger(__name__)
-EVIDENCE_PROMPT_VERSION = "ui93c1-source-targets-v1"
+EVIDENCE_PROMPT_VERSION = "ui93c11-source-targets-v2"
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1709,7 +1709,7 @@ def _route_checklist(evidence, script, facts, node):
                         any(t in owners[i].purpose for t in terms), owners[i].action == "formal")
 
             best = max(teaching, key=rank)
-            if node.level in {"chapter", "domain"} and not any(rank(best)[:2]):
+            if not any(rank(best)[:2]) and (node.level in {"chapter", "domain"} or not relevant_hint(label, node)):
                 continue
             targets[best].append(label)
         for i, hints in targets.items():
