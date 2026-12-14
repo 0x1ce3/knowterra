@@ -247,7 +247,7 @@ class Step2ALegalSampleTests(unittest.TestCase):
         from backend.knowterra.schema import GenerationStats
 
         beat = Beat(action=kind, purpose="讲清当前要点。", source_refs=[self.source])
-        script = LessonScript.model_construct(claim=self.script_goal, next_node_id=None)
+        script = LessonScript.model_construct(claim=self.script_goal, next_node_id=None, exit_hook='复习适用条件。')
         flags = []
         stats = GenerationStats()
         prompts = []
@@ -268,6 +268,17 @@ class Step2ALegalSampleTests(unittest.TestCase):
 
     def test_legal_hook_without_optional_blocks(self):
         self.assertEqual(self.validate(page("hook", [])), [])
+
+    def test_short_page_retry_does_not_ask_for_more_steps(self):
+        for kind in ("hook", "close"):
+            valid = page(kind, [text("核对条件"), text("看下一步")])
+            invalid = page(kind, [text(str(i), "用一个具体例子说明。" * 20) for i in range(5)])
+            result, _, stats, prompts = self.generate(kind, valid, invalid)
+            self.assertEqual(stats.page_retries, 1)
+            self.assertEqual(result.blocks, valid.blocks)
+            self.assertIn(lesson_generation._SHORT_PAGE_RULES[kind], prompts[0][0])
+            self.assertIn(lesson_generation._SHORT_PAGE_RULES[kind], prompts[-1][-1])
+            self.assertNotIn(lesson_generation._STEP_COUNT_RULE, prompts[-1][-1])
 
     def test_legal_hook_text_block_after_wrong_block_type(self):
         valid = page("hook", [text("试着在格子里定位", "桌上摆着三个盒子，若标记被擦掉，则先根据盒子的位置判断哪一个曾放在第一格。")])

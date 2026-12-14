@@ -13,6 +13,21 @@ from test_semantic_outline import deck
 MAAS = model.Settings(url="https://api.modelarts-maas.com/openai/v1", model="OpenPangu-2.1-pro")
 
 
+class SourceSplitTests(TestCase):
+    def test_only_direct_child_duplicates_may_relieve_parent_overflow(self):
+        original = json.dumps({"regions": [{"id": "r", "nodes": [
+            {"id": "s", "source_pages": list(range(1, 12))}, {"id": "other", "source_pages": [1]}]}]})
+        child = dict(id="c", region="r", title="子问题", summary="独立推导", parent_id="s", source_pages=[12, 13])
+        patch_data = dict(links=[dict(id="s", source_pages=[12, 13, 14])], add=[child])
+        result = model._apply_source_patch(original, patch_data, {12, 13, 14})
+        parent, _, added = result["regions"][0]["nodes"]
+        self.assertEqual(parent["source_pages"], [*range(1, 12), 14])
+        self.assertEqual(added["source_pages"], [12, 13])
+        for replacement in (dict(parent_id="other"), dict(source_pages=[12])):
+            with self.assertRaisesRegex(ValueError, "引用超过"):
+                model._apply_source_patch(original, {**patch_data, "add": [{**child, **replacement}]}, {12, 13, 14})
+
+
 class JointPlanningTests(TestCase):
     def plan(self, level, change=None):
         ref = model.SourceRef(material_id="intro", page=2)

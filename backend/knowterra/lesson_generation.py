@@ -334,6 +334,12 @@ _FORMAL_TITLE_RULE = (
 )
 _HOOK_BLOCK_RULE = "hook 页优先用简短 text 和一个可作答的 prediction 块。"
 _STEP_COUNT_RULE = "每个 steps 块必须有 2–8 步。长过程可分成多个彼此衔接的步骤块，保留必要推理。"
+_SHORT_PAGE_RULES = {
+    "hook": "本页只提问，不提前讲解。引言用一个具体情境，blocks 只放一道 prediction，"
+            "保留判断条件、两项短选项、正确下标和作答后可见的一句理由。不要另写推导或步骤。",
+    "close": "本页只收束，blocks 只放两个 text，每块约 70 字。保留结论、关键条件、边界和下一步，"
+             "不用 steps，不重复前页推导、代码或整段例题。",
+}
 
 _VISUAL_BLOCKS = """formal、demo、counter 可使用现有视觉块。能用图表示的结构或流程，避免再用大段文字逐结点复述。
 diagram 用 2–6 项，layout 为 flow（流程）或 compare（并排对照）。
@@ -815,8 +821,9 @@ def generate_page(
     if beat.action in {"formal", "demo"}:
         prompt += "\n" + _FORMAL_DEMO_HANDOFF
     if limit := PAGE_BODY_LIMITS.get(beat.action):
-        prompt += (f"\n建议一屏约 {limit} 字，讲清事实、条件和过程。"
-                   "较长讲解请自然分成多个有标题的正文块，每块建议在 240 字内，并使用完整句子。")
+        prompt += f"\n建议一屏约 {limit} 字，讲清事实、条件和过程。"
+        if beat.action not in _SHORT_PAGE_RULES:
+            prompt += "较长讲解请自然分成多个有标题的正文块，每块建议在 240 字内，并使用完整句子。"
     prompt += (
         "\n只写自包含的场景和内容，不使用页码、OCR 章节抬头、"
         "孤立的括号条件或「补充：」等模板词。公式用 formula 块，步骤和 claim 用词语表达数学含义。"
@@ -828,7 +835,7 @@ def generate_page(
         prompt += ("\n归一化只固定系数模长，整体相位任意。正实根是约定，"
                    "首次给出正根就说明约定，悬念也不能说归一化唯一确定系数本身。")
     if beat.action == "hook":
-        prompt += "\n用 35–60 字写情境，再给一个具体观察题。用 prediction 块给 2–3 个互斥选项。字段必须齐全：{type:\"prediction\",title,question,options,answer_index,explanation}。answer_index 是从 0 开始的整数下标。不要提前揭晓答案。"
+        prompt += "\n用 35–60 字写情境，再给一个具体观察题。用 prediction 块给两个互斥选项。字段必须齐全：{type:\"prediction\",title,question,options,answer_index,explanation}。answer_index 是从 0 开始的整数下标。不要提前揭晓答案。"
     if beat.action == "formal":
         if chapter_context and chapter_context.get("chapter_glossary"):
             prompt += ("\n本章前节已定义以下概念，沿用同一约定。学生可能跳读，用一句话交代必需前提，不重复展开定义。"
@@ -888,6 +895,8 @@ def generate_page(
         payload["下一节点 ID"] = script.next_node_id
         payload["下一节点标题"] = neighbors.get(script.next_node_id)
         payload["下一节点已有主张"] = neighbor_claims.get(script.next_node_id)
+    if beat.action in _SHORT_PAGE_RULES:
+        prompt += "\n" + _SHORT_PAGE_RULES[beat.action]
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     content = [{"type": "text", "text": text}]
     for (material_id, page_number), data in images.items():
@@ -999,12 +1008,10 @@ def generate_page(
                 break
             budget_rewrite_used = "超过建议预算" in str(error)
             if attempt < 2:
-                retry_rules = [_STEP_COUNT_RULE]
+                retry_rules = [_SHORT_PAGE_RULES.get(beat.action, _STEP_COUNT_RULE)]
                 if beat.action == "formal":
                     retry_rules.append(_FORMAL_TITLE_RULE)
-                if beat.action == "hook":
-                    retry_rules.append("请只保留一个具体情境和一道带两个选项的 prediction 观察题。")
-                if budget_rewrite_used:
+                if budget_rewrite_used and beat.action not in _SHORT_PAGE_RULES:
                     retry_rules.append("完整保留事实、边界、出处及原代码，按独立内容用完整句子组织多个正文块。")
                 messages.append({"role": "user", "content": "\n".join(
                     [f"只修正当前页：{str(error)[:900]}", *retry_rules]

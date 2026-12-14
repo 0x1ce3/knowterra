@@ -818,7 +818,8 @@ def _apply_source_patch(original, patch, missing):
     outline = decode_object(original)
     regions = {r["id"]: r for r in outline["regions"]}
     nodes = {n["id"]: n for r in regions.values() for n in r["nodes"]}
-    for kind in ("links", "add"):
+    child_pages: dict[str, set[int]] = {}
+    for kind in ("add", "links"):
         for entry in patch.get(kind, []):
             pages = entry["source_pages"]
             if not isinstance(pages, list) or not pages or any(type(p) is not int or p not in missing for p in pages):
@@ -826,6 +827,11 @@ def _apply_source_patch(original, patch, missing):
             if kind == "links":
                 node = nodes[entry["id"]]
                 combined = list(dict.fromkeys(node["source_pages"] + pages))
+                if len(combined) > 12:
+                    # A correction can supply the requested split and repeat the
+                    # same pages on its parent. Only omit redundant parent links.
+                    covered = child_pages.get(node["id"], set())
+                    combined = list(dict.fromkeys(node["source_pages"] + [p for p in pages if p not in covered]))
                 if len(combined) > 12:
                     raise ValueError(f"补图节点 {node['id']} 引用超过 12 页，请按教学内容分拆到其他目标")
                 node["source_pages"] = combined
@@ -837,6 +843,7 @@ def _apply_source_patch(original, patch, missing):
                 leaf = {k: entry[k] for k in ("id", "title", "summary", "parent_id", "source_pages")}
                 leaf.update(level="leaf", headings=[])
                 regions[entry["region"]]["nodes"].append(leaf)
+                child_pages.setdefault(entry["parent_id"], set()).update(pages)
     return outline
 
 
