@@ -17,7 +17,7 @@ import httpx
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, ValidationError
 
-from .semantic_outline import Unit, audit, guide, knowledge_domains, pack_regions, teaching_units
+from .semantic_outline import Unit, audit, guide, heading_key, knowledge_domains, pack_regions, teaching_units
 from .course_audit import mark_mentions
 from .outline_reconciliation import reconcile
 from .atlas_recipes import CATALOGUE_PROMPT, outline_art
@@ -554,6 +554,49 @@ def _normalize_chapter_container(outline, unit):
         summary=label.get("summary") or label["description"][:200], source_pages=[min(unit.pages)], headings=[]))
 
 
+def _retain_catalogue_variants(outline, unit):
+    """Account for conflicting labels under the same original section number.
+
+    A repeated catalogue can change a label halfway through a deck. Preserve
+    unbound entries as mention-only if every occurrence is in the catalogue.
+    Never infer an alias or assign a new body page from the number alone.
+    """
+    if not unit.header or len(unit.pages) < 2:
+        return
+    regions = outline["regions"]
+    nodes = [n for r in regions for n in r["nodes"]]
+    chapters = [n for n in nodes if n.get("level") == "chapter"]
+    if len(chapters) != 1:
+        return
+    chapter = chapters[0]
+    bound = {heading_key(h) for n in nodes if n.get("level") in {"section", "leaf"}
+             for h in n.get("headings", [])}
+    known = {heading_key(h) for h in unit.section_titles}
+    for i, heading in enumerate(unit.section_titles):
+        key = heading_key(heading)
+        number = re.match(r"^(\d+(?:\.\d+))\s+", key)
+        if not number or key in bound or not any(k.startswith(number[0]) for k in bound & known):
+            continue
+        refs = []
+        for ordinal, (_, page) in unit.pages.items():
+            lines = {heading_key(line) for line in page.text.splitlines()}
+            if key in lines:
+                if len(known & lines) < 2:
+                    break
+                refs.append(ordinal)
+        else:
+            if not refs or len(refs) > 12:
+                continue
+            identifier = f"catalogue-{i + 1}"
+            if any(n["id"] == identifier for n in nodes):
+                continue
+            chapter["headings"] = [h for h in chapter.get("headings", []) if heading_key(h) != key]
+            regions[0]["nodes"].append(dict(
+                id=identifier, title=heading, level="section", parent_id=chapter["id"],
+                source_pages=refs, headings=[heading],
+                summary=f"仅目录提及 · {heading}。同编号有其他名称，需核对原课件。"))
+
+
 def _normalize_catalogue_owners(definition, unit):
     nodes = definition._nodes_by_id()
     if not unit.section_titles:
@@ -646,6 +689,7 @@ def _request_outline(
                     region["summary"] = "、".join(n["title"] for n in region["nodes"])[:180]
             if per_file:
                 _normalize_chapter_container(outline, unit)
+                _retain_catalogue_variants(outline, unit)
             # A source correction must see the exact chapter IDs we showed
             # to the provider, including a recovered container.
             response = json.dumps(outline, ensure_ascii=False)

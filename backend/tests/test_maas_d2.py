@@ -122,3 +122,28 @@ class LiveRegressions(TestCase):
         self.assertTrue(lesson.practice_pending)
         page.introduction = "波函数归一化。"
         self.assertIsNone(executable_groups(lesson.pages, lesson.goal))
+
+    def test_reject_parameter_change_as_evidence_of_transfer(self):
+        from backend.knowterra.lesson_generation import _require_transfer_mapping
+        body = "单次落点无法说明规律，多次试验呈现稳定分布。"
+        rule = "多次试验呈现稳定分布"
+        _require_transfer_mapping(dict(scene="产品缺陷", rule=rule), "抽检产品缺陷时应如何统计？", body)
+        for scene in ("单次落点", "7个电子", "产品缺陷", None):
+            with self.assertRaises(ValueError):
+                _require_transfer_mapping(dict(scene=scene, rule=rule), "7个电子的单次落点有何特点？", body)
+        with self.assertRaises(ValueError):
+            _require_transfer_mapping(dict(scene="产品缺陷", rule="另一个规则"), "抽检产品缺陷时如何统计？", body)
+
+    def test_conflicting_heading_is_not_new_body_evidence(self):
+        from backend.knowterra.course_audit import mark_mentions
+        first, second = "4.1 Encoding", "4.1 Lossless Encoding"
+        material = deck(f"Chapter 4 Encoding\n{first}\n{second}", "编码实例")
+        unit = model.teaching_units(model._build_material_source_index([material])[0])[0]
+        raw = draft(node("ch", "编码", [1], "chapter"), node("ex", "编码方式", [2], "leaf", "ch", first))
+        with patch.object(model, "complete", return_value=json.dumps(raw)):
+            result = model._request_outline(model.Settings(), [], unit.pages, unit=unit, per_file=True)
+        mark_mentions([material], result)
+        self.assertEqual(result._nodes_by_id()["ex"].outline_headings, [first])
+        extra = next(n for n in result._nodes_by_id().values() if second in n.outline_headings)
+        self.assertTrue(extra.summary.startswith("仅目录提及"))
+        self.assertEqual(extra.source_pages, [1])

@@ -940,7 +940,8 @@ def generate_page(
 
 
 _TRANSFER_TASK = (
-    "情境迁移题必须换一个实际任务。选与教材不同的工作场景，让学生将两项具体约束对应到已教规则后作决策。"
+    "情境迁移题必须换到教材未出现的另一行业，题干明确写出该行业特有的新对象和任务。"
+    "只变实验参数、人员、单位或设备名均不合格。"
     "场景必须用到回看页的核心原理。题干不直接给出解法，将实际限制对应到该原理，再得出决策。"
     "按本课自选适用情境，写全必要条件，解释两处映射。沿用课件示例、改符号或直接代入均不合格。"
 )
@@ -966,6 +967,24 @@ _PRACTICE_AUDIT = (
     "先看是否须把陌生对象逐一映射到已教条件再解题，如是则skill优先标情境迁移。纯换名、直接代数值不算。"
     "skill按动作选" + "、".join(SKILLS) + "，换数不算迁移。"
 )
+
+
+_TRANSFER_PROOF = (
+    "只在跨领域映射时给情境迁移，另填mapping字段，例如"
+    '{"scene":"从题干逐字摘录的新领域对象名词","rule":"本页规则原文"}。'
+    "scene必须是本页未出现的具体事物，不含数字，2至16字；rule从本页连续摘4至80字。"
+    "仅改变本例参数、角色或实验条件时选条件变化、过程预测等原能力且不填mapping。"
+)
+
+
+def _require_transfer_mapping(mapping, stem, body):
+    if not isinstance(mapping, dict):
+        raise ValueError("情境迁移缺少新对象与原规则的映射。")
+    scene, rule = mapping.get("scene"), mapping.get("rule")
+    if not (isinstance(scene, str) and re.fullmatch(r"[a-zA-Z\u3400-\u9fff]{2,16}", scene)
+            and scene in stem and scene not in body and not re.search(r"[零一二三四五六七八九十百千万]+[个位次]", scene)
+            and isinstance(rule, str) and 4 <= len(rule.strip()) <= 80 and rule in body):
+        raise ValueError("请换成真正不同的工作任务，题面明确新对象，映射回讲解原句。")
 
 
 _REVIEW_STOP = re.compile(r"下列|下述|正确|错误|哪个|哪一|以下|一个|请问|多少|什么|如果|对于|课件|选择|的|了|和|与")
@@ -1030,8 +1049,10 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
         replace(route_settings(settings, "fast"), stream=True, disable_thinking=True)
         if supports_maas_lesson_streaming(settings) else _quiz_settings(settings, tier="fast")
     )
+    require_mapping = body is not None and supports_maas_lesson_streaming(settings)
+    instructions = _PRACTICE_AUDIT if body is not None else _QUIZ_AUDIT
     messages = [
-        {"role": "system", "content": _PRACTICE_AUDIT if body is not None else _QUIZ_AUDIT},
+        {"role": "system", "content": instructions + (_TRANSFER_PROOF if require_mapping else "")},
         {"role": "user", "content": json.dumps(
             {"题面": question.question, "选项": question.options,
              **({"本页讲解": body} if body is not None else {})}, ensure_ascii=False, separators=(",", ":"),
@@ -1050,7 +1071,11 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
                 stats.practice_audit_hits += 1
         if response is None:
             response = decode_object(_practice_call(consistency_settings, messages, stats, "audit"))
-    if set(response) != ({"verdicts", "evidence", "in_scope", "skill"} if body is not None else {"verdicts"}):
+    expected = {"verdicts", "evidence", "in_scope", "skill"} if body is not None else {"verdicts"}
+    if require_mapping and response.get("skill") == "情境迁移":
+        _require_transfer_mapping(response.get("mapping"), question.question, body)
+        expected.add("mapping")
+    if set(response) != expected:
         raise ValueError("独立核题字段不完整或包含额外字段。")
     if calculated := explicit_preorder(question):
         # The independent solver still supplies the valid quote, skill and in-scope check.
@@ -1116,13 +1141,14 @@ def _repair_practice_question(
             if attempt:
                 if stats is not None:
                     record_assembly_retry(stats)
-                action = "重写此题" if attempt == 1 else "丢弃此题，补一道不同的新题"
+                rewrite = attempt <= (1 if focus else 2)
+                action = "重写此题" if rewrite else "丢弃此题，补一道不同的新题"
                 response = decode_object(_practice_call(_quiz_settings(settings, tier="fast"), [
                     {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"
                      + (_TRANSFER_TASK if focus == "情境迁移" else "")},
                     {"role": "user", "content": json.dumps({
                         **({"上次草稿": draft, "拒绝原因": last_reason,
-                            **({"逐项核题": verdicts} if verdicts is not None else {})} if attempt == 1 else {
+                            **({"逐项核题": verdicts} if verdicts is not None else {})} if rewrite else {
                             "已废弃的题干": original.get("question") if isinstance(original, dict) else None,
                             "补题要求": "另选一个明确的输入，询问一个确切结果，别沿用已废弃的问法。",
                         }),
