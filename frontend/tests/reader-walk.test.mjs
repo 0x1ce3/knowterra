@@ -43,3 +43,24 @@ test('step-by-step derivation retains every term and explanation, no shortcut pa
   assert.equal(derivation({blocks:[...page.blocks,{type:'prediction'}]}),undefined)
   assert.equal(derivation({blocks:[eq]}),undefined)
 })
+
+import { traversalLines } from '../src/lib/lesson-media.ts'
+
+test('non-preorder walks require verified call order, visit and complete prefix', () => {
+  const left = 'walk(t->left);', right = 'walk(t->right);', print = 'visit(t->data);'
+  for (const [order,code,seq,phase] of [
+    ['in',[left,print,right],'D B','after_left'],
+    ['post',[left,right,print],'D F B','finish'],
+  ]) {
+    const lines = traversalLines(code.join('\n'), 'orders', order)
+    const steps = [{title:'输出 B',text:'输出为 '+seq+'。'}]
+    const frames = recursiveFrames(block,order,'orders',{})
+    const [frame] = matchWalk(steps,frames,order)
+    assert.equal(frame.phase,phase)
+    assert.equal(lines[phase],code.indexOf(print)+1)
+    assert.equal(matchWalk(steps,frames,order==='in'?'post':'in'),undefined)
+    assert.deepEqual(traversalLines([...code,print].join('\n'),'orders',order),{})
+    assert.deepEqual(traversalLines(code.join('\n').replace('t->right','s->right'),'orders',order),{})
+    assert.equal(matchWalk([{title:'进入 B',text:steps[0].text}],frames,order),undefined)
+  }
+})

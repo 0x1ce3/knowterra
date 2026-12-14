@@ -16,19 +16,22 @@ export function pairedTraversal(page: LessonPage, pages: LessonPage[]) {
   return { lab, block, code: lab.code, image: images.length === 1 ? images[0] : undefined }
 }
 
-export function matchWalk(steps: Array<{ title:string; text:string }>, frames: Frame[]) {
+export function matchWalk(steps: Array<{ title:string; text:string }>, frames: Frame[], order: "pre" | "in" | "post" = "pre") {
   const result: Frame[] = []
   let previous = -1
   for (const step of steps) {
     const id = step.title.match(/(?:回到|返回到?|进入|在|访问|输出)\s*([A-Za-z]\d*)\b/)?.[1]
     if (!id) return
-    const phase = /回到|返回/.test(step.title) ? 'after_left' : 'visit'
+    const returning = /回到|返回/.test(step.title)
+    if (order !== 'pre' && !/访问|输出/.test(step.title)) return
+    if (order === 'post' && returning) return
+    const phase = order === 'post' ? 'finish' : order === 'in' || returning ? 'after_left' : 'visit'
     const index = frames.findIndex(f => f.node === id && f.phase === phase)
     if (index <= previous) return
     const frame = frames[index]
     const sequence = step.text.match(/输出(?:栏)?(?:仍是|变成|为|是|仍为)\s*([A-Za-z]\d*(?:\s+[A-Za-z]\d*)*)\b/)
     if (!sequence || sequence[1].split(/\s+/).join(' ') !== frame.output.join(' ')) return
-    if (phase === 'after_left' && !frame.returnedFrom) return
+    if (returning && !frame.returnedFrom) return
     result.push(frame)
     previous = index
   }

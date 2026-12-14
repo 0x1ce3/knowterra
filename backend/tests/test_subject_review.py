@@ -52,3 +52,25 @@ class SubjectReview(unittest.TestCase):
                 result = v.verify_application([sample], {("a", 2): "节奏组合", (material, 3): "两个八分音符合计一拍"}, "节拍")
             self.assertEqual(result, expected)
             self.assertEqual([ref.page for ref in sample.sources], [2, 3] if expected else [2])
+
+    def test_blind_transfer_audit_without_word_overlap(self):
+        from knowterra import lesson_generation as gen
+        cfg = Settings(url="https://api.modelarts-maas.com/openai/v1", model="openpangu-2.1-pro")
+        stem = "探头沿围栏逐段安装，每一段朝场外，如何累计？"
+        raw = dict(question=stem, options=["各段读数乘段长求和","简单相加","取平均"],
+                   feedback=["考虑了各段长度","忽略段长","少了长度因子"], review_page="rule",
+                   answer_index=0, explanation="各段读数乘段长得到各段总量，再求和。")
+        evidence = "外法向通量按弧长积分"
+        page = {"rule": evidence}
+        audit = dict(skill="情境迁移", evidence=evidence, in_scope=True,
+                     verdicts=[dict(correct=i==0,basis=v) for i,v in enumerate(raw["feedback"])],
+                     mapping=dict(scene="探头", change="改成向内安装则应变号",
+                                  links=[dict(fact="沿围栏逐段安装",means="边界分段"),dict(fact="朝场外",means="外法向")]))
+        q = gen._read_practice_question(raw, page, semantic=True)
+        with patch.object(gen, "complete", return_value=json.dumps(audit)) as call:
+            gen.verify_single_answer(cfg,q,body=evidence,transfer_slot=True)
+            self.assertNotIn("answer_index",str(call.call_args))
+            self.assertEqual(q.skill,"情境迁移")
+        audit["mapping"]["links"][0]["fact"]="根本没有的条件"
+        with patch.object(gen, "complete", return_value=json.dumps(audit)), self.assertRaises(ValueError):
+            gen.verify_single_answer(cfg,q,body=evidence,transfer_slot=True)

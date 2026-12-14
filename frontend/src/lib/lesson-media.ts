@@ -16,6 +16,20 @@ export function traversalLines(text: string, mode: string, order: string,
   const lines = sourceLines(text)
   const match = (pattern: RegExp) => unique(lines, pattern)
   const output = match(/\b(?:printf?|visit)\s*\(/i)
+  if (mode === 'orders' && (order === 'in' || order === 'post')) {
+    // A unique pair of calls must use the same routine and the same parent.
+    const call = /^\s*(\w+)\s*\(\s*(\w+)\s*->\s*(left|right)\s*\)\s*;$/i
+    const calls = lines.flatMap((line, i) => {
+      const m = line.match(call)
+      return m ? [{ name:m[1], parent:m[2], side:m[3].toLowerCase(), line:i+1 }] : []
+    })
+    const [left, right] = calls
+    if (!output || calls.length !== 2 || left.name !== right.name || left.parent !== right.parent ||
+        left.side !== 'left' || right.side !== 'right' || !lines[output-1].includes(left.parent + '->')) return {}
+    if (order === 'in' && left.line < output && output < right.line) return { after_left: output }
+    if (order === 'post' && left.line < right.line && right.line < output) return { finish: output }
+    return {}
+  }
   if (mode === 'stack' && order === 'in') {
     const pushed = match(/\bpush\s*\(/i)
     const left = match(/\b(\w+)\s*=\s*\1\s*->\s*left\b/i)

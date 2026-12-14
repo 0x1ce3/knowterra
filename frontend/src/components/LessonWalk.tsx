@@ -19,10 +19,10 @@ export function lessonWalk(page: LessonPage, pages: LessonPage[]) {
   const { block, code } = pair
   const order = block.default_order ?? 'pre'
   const tree = treeSketch(block.root, block.children)
-  if (!tree || order !== 'pre') return
+  if (!tree) return
   const lines = traversalLines(code.text, block.mode, order, block.code_lines)
   const timeline = recursiveFrames(block, order, 'orders', {})
-  const frames = matchWalk(blocks[0].steps, timeline)
+  const frames = matchWalk(blocks[0].steps, timeline, order)
   if (!frames?.length || frames.some(f => !f.phase || !lines[f.phase])) return
   return { ...pair, lines, tree, frames, timeline, steps: blocks[0] }
 }

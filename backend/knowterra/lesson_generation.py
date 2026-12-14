@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d19", "practice-d15")
+LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d19", "practice-d16")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1254,10 +1254,10 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
     )
     require_mapping = body is not None and supports_maas_lesson_streaming(settings)
     instructions = _PRACTICE_AUDIT if body is not None else _QUIZ_AUDIT
-    if require_mapping and transfer_slot:
-        instructions += lesson_transfer.AUDIT
+    if require_mapping:
+        instructions = lesson_transfer.AUDIT if transfer_slot else instructions + _TRANSFER_PROOF
     messages = [
-        {"role": "system", "content": instructions + (_TRANSFER_PROOF if require_mapping else "")},
+        {"role": "system", "content": instructions},
         {"role": "user", "content": json.dumps(
             {"题面": question.question, "选项": question.options,
              **({"本页讲解": body} if body is not None else {})}, ensure_ascii=False, separators=(",", ":"),
@@ -1286,6 +1286,8 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
             response = decode_object(raw)
     expected = {"verdicts", "evidence", "in_scope", "skill"} if body is not None else {"verdicts"}
     if require_mapping and response.get("skill") == "情境迁移":
+        if transfer_slot and isinstance(response.get("mapping"), dict):
+            response["mapping"] = {**response["mapping"], "rule": response.get("evidence")}
         _check_transfer_mechanism(question, response.get("mapping"), body)
         try:
             _require_transfer_mapping(response.get("mapping"), question.question, body)
@@ -1387,7 +1389,7 @@ def _repair_practice_question(
                 rewrite = attempt <= (1 if focus else 2)
                 action = "重写此题" if rewrite else "丢弃此题，补一道不同的新题"
                 cfg = _quiz_settings(settings, tier="fast")
-                if focus == "情境迁移" and supports_maas_lesson_streaming(settings):
+                if attempt == 2 and focus == "情境迁移" and supports_maas_lesson_streaming(settings):
                     cfg = replace(cfg, disable_thinking=False)
                 response = decode_object(_practice_call(cfg, [
                     {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"
@@ -1406,7 +1408,7 @@ def _repair_practice_question(
             question = _read_practice_question(draft, allowed_pages, semantic=semantic)
             verify_single_answer(settings, question, stats=stats,
                                  body=allowed_pages[question.review_page] if focus else None, passed=passed,
-                                 transfer_slot=semantic)
+                                 transfer_slot=semantic and focus == "情境迁移")
             if semantic and focus == "情境迁移" and question.skill != focus:
                 raise ValueError("本题实际动作是" + question.skill + "。另选生活或生产环境，隐藏所用规则，改变推理任务。")
             return question
@@ -1482,9 +1484,11 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
         # anchor the model on the preceding example, answer pattern or symbols.
         def author(task, transfer=False):
             sheet = {"主张": goal, "可回跳讲解": allowed_pages}
-            cfg = _quiz_settings(practice_settings, tier="strong")
             if transfer:
-                cfg = replace(cfg, disable_thinking=False)
+                sheet = {"可回跳讲解": {k: text[:700] for k, text in allowed_pages.items()},
+                         "任务": "请另选真实职业，先推演一个决策，确保两处隐藏条件都对答案有作用。"}
+            cfg = _quiz_settings(practice_settings, tier="strong")
+
             reply = _practice_call(cfg, [
                 {"role": "system", "content": task if transfer else task + _PRACTICE_FORMAT},
                 {"role": "user", "content": json.dumps(sheet, ensure_ascii=False)},
@@ -1588,6 +1592,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                     else:
                         target = "情境迁移" if "情境迁移" not in distinct else next(
                             skill for skill in ("错误诊断", "条件变化", "概念辨析") if skill not in distinct)
+                    skills = [[q.skill for q in group] for group in groups]
                     skills[i][j] = target
                     replacement = groups, i, j
                     retained = [q.question for q in flat if q is not groups[i][j]]
