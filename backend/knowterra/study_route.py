@@ -16,6 +16,8 @@ def lecture(text):
     number, unit = match.groups()
     if number.isdecimal():
         return unit, int(number)
+    if any(c.isdecimal() for c in number):
+        return None
     digits = "零一二三四五六七八九"
     number = number.replace("两", "二").replace("〇", "零")
     tens, _, ones = number.partition("十")

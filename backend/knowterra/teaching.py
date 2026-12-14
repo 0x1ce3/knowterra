@@ -185,8 +185,14 @@ def classify(definition, pages):
             # the next. Never erase independent support for the latter just
             # because the short anchor happens to quote the definition.
             original_text = compact(_FOOTER.sub("", pages[key(original)].text))
+            # A short standalone heading can introduce a definition whose theorem
+            # is on the next slide. Require a full title component and body text.
+            parts = {compact(part) for part in re.split(r"[、，,与和]", n.title)}
+            lines = [compact(line) for line in pages[key(original)].text.splitlines() if line.strip()]
+            heading = any(len(line) >= 3 and line in parts and len(following) >= 10
+                          for line, following in zip(lines, lines[1:]))
             corroborated = (_support(original_text, compact(n.summary)[:400]) >= 7
-                            or _support(original_text, compact(n.title)) >= 4)
+                            or _support(original_text, compact(n.title)) >= 4 or heading)
             corrected = SourceRef(material_id=preferred[0], page=preferred[1])
             if corroborated and abs(original.page - corrected.page) == 1:
                 set_refs(n, sorted([original, corrected], key=lambda r: r.page))
@@ -215,6 +221,26 @@ def local_candidates(doubts, pages):
     return result
 
 
+def _verified_replacement(node, pages, citations):
+    """A multi-page correction needs a unique anchor and independent support for each replacement."""
+    old = sorted({key(r) for r in node.source_refs})
+    if len(old) == 1 or set(old) <= citations.keys():
+        return True
+    anchor = compact(node.anchor)
+    if len(anchor) < 6 or len(old) != len(citations):
+        return False
+    files = {m for m, _ in old}
+    matches = [k for k, page in pages.items() if k[0] in files and anchor in compact(page.text)]
+    if len(matches) != 1 or matches[0] not in citations or matches[0] in old:
+        return False
+    for (m, p), (file, page) in zip(old, sorted(citations)):
+        if m != file or abs(p-page) > 1:
+            return False
+        if p != page and len({q for q in citations[file, page] if len(q) >= 8}) < 2:
+            return False
+    return True
+
+
 def apply_review(doubts, pages, answers):
     """A second opinion can confirm or rebind, never change the target or file."""
     if not isinstance(answers, list):
@@ -229,6 +255,7 @@ def apply_review(doubts, pages, answers):
         if not isinstance(refs, list) or not 1 <= len(refs) <= 12:
             continue
         verified = {}
+        citations = defaultdict(set)
         for item in refs:
             if not isinstance(item, dict) or type(item.get("page")) is not int:
                 break
@@ -246,15 +273,21 @@ def apply_review(doubts, pages, answers):
             if not isinstance(excerpt, str):
                 break
             quote = compact(excerpt)
-            if (k not in pages or reference_only(pages[k]) or len(quote) < 4
+            if (k not in pages or reference_only(pages[k]) or not quote
                     or quote not in compact(pages[k].text)
                     or not any(r.material_id == k[0] and abs(r.page-k[1]) <= 1 for r in node.source_refs)):
                 break
+            citations[k].add(quote)
+            # Broken formula lines can corroborate a longer line, never establish a page alone.
+            if len(quote) < 4:
+                if "line" not in item:
+                    break
+                continue
             # One physical page can support a goal with several noncontiguous
             # excerpts. Validate all of them, but bind the page only once.
             verified.setdefault(k, excerpt)
         else:
-            if len(node.source_refs) > 1 and not {key(r) for r in node.source_refs} <= verified.keys():
+            if verified.keys() != citations.keys() or not _verified_replacement(node, pages, citations):
                 continue
             node.anchor = str(next(iter(verified.values())))[:180]
             set_refs(node, [SourceRef(material_id=m, page=p) for m, p in verified])

@@ -8,7 +8,7 @@ from unittest.mock import patch
 from knowterra.lesson_queue import LessonQueue
 from knowterra.lesson_generation import _writing_images, EvidenceFact
 from knowterra.lesson_script import _expand_proposal
-from knowterra.lesson_verification import Verification
+from knowterra.lesson_verification import Verification, categorical_summary
 from knowterra.model import Settings
 from knowterra.schema import Edge, GenerationStats, SourceRef
 from knowterra.store import Store
@@ -27,6 +27,31 @@ def graph():
 
 
 class RouteTests(TestCase):
+    def test_short_heading_preserves_definition_but_not_incidental_mentions(self):
+        for original, expected in [("向量场\n与路径的选择无关的场满足上述条件。", [1, 2]),
+                                   ("下一讲讨论向量场\n其余内容留给第二部分介绍。", [2])]:
+            node = target("a", "向量场、环路与积分", 1, anchor="沿闭路的积分定理")
+            node["summary"] = "环路判别"
+            obj = project(node)
+            classify(obj, source_index(materials(original, "沿闭路的积分定理和证明")))
+            self.assertEqual(obj._nodes_by_id()["a"].source_pages, expected)
+
+    def test_broken_formula_and_relocated_pages_need_long_evidence_per_page(self):
+        goal = target("a", "曲线积分", 1, teaching_role="review", anchor="计算曲面交线的积分")
+        goal.update(source_pages=[1, 2], source_refs=[dict(material_id="m", page=i) for i in [1, 2]])
+        pages = source_index(materials("先给出定义", "求∫\n取指定方向的第一条路径\n由平面与球面的交线给出",
+                                       "计算曲面交线的积分\n由圆柱面和球面共同确定"))
+        for pairs, passed in [
+            ([(2, 1), (3, 1), (3, 2)], False),
+            ([(2, 1), (2, 2), (2, 3), (3, 1), (3, 1)], False),
+            ([(2, 1), (2, 2), (2, 3), (3, 1), (3, 2)], True),
+        ]:
+            nodes = project(goal)._nodes_by_id()
+            sources = [dict(material_id="m", page=p, line=i) for p, i in pairs]
+            apply_review(nodes, pages, [dict(id="a", decision="teach", sources=sources)])
+            self.assertEqual(nodes["a"].source_pages, [2, 3] if passed else [1, 2])
+            self.assertEqual(nodes["a"].teaching_role, "lesson" if passed else "review")
+
     def test_text_framing_omits_repeated_images_without_stripping_visual_evidence(self):
         image = {("m", 1): "original"}
         text = {("m", 1): "完整的文字说明包含足够的上下文。" * 10}
@@ -62,6 +87,23 @@ class RouteTests(TestCase):
         self.assertEqual(study_route(p)["ids"][0], "earlier")
         self.assertEqual(lecture_order([m, replace(m, id="other")]), {})
         self.assertFalse(lecture_order([m, replace(materials("未编号")[0], id="other")]))
+        self.assertFalse(lecture_order([m, replace(materials("第2十讲 地形")[0], id="other")]))
+
+    def test_summary_counterexamples_check_even_when_claim_is_safe(self):
+        snippets = {("intro", 1): "发生次数相同而总数不同时，两组频率可能不同。"}
+        for sentence, decision in [
+            ("只有总次数相同，频率才一定相等。", "uncertain"),
+            ("同为正的发生次数时，只有总次数相同，频率才相等。零次时均为零。", "pass"),
+        ]:
+            pages = [screen(paragraph(sentence), kind="close")]
+            self.assertTrue(categorical_summary(pages))
+            gate = Verification(Settings(url="http://model.invalid", model="mock"), GenerationStats(), [])
+            with patch("knowterra.lesson_verification.complete",
+                       return_value=answer(decision, evidence="两组频率可能不同")) as call:
+                self.assertEqual(gate.verify_application(pages, snippets, "比较频率"), decision == "pass")
+                self.assertIn("零值", call.call_args.args[1][0]["content"])
+                self.assertEqual(gate.stats.withheld_pages, int(decision != "pass"))
+        self.assertFalse(categorical_summary([screen(paragraph("可以先从图中读出长度。"), kind="close")]))
 
     def test_line_locator_checks_physical_page_and_rejects_bad_quotes(self):
         p = project(target("tag", "主题分析", 1, anchor="没有这个引文"))
@@ -101,6 +143,29 @@ class RouteTests(TestCase):
 
 
 class RestoredRouteTests(IsolatedAsyncioTestCase):
+    async def test_four_fast_clicks_keep_started_work_and_resume_background(self):
+        starts = []
+        release = asyncio.Event()
+
+        async def prepare(pid, key):
+            starts.append(key)
+            if key == "1":
+                await release.wait()
+
+        queue = LessonQueue(prepare)
+        keys = [("p", str(i)) for i in range(1, 8)]
+        try:
+            queue.enqueue(keys)
+            for key in [*keys[3:], keys[-1]]:
+                queue.request(key, retry=False)
+            await asyncio.wait_for(queue.jobs[keys[4]].done.wait(), 2)
+            self.assertEqual(starts, ["1", "4", "7", "6", "5"])
+            release.set()
+            await asyncio.wait_for(asyncio.gather(*(job.done.wait() for job in queue.jobs.values())), 2)
+            self.assertEqual(starts, ["1", "4", "7", "6", "5", "2", "3"])
+        finally:
+            await queue.close()
+
     async def test_route_persisted_and_promotable_after_restart(self):
         with TemporaryDirectory() as base:
             store = Store(Path(base)/"route.sqlite3")

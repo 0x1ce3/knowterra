@@ -19,7 +19,7 @@ from .chapter_orchestrator import ChapterContext
 from .course_audit import coverage_advisories, mentions_hint, page_checklist, relevant_hint
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
-from .lesson_verification import Verification
+from .lesson_verification import Verification, categorical_summary
 from .lesson_checks import cofactor_guide, inspect_page, operator_conflict, operator_rows
 from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_practice import (
@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d10", "checks-d7", "practice-d11")
+LESSON_VERSIONS = ("script-d5", "pages-d11", "checks-d8", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -895,6 +895,8 @@ def generate_page(
     if beat.action == "close":
         prompt += (
             "\n必须返回两个 text 块：第一块用新的措辞收束，并给出至少一个适用条件或边界；"
+            "先试零值、相等、退化和替代做法，保留与本题相关的反例。不要把可能写成必然，充分条件写成必要条件，"
+            "或把本练习的建议顺序说成普遍规律。限定结论的范围，检查标题、引入、正文和结论一致。"
             "不要逐字复制 claim。有下一节点时，写它的 ID 或保留至少 60% 的标题关键词。"
         )
 
@@ -1683,12 +1685,13 @@ def _generate_scripted_lesson(
             page = verification.screen(page, snippets, pages, script.claim, node, number)
             if overflow:
                 overflow[0] = verification.screen(overflow[0], snippets, [*pages, page], script.claim, node, number)
-            if (beat.action == "transfer" and node.teaching_role == "lesson"
+            screens = [page, *(overflow or [])]
+            if (node.teaching_role == "lesson" and beat.action in {"transfer", "close"}
                     and supports_maas_lesson_streaming(settings)
-                    and (any(b.type == "formula" for s in [page, *(overflow or [])] for b in s.blocks)
+                    and (categorical_summary(screens) if beat.action == "close" else
+                         any(b.type == "formula" for s in screens for b in s.blocks)
                          or any(set(modes) & {"formula", "proof", "physics", "engineering"}
                                 for modes in teaching.modes.values()))):
-                screens = [page, *(overflow or [])]
                 if not verification.verify_application(screens, snippets, script.claim):
                     page = verification.withheld(page, node, number)
                     if overflow:
