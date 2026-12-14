@@ -116,7 +116,8 @@ def observe_validation(cfg):
     with patch.object(model, "complete", return_value=json.dumps({"text": "结论成立。", "citations": [99]})) as answer:
         response = model.tutor_answer(cfg, "样课", None, [material("前文。" * 5000 + marker)], "尾段结论？", [])
         result["tutor_saw_tail"] = marker in answer.call_args.args[1][-1]["content"]
-        result["tutor_invalid_source"] = {"returned": bool(response.text), "citations": len(response.citations)}
+        result["tutor_invalid_source"] = {"retained_claim": response.text == "结论成立。",
+                                            "citations": len(response.citations)}
 
     def truncated(request):
         return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": "片段"}}]})

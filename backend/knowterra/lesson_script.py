@@ -282,11 +282,15 @@ def generate_script(
                 if facts is None:
                     continue
                 needs_facts = beat.action not in {"hook", "close"}
-                if (not needs_facts and beat.fact_ids) or len(set(beat.fact_ids)) != len(beat.fact_ids):
+                if len(set(beat.fact_ids)) != len(beat.fact_ids):
                     raise ValueError(f"第 {number} 拍的事实分配不符页型，或出现重复 ID。")
                 for fact_id in beat.fact_ids:
                     if fact_id not in facts or facts[fact_id][0] not in beat.source_refs:
                         raise ValueError(f"第 {number} 拍的事实 {fact_id} 缺少已核对的出处。")
+                # Opening and closing may cite a fact, but never satisfy coverage. The
+                # assignment pass below moves uncovered facts to a sourced teaching beat.
+                if not needs_facts:
+                    beat.fact_ids.clear()
                 assigned.update(beat.fact_ids)
             if facts is not None:
                 beats = _normalize_beats(beats, maximum)

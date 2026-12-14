@@ -93,6 +93,8 @@ class LessonScriptTests(unittest.TestCase):
             with self.subTest(matching_counter=matching_counter):
                 draft = deepcopy(self.fixture)
                 hook, formal, demo = draft["beats"]
+                if matching_counter:
+                    hook["fact_ids"] = ["boundary"]
                 formal["fact_ids"] = ["rule"]
                 demo["fact_ids"] = ["example"]
                 counter = {"action": "counter", "purpose": "对照边界。",

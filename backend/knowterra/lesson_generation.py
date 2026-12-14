@@ -20,6 +20,7 @@ from .course_audit import coverage_advisories, mentions_hint, page_checklist, re
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
 from .lesson_verification import Verification
+from .lesson_checks import inspect_page
 from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_practice import (
     SKILLS, plan_skills, practice_page_content, trace_question, validate_mix, validate_solution, validate_stems,
@@ -44,6 +45,8 @@ from .store import MaterialRecord, Store
 
 logger = logging.getLogger(__name__)
 EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v2"
+# Invalidate generated output independently of the much more expensive source extraction.
+LESSON_VERSIONS = ("script-d1", "pages-d1", "checks-d1", "practice-d1")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1405,6 +1408,7 @@ def _lesson_content_fingerprint(
     *,
     separate_practice: bool, project_id: str | None = None,
     hierarchy_context: HierarchyContext | None = None, chapter_context: ChapterContext | None = None,
+    neighbors: dict[str, str] | None = None, neighbor_claims: dict[str, str] | None = None,
 ) -> tuple[str | None, dict[tuple[str, int], str], dict[str, SourceRef]]:
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     if not allowed:
@@ -1423,7 +1427,8 @@ def _lesson_content_fingerprint(
         return None, {}, {}
     payload = [
         settings.model, settings.fast_model,
-        EVIDENCE_PROMPT_VERSION, "ui93c6-practice-v1",
+        settings.url, EVIDENCE_PROMPT_VERSION, LESSON_VERSIONS,
+        sorted((neighbors or {}).items()), sorted((neighbor_claims or {}).items()),
         node.title,
         node.summary,
         node.level,
@@ -1517,13 +1522,20 @@ def generate_lesson(
     stats = LessonGenerationStats()
     fingerprint, source_to_digest, digest_to_source = (
         _lesson_content_fingerprint(settings, node, materials, separate_practice=separate_practice, project_id=project_id,
-                                    hierarchy_context=hierarchy_context, chapter_context=chapter_context)
+                                    hierarchy_context=hierarchy_context, chapter_context=chapter_context,
+                                    neighbors=neighbors, neighbor_claims=neighbor_claims)
         if evidence_store is not None else (None, {}, {})
     )
     if evidence_store is not None and fingerprint and not bypass_cache and node.lesson is None:
         cached_raw = evidence_store.lesson_cache(fingerprint)
         if cached_raw:
             hydrated = _hydrate_cached_lesson(cached_raw, project_id, node, neighbors, digest_to_source)
+            if hydrated is not None:
+                # A remapped source or a newly detected contradiction must never reach preview.
+                snippets = {(m.id, p.number): p.text for m in materials for p in m.pages
+                            if (m.id, p.number) in source_to_digest}
+                if any(inspect_page(page, snippets) for page in hydrated.pages):
+                    hydrated = None
             if hydrated is not None:
                 if on_page_ready is not None:
                     for index, page in enumerate(hydrated.pages, 1):
@@ -1761,7 +1773,7 @@ def _generate_lesson(
     if report_phase:
         report_phase("composition")
     if stats is not None:
-        context = ["ui93c8-v1", settings.fast_model, chapter_context, neighbor_claims, separate_practice,
+        context = [LESSON_VERSIONS, settings.fast_model, chapter_context, neighbor_claims, separate_practice,
                    plan.model_dump(mode="json")]
 
         def save_partial(script, draft):

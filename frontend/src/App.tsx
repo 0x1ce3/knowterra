@@ -523,7 +523,7 @@ function KnowTerraShell() {
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {generation.ready} 节就绪 · {generation.running} 节生成中 · {generation.idle + generation.queued} 节等待 · {generation.failed} 节失败
+                  {generation.ready} 节就绪 · {generation.partial ?? 0} 节待完善 · {generation.running} 节生成中 · {generation.idle + generation.queued} 节等待 · {generation.failed} 节失败
                 </TooltipContent>
               </Tooltip>
             )}

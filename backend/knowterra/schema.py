@@ -519,6 +519,7 @@ MAX_SPATIAL_DEPTH = 12
 
 
 class ProjectDefinition(BaseModel):
+    generation_model: str | None = Field(default=None, max_length=120)
     hierarchy_version: Literal[1, 2] = 1
     map_fallback: Literal["depth", "capacity"] | None = None
     title: ShortText

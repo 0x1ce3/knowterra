@@ -242,8 +242,9 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
       <Publication reviewed={Boolean(lesson.reviewed_by_teacher)} />
       {lesson.published_at && lesson.reviewed_by_teacher && <time dateTime={lesson.published_at}
         className="text-xs text-muted-foreground">发布于 {new Date(lesson.published_at).toLocaleString('zh-CN')}</time>}
+      {!withheld && lesson.publication_issue && <Badge variant="outline">待完善</Badge>}
       {withheld > 0 && <Badge variant="outline">{withheld} 页推理待核对</Badge>}
-      <Button size="sm" disabled={withheld > 0 || Boolean(busy) || Boolean(lesson.reviewed_by_teacher)} onClick={() => onPublish(nodeId)}>
+      <Button size="sm" disabled={Boolean(lesson.publication_issue) || withheld > 0 || Boolean(busy) || Boolean(lesson.reviewed_by_teacher)} onClick={() => onPublish(nodeId)}>
         {busy?.nodeId === nodeId && !busy.pageId ? '发布中…' : '审核发布'}
       </Button>
     </div>
@@ -316,7 +317,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
     (node): node is KnowledgeNode & { lesson: NonNullable<KnowledgeNode['lesson']> } => Boolean(node.lesson),
   )
   const generated = new Set(lessons.map(node => node.id))
-  const withheld = new Set(lessons.filter(node => node.lesson.generation_stats?.withheld_pages).map(node => node.id))
+  const withheld = new Set(lessons.filter(node => node.lesson.publication_issue || node.lesson.generation_stats?.withheld_pages).map(node => node.id))
   const selected = lessons.find(node => node.id === selection?.nodeId) ?? lessons[0]
 
   useEffect(() => {

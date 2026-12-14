@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -46,6 +46,24 @@ logger = logging.getLogger(__name__)
 ModelTier = Literal["strong", "fast"]
 
 
+class RequestBudget:
+    """Shared by all derived settings for one process, including fast models and retries."""
+
+    def __init__(self, limit: int):
+        if limit < 0:
+            raise ValueError("模型请求上限不能为负数。")
+        self.limit = limit
+        self.sent = 0
+        self._lock = Lock()
+
+    def reserve(self):
+        with self._lock:
+            if self.sent >= self.limit:
+                raise ModelError("本轮模型请求已达上限，保留当前进度。", 422)
+            self.sent += 1
+            return self.sent
+
+
 @dataclass(frozen=True)
 class Settings:
     url: str = ""
@@ -59,6 +77,7 @@ class Settings:
     fast_model: str = ""
     models: tuple[str, ...] = ()
     review_timeout: float | None = None
+    budget: RequestBudget | None = None
 
     @property
     def configured(self) -> bool:
@@ -82,6 +101,7 @@ class Settings:
         db = Path(os.environ.get("KNOWTERRA_DB_PATH", str(cls.database)))
         model = os.environ.get("KNOWTERRA_MODEL_NAME", "").strip()
         fast_model = os.environ.get("KNOWTERRA_FAST_MODEL_NAME", "").strip()
+        cap = os.environ.get("KNOWTERRA_REQUEST_LIMIT", "").strip()
         raw_models = os.environ.get("KNOWTERRA_MODELS", "")
         parsed_models = [item.strip() for item in re.split(r"[,;\n]+", raw_models) if item.strip()]
         for extra in (model, fast_model):
@@ -95,6 +115,7 @@ class Settings:
             vision=os.environ.get("KNOWTERRA_MODEL_VISION", "").strip().lower() in {"1", "true", "yes"},
             scripted_lessons=os.environ.get("KNOWTERRA_SCRIPTED_LESSONS", "").strip().lower() in {"1", "true", "yes"},
             fast_model=fast_model,
+            budget=RequestBudget(int(cap)) if cap else None,
             models=tuple(dict.fromkeys(parsed_models)),
         )
 
@@ -244,6 +265,9 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
     deadline = monotonic() + (settings.review_timeout or 240)
     try:
         with httpx.Client(timeout=httpx.Timeout(settings.review_timeout or 120, connect=12)) as client:
+            ordinal = settings.budget.reserve() if settings.budget else None
+            logger.info("model_send model=%s stream=%s thinking_disabled=%s timeout=%s ordinal=%s",
+                        settings.model, settings.stream, settings.disable_thinking, settings.review_timeout, ordinal)
             with client.stream("POST", url, json=payload, headers=headers) as response:
                 if response.status_code in (401, 403):
                     raise _authorization_error(response, url)
@@ -259,7 +283,10 @@ def complete(settings: Settings, messages: list[dict[str, str | list[dict]]]) ->
                     content = _stream_content(response, deadline)
                 else:
                     response.read()
-                    content = _text_content(response.json()["choices"][0]["message"]["content"])
+                    choice = response.json()["choices"][0]
+                    if choice.get("finish_reason") in {"length", "content_filter"}:
+                        raise ModelError("模型提前结束输出，未获得完整内容。")
+                    content = _text_content(choice["message"]["content"])
                 if not content.strip():
                     raise ValueError
                 return content.strip()
@@ -893,17 +920,34 @@ def generate_project(
 KEYWORDS = re.compile(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]{2,}")
 
 
+def _query_terms(question: str) -> set[str]:
+    return {term for word in KEYWORDS.findall(question.lower())[:128]
+            for term in ([word[i:i+2] for i in range(min(len(word) - 1, 64))]
+                         if "\u4e00" <= word[0] <= "\u9fff" and len(word) > 1 else [word])}
+
+
+def source_window(text: str, query: str, limit: int) -> str:
+    """Select a contiguous excerpt, keeping the actual reference outside the text budget."""
+    if len(text) <= limit:
+        return text
+    terms = _query_terms(query)
+    step = max(1, limit // 2)
+    starts = [*range(0, len(text) - limit, step), len(text) - limit]
+
+    def relevance(start):
+        part = text[start:start+limit].lower()
+        return sum(term in part for term in terms)
+
+    start = max(starts, key=relevance)
+    return text[start:start+limit]
+
+
 def tutor_context(
     materials: list[MaterialRecord],
     question: str,
     preferred_refs: set[tuple[str, int]],
 ) -> list[tuple[int, MaterialRecord, SourcePage]]:
-    terms = set()
-    for word in KEYWORDS.findall(question.lower()):
-        if "\u4e00" <= word[0] <= "\u9fff":
-            terms.update(word[index:index + 2] for index in range(len(word) - 1))
-        else:
-            terms.add(word)
+    terms = _query_terms(question)
 
     entries: list[tuple[int, MaterialRecord, SourcePage]] = []
     for mat_idx, material in enumerate(materials):
@@ -919,7 +963,16 @@ def tutor_context(
             -page.number,
         )
 
-    return sorted(entries, key=score, reverse=True)[:8]
+    ranked = sorted(entries, key=score, reverse=True)
+    # Keep local context, but do not let eight preferred pages hide a remote definition.
+    relevant = sorted(entries, key=lambda item: score(item)[1], reverse=True)
+    selected = ranked[:6]
+    for item in relevant[:2] + ranked:
+        if len(selected) == 8:
+            break
+        if item not in selected and (score(item)[1] or item in ranked[:8]):
+            selected.append(item)
+    return selected
 
 
 def _node_context_text(node: Node) -> str:
@@ -971,14 +1024,10 @@ def tutor_answer(
     for seq, (_, material, page) in enumerate(selected, start=1):
         key = page.number if single else seq
         source_map[key] = (material, page)
-        if single:
-            chunks.append(f"[来源 {key}]\n{page.text}")
-        else:
-            chunks.append(f"[来源 {key}｜{material.filename} 第 {page.number} 页]\n{page.text}")
-
-    budget = 14_000
-    per_page = max(120, budget // max(1, len(chunks)) - 32)
-    context_text = "\n\n".join(chunk[:per_page] for chunk in chunks)
+        label = f"[来源 {key}]" if single else f"[来源 {key}｜{material.filename} 第 {page.number} 页]"
+        excerpt = source_window(page.text, question, max(120, 14_000 // len(selected) - len(label) - 3))
+        chunks.append(f"{label}\n{excerpt}")
+    context_text = "\n\n".join(chunks)
     scope_text = _node_context_text(node) if node else f"当前范围：整个工程《{project_title}》（未指定特定卡片）"
 
     instructions = (
@@ -1028,4 +1077,6 @@ def tutor_answer(
             format=material.format,  # type: ignore[arg-type]
             page=page.number,
         ))
+    if not citations:
+        return Answer(text="当前资料没有足够信息回答这个问题。", citations=[])
     return Answer(text=raw.text.strip(), citations=citations)

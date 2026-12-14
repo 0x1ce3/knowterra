@@ -4,7 +4,7 @@ import logging
 import re
 import unicodedata
 from collections import defaultdict
-from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 
 from pydantic import BaseModel, ConfigDict, StrictBool, TypeAdapter
@@ -212,7 +212,20 @@ class OptionVerdict(BaseModel):
 
 
 _OPTION_VERDICTS = TypeAdapter(list[OptionVerdict])
-_NUMERIC_VALUE = re.compile(r"[-+]?\d+(?:\.\d+)?")
+_SCALAR = re.compile(r"([+-]?\d{1,32}(?:\.\d{1,32})?)(%|[a-zA-ZμΩ]+)?")
+_INDEX = re.compile(r"(?:序号是|结点|节点|位于)(\d{1,12})(?:号格)?")
+
+
+def _option_key(option: str):
+    # Keep signs, case, coordinates, units and exponent notation. Only reduce
+    # a whole scalar or an explicit index, never a bag of digits from prose.
+    text = re.sub(r"\s+", " ", option.strip().replace("−", "-"))
+    text = text.translate(str.maketrans("０１２３４５６７８９＋－．％", "0123456789+-.%"))
+    if m := _SCALAR.fullmatch(text.replace(" %", "%")):
+        return "scalar", Fraction(m[1]), m[2]
+    if m := _INDEX.fullmatch(text.replace(" ", "")):
+        return "index", int(m[1])
+    return "text", text
 
 
 class QuizVerdictError(ValueError):
@@ -230,18 +243,5 @@ def validate_quiz_verdicts(question: Quiz, raw_verdicts: object) -> None:
         raise QuizVerdictError(f"独立核题判定有 {len(correct)} 个正确选项，必须恰好一个。", verdicts)
     if correct[0] != question.answer_index:
         raise QuizVerdictError("独立核题结果和出题答案不一致。", verdicts)
-    seen_text = set()
-    seen_values = set()
-    for option, verdict in zip(question.options, verdicts, strict=True):
-        text = normalized_text(option)
-        # NFKC turns superscript exponents into apparent numeric answers.
-        operands = re.sub(r"(?<=[^\s\d])[⁰¹²³⁴⁵⁶⁷⁸⁹]+", " ", option)
-        values = {
-            Decimal(value) for value in _NUMERIC_VALUE.findall(unicodedata.normalize("NFKC", operands))
-        }
-        signature = verdict.correct, frozenset(values)
-        if text in seen_text or (values and signature in seen_values):
-            raise QuizVerdictError("题目有重复或等价选项。", verdicts)
-        seen_text.add(text)
-        if values:
-            seen_values.add(signature)
+    if len({_option_key(option) for option in question.options}) != len(question.options):
+        raise QuizVerdictError("题目有重复或等价选项。", verdicts)

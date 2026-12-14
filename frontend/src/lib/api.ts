@@ -164,6 +164,7 @@ export interface KnowledgeNode {
     pages: LessonPage[]
     practice_count: number
     generation_stats?: { withheld_pages?: number }
+    publication_issue?: string | null
     practice_pending?: boolean
     goal?: string | null
     status?: LessonStatus
@@ -526,7 +527,7 @@ export const api = {
     request<ChapterOrchestrateStatus>(`/projects/${projectId}/chapters/${chapterId}/orchestrate`, { signal }),
   prefetchLessons: (projectId: string) => post<{ accepted: boolean }>(`/projects/${projectId}/lesson-prefetch`),
   lessonPrefetchStatus: (projectId: string, signal: AbortSignal) =>
-    request<Record<LessonJob['state'], number>>(`/projects/${projectId}/lesson-prefetch`, { signal }),
+    request<Record<LessonJob['state'] | 'partial', number>>(`/projects/${projectId}/lesson-prefetch`, { signal }),
   requestLesson: (projectId: string, nodeId: string, retry: boolean, signal?: AbortSignal) =>
     post<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`, undefined, signal).then(jobFromApi),
   lessonJob: (projectId: string, nodeId: string, signal: AbortSignal, pages: number) =>
