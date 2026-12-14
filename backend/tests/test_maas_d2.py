@@ -260,3 +260,30 @@ class LiveRegressions(TestCase):
         self.assertIsNotNone(executable_groups([page], "先序遍历"))
         tree.labels = {"R": "1", "A": "3", "B": "2"}
         self.assertIsNone(executable_groups([page], "先序遍历"))
+
+    def test_slide_field_is_not_a_directory_target(self):
+        from types import SimpleNamespace
+        from backend.knowterra.documents import shape_text
+        from xml.etree.ElementTree import fromstring
+
+        def shape(kind, value):
+            element = fromstring(f'<s xmlns="urn:slide"><fld type="{kind}"/></s>')
+            return SimpleNamespace(shape_type=None, has_text_frame=True, _element=element,
+                                   text_frame=SimpleNamespace(text=value))
+
+        fields = [shape("slidenum", "<编号>"), shape("literal", "<编号>"), shape("slidenum", "类别 <编号>")]
+        self.assertEqual(list(shape_text(fields)), ["<编号>", "类别 <编号>"])
+
+    def test_ordered_annotation_can_use_separate_formal_rule(self):
+        from backend.knowterra.lesson_exercises import executable_groups
+        from backend.knowterra.schema import BinaryTraversalBlock
+        from test_lesson_practice import course
+        formal, demo, _ = course().pages
+        formal.introduction = "中序遍历的顺序是左子树、根、右子树。"
+        demo.introduction = "圈号表示访问次序。"
+        demo.blocks = [BinaryTraversalBlock(type="binary-traversal", title="核对次序", mode="orders",
+                        default_order="in", root="B", children={"B": ("A", "C"), "A": (None, None),
+                        "C": (None, None)}, labels={"A": "1", "B": "2", "C": "3"})]
+        groups = executable_groups([formal, demo], "中序遍历")
+        self.assertEqual(groups[1][1].review_page, formal.id)
+        self.assertIsNone(executable_groups([demo], "中序遍历"))

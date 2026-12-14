@@ -119,6 +119,11 @@ def shape_text(shapes):
         if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
             yield from shape_text(shape.shapes)
         elif shape.has_text_frame:
+            # Converted presentations can store slide numbers as the literal
+            # field placeholder. Exclude only standalone automatic numbers.
+            if shape.text_frame.text.strip() == "<编号>" and any(
+                    el.tag.endswith("}fld") and el.get("type") == "slidenum" for el in shape._element.iter()):
+                continue
             yield shape.text_frame.text.replace("\v", "\n")
         elif shape.has_table:
             for row in shape.table.rows:

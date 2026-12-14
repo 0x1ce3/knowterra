@@ -148,19 +148,31 @@ def executable_groups(pages, goal):
             if not isinstance(block, BinaryTraversalBlock) or block.mode != "orders":
                 continue
             term = {"pre": "先序遍历", "in": "中序遍历", "post": "后序遍历"}[block.default_order]
-            if (term not in goal or term not in body or not all(block.children[block.root])
+            if (term not in goal or not all(block.children[block.root])
                     or len(block.children) > 10 or any(not re.fullmatch(r"[\w-]{1,6}", key) for key in block.children)):
                 continue
             if block.labels:
                 # Annotations may be the visit numbers shown alongside the
                 # node names. Never substitute a value label for a node ID.
                 order = _walk(block.root, block.children, ("pre", "in", "post").index(block.default_order))
-                if block.labels != {key: str(i) for i, key in enumerate(order, 1)} or "编号" not in body:
+                if (block.labels != {key: str(i) for i, key in enumerate(order, 1)}
+                        or not re.search("编号|圈号|访问次序|访问顺序", body)):
                     continue
             for match in re.finditer(term, body):
                 excerpt = body[max(0, match.start()-20):match.end()+128].strip()
                 if all(c in excerpt for c in "根左右"):
                     return _traversal(page, block, excerpt)
+            # A split demo may show only the input and its computed order.
+            # The task supplies the edges. Bind its rule to the actual formal
+            # paragraph, not to the demo caption.
+            for other in pages:
+                if other.kind != "formal" or not other.sources or other.placeholder or other.degraded:
+                    continue
+                rule = practice_page_content(other)
+                for hit in re.finditer(term, rule):
+                    example = rule[hit.start():hit.start()+125].strip()
+                    if all(c in example for c in "根左右"):
+                        return _traversal(other, block, example)
         if ("归一化" in goal or "概率" in goal and "积分" in goal) and (
                 "波函数" in body and ("波函数" in goal or "ψ" in goal.lower())):
             for match in re.finditer("归一化", body):
