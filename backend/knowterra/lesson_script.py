@@ -241,7 +241,7 @@ def generate_script(
             prompt = prompt.replace("formal、demo 各最多 2 次", "formal、demo 各恰好 1 次")
         prompt += (
             f"\n成稿必须有 {minimum} 至 {maximum} 拍，此范围取代前面的通用范围，必须包含 hook、formal、demo、close。"
-            "每拍增加 fact_ids。hook、close 填空数组；其余每拍至少认领一条已核对的事实，且该事实的出处必须列入本拍 source_refs。"
+            "所有拍（含 hook、close）的 source_refs 必须来自当前节点列出的实际页，不能默认填第一页。每拍增加 fact_ids。hook、close 填空数组；其余每拍至少认领一条已核对的事实，且该事实的出处必须列入本拍 source_refs。"
             "每条事实都要认领；同一出处的事实若语义完全重复，可在顶层声明 redundant_facts，格式"
             '为 [{"fact_id":"冗余ID","covered_by":"已认领ID","reason":"为何两者共用一次讲解"}]。'
             "代码、图、边界与指定必讲事实不可豁免。允许在多拍复用同一事实。"

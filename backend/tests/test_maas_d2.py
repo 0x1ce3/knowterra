@@ -10,6 +10,61 @@ from test_semantic_outline import deck, draft, node
 
 
 class LiveRegressions(TestCase):
+    def test_labelled_denominator_keeps_the_numerator(self):
+        from backend.knowterra.lesson_checks import arithmetic
+        for expression in ["面积52/总数80", "面积52÷总人数80", "52 / 总面积 80"]:
+            self.assertIsNone(arithmetic(expression+"=0.65≥0.6"))
+            self.assertIsNotNone(arithmetic(expression+"=0.75"))
+        self.assertIsNotNone(arithmetic("52÷总数0=0"))
+
+    def test_only_formal_rules_can_drive_area_or_shape_variants(self):
+        from backend.knowterra.lesson_generation import generate_lesson_practice
+        from backend.knowterra.lesson_exercises import executable_groups
+        from test_lesson_practice import course
+        for goal, quote, action, answer in [
+            ("区间概率", "概率密度曲线下的面积就是区间概率。", "区间概率不是面积。", "右段"),
+            ("完全二叉树", "完全二叉树除最后一层外各层全满，最后一层全部靠左。", "完全二叉树的最后一层可以不满。", "只增加乙组的加急席"),
+        ]:
+            l = course(practice_pending=True, goal=goal)
+            page = l.pages[0]
+            page.claim, page.introduction, page.blocks = None, quote, []
+            result = generate_lesson_practice(model.Settings(), l, goal)
+            self.assertEqual(result.generation_stats.computed_questions, 4)
+            q = result.practice[1][1]
+            self.assertEqual(q.options[q.answer_index], answer)
+            self.assertIn(q.evidence, quote)
+            page.introduction = action
+            self.assertIsNone(executable_groups([page], goal))
+            page.introduction = quote
+            page.degraded = True
+            self.assertIsNone(executable_groups([page], goal))
+
+    def test_prediction_needs_both_checks_when_concurrent(self):
+        from threading import Barrier
+        from backend.knowterra.lesson_generation import _audit_prediction
+        from backend.knowterra.schema import PredictionBlock
+        q = PredictionBlock(type="prediction", title="预测", question="2 加 3 是几？",
+                            options=["5", "6"], answer_index=0, explanation="2+3=5。")
+        cfg = model.Settings(url="https://api.modelarts-maas.com/openai/v1", model="openpangu-2.1-pro")
+        for blind, explanation in [(True, True), (False, True), (True, False)]:
+            barrier = Barrier(2, timeout=3)
+
+            def solve(settings, messages):
+                barrier.wait()
+                data = json.loads(messages[-1]["content"])
+                if "解析" in data:
+                    return json.dumps(dict(consistent=explanation, basis="核对完毕"))
+                self.assertNotIn("选中项", data)
+                return json.dumps(dict(verdicts=[dict(correct=blind, basis="第一项核算"),
+                                                dict(correct=not blind, basis="第二项核算")]))
+            with patch("backend.knowterra.lesson_generation.complete", side_effect=solve):
+                if blind and explanation:
+                    _audit_prediction(cfg, q)
+                else:
+                    with self.assertRaises(ValueError):
+                        _audit_prediction(cfg, q)
+
+
     def test_course_partition_compaction_preserves_each_chapter(self):
         mapped = []
         for i in range(1, 9):

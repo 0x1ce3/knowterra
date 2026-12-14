@@ -138,6 +138,104 @@ def _normalization(page, quote):
     return [[first, second], [third, transfer]]
 
 
+def _complete_tree(page, quote):
+    # Use zero-based level-order positions. Check the prefix invariant by
+    # scanning for a gap and, separately, comparing the occupied set.
+    def complete(slots):
+        gap = False
+        for slot in slots:
+            if not slot:
+                gap = True
+            elif gap:
+                return False
+        return True
+
+    def classify(rows):
+        result = []
+        for label, slots, reason in rows:
+            occupied = {i for i, slot in enumerate(slots) if slot}
+            if complete(slots) != (occupied == set(range(len(occupied)))):
+                raise ValueError("层序位置复算不一致")
+            if complete(slots):
+                result.append(label)
+        if len(result) != 1:
+            raise ValueError("连续位置没有唯一解")
+        return [(label, reason) for label, _, reason in rows], result[0]
+
+    size = 1 + sha256(quote.encode()).digest()[0] % 3
+    width = 4
+    prefix = [1] * size + [0] * (width - size)
+    misplaced = prefix.copy()
+    misplaced[size-1:size+1] = [0, 1]
+    rows = [
+        ("".join(map(str, row)), row, why) for row, why in [
+            (prefix, "先出现全部结点，随后才是全部空位。"),
+            (misplaced, "空位后又有结点，说明在层内跳了格。"),
+            ([0, 1, 0, 1], "最左侧已经空着，后面的结点不能越过它。"),
+        ]
+    ]
+    options, solution = classify(rows)
+    a = _exercise(page, quote, "概念辨析", "一棵二叉树的前两层全满。第三层也是最后一层，"
+                  "按从左到右用 1 表示有结点、0 表示空位。哪种排列构成完全二叉树？",
+                  options, solution, "前两层已满，最后一层的所有 1 必须连成紧贴左端的一段。")
+    b = _exercise(page, quote, "错误诊断", "一个根只有左孩子，左孩子又只有左孩子。有人认为各层都靠左，所以它是完全二叉树。"
+                  "从上到下，最先违反要求的是哪层？根算第一层。",
+                  [("第二层", "第二层不是最后一层，却少了右孩子。"), ("第一层", "根占满了唯一的位置。"),
+                   ("第三层", "最后一层可以不满，这一层的结点已在最左端。")],
+                  ("第一层", "第二层")[next(i for i in range(2) if 1 < 2**i)],
+                  "第三层还有结点，第二层就必须全满。只检查每层靠左会漏掉这个条件。")
+    count = 3 + size
+    c = _exercise(page, quote, "条件变化", f"一棵完全二叉树有 {count} 个结点。根的层序位置为 1，按每层从左到右连续编号。"
+                  "只删掉一个叶子，保留其他结点的位置。要保持完全，删哪个位置？",
+                  [(str(count), "最后一个位置删除后，剩余位置仍然连续。"),
+                   (str(count-1), "倒数第二个位置会在最后一个结点前留下空缺。"),
+                   ("2", "第二个位置还有孩子，不是叶子。")],
+                  str(next(i for i in range(1, count+1) if complete([j != i for j in range(1, count+1)]))),
+                  f"删除位置 {count}，保留从 1 到 {count-1} 的连续前缀。")
+    options, solution = classify([
+        ("只增加乙组的加急席", [1, 1, 1, 1, 1, 0, 0], "乙的加急席在已有人值守的常规席右边，恰好连续。"),
+        ("只增加甲组的常规席", [1, 1, 1, 1, 0, 1, 0], "会在乙组的加急席处留下空位。"),
+        ("只增加甲组的加急席", [1, 1, 1, 1, 0, 0, 1], "越过了整个乙组。"),
+    ])
+    # One root, two groups, then the four seats in group order.
+    d = _exercise(page, quote, "情境迁移", "展会把排班组织成完全二叉树。总台在根，下层从左到右为乙组、甲组，均已到岗。"
+                  "每组下一层有左侧常规席和右侧加急席。现在只有乙组常规席有人。"
+                  "增派一人，不调动现有人手，怎样保持要求？",
+                  options, solution, "先按组的位置排序，再区分组内左右。乙组常规席之后紧接乙组加急席，之后才轮到甲组。")
+    return [[a, b], [c, d]]
+
+
+def _interval_area(page, quote):
+    width = 3 + sha256(quote.encode()).digest()[0] % 5
+    mass = Fraction(width, 10)
+    def decimal(x):
+        return str(float(x))
+
+    first = _exercise(page, quote, "基础运算", f"在长度为 {width} cm 的区间内，概率密度处处为 0.1 cm⁻¹。落入该区间的概率是多少？",
+                      [(decimal(mass), "区间下是矩形，面积等于宽度乘密度。"),
+                       ("0.1", "这里只取了密度，漏乘宽度。"), (str(width), "这是区间的长度，并且大于 1。")],
+                      decimal(sum(Fraction(1, 10) for _ in range(width))),
+                      f"每厘米贡献 0.1，合计 {width} 份，概率为 {decimal(mass)}。")
+    second = _exercise(page, quote, "错误诊断", "学生只读出了某个区间内的概率密度最大值，想直接用它当成区间概率。"
+                       "密度在区间内连续但不恒定，真正需要的是哪一个量？",
+                       [("密度曲线下的面积", "面积累计了各小段的贡献。"), ("峰值乘区间长度", "把整段都当成峰值会高估。"),
+                        ("区间中点的密度", "中点只是一个位置，也没有乘上长度。")],
+                       "密度曲线下的面积", "峰值只描述局部。将区间切成小段，把密度乘以段长再累加，取极限才是所求概率。")
+    third = _exercise(page, quote, "条件变化", "甲区间的密度恒为 0.2 cm⁻¹，宽 1 cm。乙区间的密度只有甲的一半，"
+                      "但宽度为甲的三倍。乙的概率是甲的几倍？",
+                      [("1.5", "密度减半、宽度变为三倍，面积变为 1.5 倍。"), ("0.5", "只比较了密度。"),
+                       ("3", "只比较了区间宽度。")], decimal(Fraction(3, 10)/Fraction(2, 10)),
+                      "甲和乙的曲线下面积分别为 0.2 和 0.3，取乙与甲的比值。")
+    last = _exercise(page, quote, "情境迁移", "果园传送带随机落下一颗果实。按落点位置统计，"
+                     "左段每米落点的概率密度恒为 0.3，长 1 米，右段恒为 0.2，长 2 米，其他位置也可能落果。"
+                     "只能完整覆盖其中一段，接果箱放在哪段能接住更多果实（按长期平均）？",
+                     [("右段", "右段每米较低，但两米合计的命中概率更大。"),
+                      ("左段", "只选最高密度，忽略了可覆盖的长度。"), ("两段相同", "宽度增加和密度降低的效果没有抵消。")],
+                     "右段" if 2*Fraction(2, 10) > Fraction(3, 10) else "左段",
+                     "将接果范围视为积分区间，接住果实对应落点进入该区间。左右命中概率分别为 0.3、0.4，应选右段。")
+    return [[first, second], [third, last]]
+
+
 def _fresh_walk(pages, goal):
     """A fully specified new input when the lesson teaches a rule without a keyed diagram."""
     orders = [("先序遍历", "pre", "根左右"), ("中序遍历", "in", "左根右"), ("后序遍历", "post", "左右根")]
@@ -147,13 +245,13 @@ def _fresh_walk(pages, goal):
     if any(isinstance(b, BinaryTraversalBlock) for p in pages for b in p.blocks):
         return None  # Never bypass a failed label/slot check.
     term, order, steps = selected[0]
-    parts = {"根": r"(?:访问|输出)?根(?:结点|节点)?", "左": r"(?:遍历)?左子树", "右": r"(?:遍历)?右子树"}
+    parts = {"根": r"(?:访问|输出)?(?:当前)?根(?:结点|节点)?", "左": r"(?:再)?(?:递归|遍历)?左子树", "右": r"(?:遍历)?右子树"}
     rule = r"\s*(?:、|，|,|→|->)\s*".join(parts[ch] for ch in steps)
     for page in pages:
         if page.kind != "formal" or not page.sources or page.placeholder or page.degraded:
             continue
         body = practice_page_content(page)
-        match = re.search(r"(?:^|[。！？\s])(" + term + r"(?:固定|的顺序|的次序)?(?:为|是|：|:)\s*" +
+        match = re.search(r"(?:^|[。！？\s])(" + term + r"(?:(?:固定|的顺序|的次序)?(?:为|是|：|:)|先)\s*" +
                           rule + r")(?=[。；，\s]|$)", body)
         if match:
             tree = BinaryTraversalBlock(type="binary-traversal", title="练习输入", mode="orders",
@@ -182,7 +280,7 @@ def executable_groups(pages, goal):
                 # node names. Never substitute a value label for a node ID.
                 order = _walk(block.root, block.children, ("pre", "in", "post").index(block.default_order))
                 if (block.labels != {key: str(i) for i, key in enumerate(order, 1)}
-                        or not re.search("编号|圈号|访问次序|访问顺序", body)):
+                        or not re.search("编号|圈号|访问次序|访问顺序|访问序号|序号即输出次序", body)):
                     continue
             for match in re.finditer(term, body):
                 excerpt = body[max(0, match.start()-20):match.end()+128].strip()
@@ -207,4 +305,19 @@ def executable_groups(pages, goal):
                         and re.search(r"全空间|全区间|总概率|整个空间", excerpt)
                         and re.search(r"为\s*1|等于\s*1|=\s*1", excerpt)):
                     return _normalization(page, excerpt.strip())
+        if page.kind == "formal":
+            # Require a contiguous rule from this page, never just a topic name.
+            for sentence in re.split(r"[。！？\n]", body):
+                quote = sentence.strip()
+                if not 8 <= len(quote) <= 160 or re.search("错误|误以为|并非|有人说|误区|不能认为", quote):
+                    continue
+                if ("完全二叉树" in goal and "完全二叉树" in quote
+                        and re.search(r"除(?:了)?(?:可能的)?(?:最后一层|底层)外.{0,9}(?:全满|填满)", quote)
+                        and re.search(r"(?:最后一层|底层).{0,10}(?:全部靠左|左对齐|从左到右连续)", quote)):
+                    return _complete_tree(page, quote)
+                if (("区间" in goal or "概率密度" in goal) and "概率" in quote
+                        and ("概率密度" in quote or re.search(r"[|∣]²|[|∣]\^\{?2", quote))
+                        and "区间" in quote and "面积" in quote
+                        and not re.search("不[是等].{0,10}面积|面积无关|不是曲线|无需积分|并非面积", quote)):
+                    return _interval_area(page, quote)
     return _fresh_walk(pages, goal)

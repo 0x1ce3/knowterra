@@ -316,6 +316,10 @@ def _matches(term, n):
             return True
     if len(key) < 2:
         return False
+    # Only use the main title of a qualified map entry for navigation.
+    # Paragraphs and bilingual evidence still require their full qualifiers.
+    if heading_key(n.title).partition("(")[0].strip() == key and heading_key(n.title).endswith(")"):
+        return True
     # A component inside another word (e.g. 速度 inside 加速度) is not a match.
     return any(_position(key, heading_key(value)) >= 0 for value in (n.title, n.summary))
 
@@ -341,7 +345,7 @@ def _position(key, text):
             if not re.search(r"[a-z0-9非不]$", left) and not re.match("[a-z0-9]", right):
                 return i
         elif (not left or re.search(r"(?:[\s,、。:;(与和及]|解释|区分|比较|理解|掌握|包括|介绍|以及|所谓|所说的|称为|例如)$", left)) and (
-                not right or re.match(r"[\s,、。:;()与和及的是否指表要意为只必能不需]|定义为|就是", right)):
+                not right or re.match(r"[\s,、。:;)与和及的是否指表要意为只必能不需]|定义为|就是", right)):
             return i
         start = i+1
     return -1

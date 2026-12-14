@@ -208,6 +208,7 @@ def arithmetic(text):
     text = _POWER.sub(_power, text)
     # Keep both operands in labelled products such as 密度0.25×区间长度2=0.5.
     text = re.sub(r"(?<=\d)\s*\*\s*(?:区间长度|长度|概率密度|密度)\s*(?=\d)", "*", text)
+    text = re.sub(r"(?<=\d)\s*/\s*(?:总人数|总件数|总数|总面积|总量)\s*(?=\d)", "/", text)
     for match in _CHAIN.finditer(text):
         raw = match[0].strip()
         if "=" not in raw and "/" not in raw:
