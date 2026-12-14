@@ -877,6 +877,34 @@ def _read_outline(content):
         return decode_object(fixed)
 
 
+def _resolve_node_table(outline):
+    """Accept lossless provider normalization, never infer or silently drop an ID."""
+    regions = outline.get("regions", [])
+    table = outline.get("nodes")
+    if not isinstance(table, list) or not table:
+        return
+    if not all(isinstance(n, dict) and isinstance(n.get("id"), str) for n in table):
+        raise ValueError("顶层节点表须含完整的节点对象和唯一ID")
+    by_id = {n["id"]: n for n in table}
+    if len(by_id) != len(table):
+        raise ValueError("顶层节点表存在重复ID")
+    used = set()
+    for region in regions:
+        expanded = []
+        for member in region["nodes"]:
+            item = member if isinstance(member, dict) else by_id.get(member)
+            if not item or item["id"] in used:
+                raise ValueError("每个节点必须准确归入一个区域，禁止重复或未知ID")
+            if item["id"] in by_id and item != by_id[item["id"]]:
+                raise ValueError("同一ID的节点内容不一致")
+            expanded.append(item)
+            used.add(item["id"])
+        region["nodes"] = expanded
+    if not by_id.keys() <= used:
+        raise ValueError("顶层节点表包含未归属的知识点")
+    outline.pop("nodes")
+
+
 def _request_outline(
     settings: Settings, messages: list[dict], index_map: dict[int, tuple[MaterialRecord, SourcePage]],
     *, unit: Unit, per_file: bool = False,
@@ -910,6 +938,7 @@ def _request_outline(
                 if "regions" in outline:
                     raise ValueError("补图不可覆盖已核对的章节")
                 outline = _apply_source_patch(correction[0], outline, correction[1])
+            _resolve_node_table(outline)
             for region in outline.get("regions", []):
                 if "summary" not in region and region.get("nodes"):
                     region["summary"] = "、".join(n["title"] for n in region["nodes"])[:180]
@@ -938,11 +967,9 @@ def _request_outline(
             outline.pop("generation_model", None)
             outline.pop("outline_decisions", None)
             outline["reference_pages"] = archival_decisions(outline.pop("archive", []), unit.pages)
-            if not outline.get("regions") and all(
-                reference_only(page) or (m.id, page.number) in {
-                    (r.material_id, r.page) for r in outline["reference_pages"]}
-                for m, page in unit.pages.values()
-            ):
+            archived = {(r.material_id, r.page) for r in outline["reference_pages"]}
+            if not outline.get("regions") and all(reference_only(page) or (m.id, page.number) in archived
+                                                   for m, page in unit.pages.values()):
                 raise ModelError("课件仅有资料说明，未找到可学习的正文。", 422)
             outline["atlas_world"] = outline_art(outline.pop("atlas_choices", None))
             nodes = [item for region in outline.get("regions", []) for item in region.get("nodes", [])]

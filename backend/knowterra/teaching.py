@@ -215,7 +215,7 @@ def apply_review(doubts, pages, answers):
             continue
         verified = {}
         for item in refs:
-            if not isinstance(item, dict) or type(item.get("page")) is not int:
+            if not isinstance(item, dict) or type(item.get("page")) is not int or not isinstance(item.get("quote"), str):
                 break
             k = str(item.get("material_id")), item["page"]
             quote = compact(str(item.get("quote", "")))

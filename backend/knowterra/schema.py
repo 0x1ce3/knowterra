@@ -511,6 +511,18 @@ class Edge(BaseModel):
     label: ShortText
     relation: Literal["prerequisite", "application", "parallel", "sequence", "related"] | None = None
 
+    @field_validator("relation", mode="before")
+    @classmethod
+    def keep_unknown_relations_nonblocking(cls, value):
+        # A model may describe a comparison or derivation with a new verb.
+        # Keep its label and endpoints without turning it into a hard dependency.
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("关系类型必须为文本")
+        name = value.strip().casefold()
+        return name if name in ("prerequisite", "application", "parallel", "sequence", "related") else "related"
+
 
 class ExplorationMap(BaseModel):
     id: Identifier

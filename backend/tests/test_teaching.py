@@ -35,6 +35,52 @@ def project(*nodes):
 
 
 class TeachingTests(unittest.TestCase):
+    def test_unfamiliar_relation_preserves_explanation_without_inventing_dependency(self):
+        from knowterra.schema import Edge
+        edge = Edge(source="a", target="b", label="两种表示的比较", relation="compare")
+        self.assertEqual((edge.relation, edge.label), ("related", "两种表示的比较"))
+        with self.assertRaises(ValueError):
+            Edge(source="a", target="b", label="比较", relation=[])
+
+    def test_legacy_mismatch_needs_independent_review_and_positive_pair(self):
+        ms = materials(*BOOK)
+        p = project(target("a","曲面的定向",1),target("b","另一个目标",2))
+        a = p._nodes_by_id()["a"]
+        a.summary = "光滑曲面边界方向服从右手系"
+        pages = source_index(ms)
+        self.assertTrue(binding(a,pages)[1])
+        self.assertEqual(list(classify(p,pages)),["a"])
+        a.source_refs[0].page = 2
+        self.assertFalse(binding(a,pages)[1])
+
+    def test_protected_lesson_is_only_a_proposal(self):
+        with TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "test.db", database_url="")
+            store.initialize()
+            p = project(target("intro", "课程导览", 1), target("topic", "原理", 2))
+            intro = p._nodes_by_id()["intro"]
+            intro.lesson = generation._source_review_lesson(intro, intro.source_refs, [COVER], "待复核")
+            intro.lesson.reviewed_by_teacher = True
+            pid = store.create_project(p, materials(COVER, "原理及其应用"))
+            previous = store.get_project(pid)["definition"]
+            result = repair(store, pid, apply=True)
+            self.assertEqual(result["protected"], ["intro"])
+            self.assertEqual(store.get_project(pid)["definition"], previous)
+
+    def test_model_may_reference_its_own_node_table_without_losing_targets(self):
+        ms = materials("原文：当地简报报道了一个事件。", "研讨：怎样区分结论与事实？")
+        data = project(target("a", "原文证据", 1), target("b", "辨析主张", 2)).model_dump()
+        data["nodes"] = data["regions"][0]["nodes"]
+        data["regions"][0]["nodes"] = ["b", "a"]
+        with patch.object(model, "complete", return_value=json.dumps(data)) as call:
+            result = model.generate_project(model.Settings(), ms)
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual(list(result._nodes_by_id()), ["b", "a"])
+        for bad in (["a"], ["a","a"], ["a","c"]):
+            data["regions"][0]["nodes"] = bad
+            with self.assertRaises(ValueError):
+                model._resolve_node_table(json.loads(json.dumps(data)))
+
     def test_math_escape_preserves_structure_and_rejects_truncation(self):
         raw = r'{"claim":"A\{0\}","other":"a\\b"}'
         self.assertEqual(model._read_outline(raw), dict(claim=r"A\{0\}", other=r"a\b"))
