@@ -399,7 +399,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
         {notice && <p role="status" className="text-sm">{notice}</p>}
         <Tabs value={tab} onValueChange={value => setTab(value as View)} className="min-w-0">
           <TabsList className={project.format==='custom'
-            ? 'grid h-auto w-full grid-cols-2 sm:w-fit sm:grid-cols-4'
+            ? 'grid min-h-16 w-full grid-cols-2 gap-y-1 sm:min-h-9 sm:w-fit sm:grid-cols-4'
             : 'grid h-auto w-full grid-cols-3 sm:w-fit'} aria-label="教师工作台视图">
             <TabsTrigger value="heatmap" className="min-w-0 text-xs sm:text-sm">班级热力图</TabsTrigger>
             <TabsTrigger value="signals" className="min-w-0 text-xs sm:text-sm">预警与错因</TabsTrigger>
