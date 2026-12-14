@@ -1948,8 +1948,11 @@ def _generate_lesson(
     on_page_ready: Callable[[LessonPage, int, int], None] | None = None,
     chapter_context: ChapterContext | None = None,
 ) -> Lesson:
-    extraction_settings = replace(settings, stream=True, disable_thinking=True) if supports_maas_lesson_streaming(settings) else settings
-    composition_settings = extraction_settings
+    composition_settings = replace(settings, stream=True, disable_thinking=True) if supports_maas_lesson_streaming(settings) else settings
+    # Reconsider the original evidence for ambiguous, multi-source tasks.
+    extraction_settings = (replace(composition_settings, disable_thinking=False)
+                           if node.teaching_role == "lesson" and len(node.source_refs) > 1
+                           and not node.anchor else composition_settings)
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     evidence = []
     snippets = {}

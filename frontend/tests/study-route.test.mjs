@@ -4,6 +4,15 @@ import { studyOrder, reward, directions, courseIndex, progressFor, routeSteps, m
 
 const edge = (source, target, label='先修') => ({source,target,label})
 const chain = [edge('a','b'),edge('b','c')]
+test('a late standalone theory does not preempt the opening island',()=>{
+  const nodes=['theory','example','later'].map(id=>({id,title:id,teaching_role:'lesson'}))
+  const root={id:'root',title:'课',node_ids:['later'],children:[
+    {id:'first',title:'节',node_ids:['theory','example'],children:[]}]}
+  const index=courseIndex(root,nodes)
+  assert.deepEqual(routeSteps(index,[],{}).pending,['theory','example','later'])
+  assert.deepEqual(routeSteps(index,[edge('later','theory'),edge('theory','example')],{}).pending,
+    ['later','theory','example'])
+})
 test('teachable sections survive, pure references and unresolved targets stay off the route', () => {
   const nodes = [
     {id:'cover',title:'封面',level:'leaf',teaching_role:'reference'},

@@ -862,6 +862,21 @@ def _apply_source_patch(original, patch, missing):
     return outline
 
 
+def _read_outline(content):
+    """Escape only bare mathematical backslashes rejected by the JSON parser."""
+    try:
+        return decode_object(content)
+    except json.JSONDecodeError as error:
+        if not error.msg.startswith("Invalid \\escape"):
+            raise
+        # Preserve already escaped strings, quotes, tabs and Unicode. Never
+        # guess missing values, structural delimiters or truncated replies.
+        fixed = re.sub(r'(?<!\\)\\(?=[{}()\[\]∈∪∩])', lambda _: "\\\\", content)
+        if fixed == content:
+            raise
+        return decode_object(fixed)
+
+
 def _request_outline(
     settings: Settings, messages: list[dict], index_map: dict[int, tuple[MaterialRecord, SourcePage]],
     *, unit: Unit, per_file: bool = False,
@@ -870,6 +885,13 @@ def _request_outline(
     # material binding or the merged project containing other chapters.
     key = None
     cached = None
+    if len(unit.pages) >= 18:
+        messages = [*messages, {"role": "user", "content": (
+            "完整保留各独立知识目标与来源。为减少长课等待，输出单行紧凑JSON，勿缩进。"
+            "使用简短ID，无上级、无目录时可省略parent_id、headings。level=leaf可省略level，保留teaching_role。"
+            "每个目标保留最短可核原文短引，摘要只写必要条件、方法和子目标，避免重复整条公式。"
+            "教学原因和边标签用短语。集合差用∖，禁止未转义的反斜杠。"
+        )}]
     if per_file and settings.configured:
         key = sha256(json.dumps([settings.url, settings.model, messages], sort_keys=True).encode()).digest()
         cached = settings.chapters.get(key)
@@ -883,7 +905,7 @@ def _request_outline(
             sleep(5)
             continue
         try:
-            outline = decode_object(response)
+            outline = _read_outline(response)
             if correction:
                 if "regions" in outline:
                     raise ValueError("补图不可覆盖已核对的章节")
@@ -1394,7 +1416,14 @@ def generate_project(
         raise ModelError("未找到可建图的课程内容。", 422)
     if len(units) > MAX_PROJECT_REGIONS:
         raise ModelError("原章数量超过工程容量，请按知识域分别导入。", 422)
-    if len(units) > 1 or len(materials) > 1:
+    # For short, unsectioned sets let one course designer see the originals
+    # together. Never reconstruct cross-file context from an isolated slide.
+    joint = (supports_maas_lesson_streaming(settings) and 1 < len(materials) <= 3
+             and len(index_map) <= 24 and sum(len(p.text) for _, p in index_map.values()) <= 14_000
+             and all(not u.header and not u.section_titles for u in units))
+    if joint:
+        units = [Unit(None, index_map)]
+    if not joint and (len(units) > 1 or len(materials) > 1):
         if len(materials) >= MAX_PROJECT_REGIONS:
             raise ModelError(f"多课件最多支持 {MAX_PROJECT_REGIONS - 1} 份，需保留一个课程总览区域。", 422)
         definition = _generate_course_outline(outline_settings, units, project_title)
@@ -1402,6 +1431,13 @@ def generate_project(
         title_hint = f"期望工程名称：{project_title}\n" if project_title else ""
         material_summary = "\n".join([*headers, guide(units[0])])
         context, _, _ = _file_outline_context(index_map, full=True)
+        if joint:
+            material_summary += (
+                "\n结合各份正文设计一门课。先找明确讲次与引用，不依赖上传顺序。"
+                "前讲的提及只能作线索，请把定义挂到实际解释页。相同目标合并保留出处，"
+                "主题独立则保留并列，按学习次序排列节点。只用全局[来源 N]引用。")
+            ids = {m.id: i for i, m in enumerate(materials, 1)}
+            context = "\n\n".join(f"[来源 {k}]\n资料 {ids[m.id]}\n{p.text}" for k, (m, p) in index_map.items())
         definition = _request_outline(outline_settings, [
             {"role": "system", "content": WORLD_INSTRUCTIONS},
             {"role": "user", "content": f"{title_hint}资料列表：\n{material_summary}\n\n{context}"},

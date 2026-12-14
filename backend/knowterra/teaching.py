@@ -43,7 +43,7 @@ def reference_only(page):
     stamp = re.search(r"(?:19|20)\d\d\s*(?:年|[./-]\d+|$)|学年|学期", text)
     return bool(len(lines) <= 7 and len(text) < 165 and signature and
                 (stamp or re.search(r"授课教师|主讲|任课教师", text)) and
-                not re.search(r"[。；]", text))
+                not re.search(r"[。；]|[:：].{12,}", text))
 
 
 def archival_decisions(proposals, index):

@@ -90,6 +90,12 @@ export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]) {
     return scope
   }
   const ids=visit(root,[]).targets
+  // A newly teachable parent or a standalone crystal must not jump ahead
+  // simply because the spatial traversal visits root-level IDs first.
+  if(nodes.some(n=>n.teaching_role)) {
+    const position=new Map(nodes.map((n,i)=>[n.id,i]))
+    ids.sort((a,b)=>position.get(a)!-position.get(b)!)
+  }
   return {ids,scopes,paths}
 }
 

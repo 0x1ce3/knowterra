@@ -35,6 +35,25 @@ def project(*nodes):
 
 
 class TeachingTests(unittest.TestCase):
+    def test_math_escape_preserves_structure_and_rejects_truncation(self):
+        raw = r'{"claim":"A\{0\}","other":"a\\b"}'
+        self.assertEqual(model._read_outline(raw), dict(claim=r"A\{0\}", other=r"a\b"))
+        with self.assertRaises(ValueError):
+            model._read_outline(raw[:-1])
+
+    def test_short_joint_import_preserves_same_number_across_files(self):
+        ms = materials("进阶应用：依据定义计算结果。") + materials("基础定义：原始输入与结果的关系。")
+        ms[1] = MaterialRecord("second", "first.pdf", "pdf", ms[1].pages)
+        data = project(target("a", "基础定义", 2), target("b", "进阶应用", 1)).model_dump()
+        data["edges"] = [dict(source="a", target="b", relation="prerequisite", label="依据定义")]
+        cfg = model.Settings(model="deepseek-v4.1-flash-1017", url="https://api.modelarts-maas.com/openai/v1")
+        with patch.object(model, "complete", return_value=json.dumps(data)) as call:
+            built = model.generate_project(cfg, ms)
+        self.assertEqual(call.call_count, 1)
+        self.assertEqual([(r.material_id, r.page) for n in built._nodes_by_id().values()
+                          for r in n.source_refs], [("second", 1), ("m", 1)])
+        self.assertEqual(built.edges[0].relation, "prerequisite")
+
     def test_unfamiliar_workshop_credits_and_mixed_intro(self):
         ms = materials("资料整理工作坊\n内部试讲版 · 林老师\n研修组 · 春季",
                        "同一访谈中，如何保留原句与解释的差异？", "致谢\n研修组志愿者")
