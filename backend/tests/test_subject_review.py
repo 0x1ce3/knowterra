@@ -150,3 +150,23 @@ class SubjectReview(unittest.TestCase):
             validate_quiz_verdicts(q, rows)
         with self.assertRaises(ValueError):
             OptionVerdict(correct=False, basis="甲"*241)
+
+    def test_conflicting_judgment_needs_a_new_blind_solution(self):
+        from knowterra import lesson_generation as gen
+        cfg = Settings(url="https://api.modelarts-maas.com/openai/v1", model="openpangu-2.1-pro")
+        body = "总次数相同，发生次数相同，则频率相等。"
+        draft = dict(question="两组都是六次中出现四次，频率如何？",
+                     options=["相等", "不等"], answer_index=0, review_page="rule",
+                     explanation="两个比值相同。", feedback=["分子与分母都对应相同。", "二者都是三分之二。"])
+        q = gen._read_practice_question(draft, {"rule":body}, semantic=True)
+        def reply(first, basis):
+            return json.dumps(dict(skill="概念辨析", evidence=body, in_scope=True,
+                              verdicts=[dict(correct=first,basis=basis), dict(correct=False,basis="比值完全相同")]))
+        bad = reply(False, "均为三分之二，故此项正确。")
+        good = reply(True, "均为三分之二。")
+        with patch.object(gen,"complete",side_effect=[bad,good]) as calls:
+            gen.verify_single_answer(cfg,q,body=body)
+            self.assertEqual(calls.call_count,2)
+            self.assertNotIn("answer_index",str(calls.call_args))
+        with patch.object(gen,"complete",side_effect=[bad,bad]), self.assertRaises(ValueError):
+            gen.verify_single_answer(cfg,q,body=body)

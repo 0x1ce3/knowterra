@@ -67,6 +67,17 @@ class RouteTests(TestCase):
             self.assertFalse(gate.verify_application(pages, SOURCES, "求和"))
             self.assertEqual(call.call_count,1)
 
+    def test_definition_repair_does_not_exhaust_demo_or_transfer(self):
+        gate = Verification(Settings(url="https://api.modelarts-maas.com/openai/v1", model="openpangu-2.1-pro"), GenerationStats(verification_calls=2), [])
+        demo = [screen(paragraph("只有分母相同才相等。"),kind="demo")]
+        transfer = [screen(paragraph("从三开始加二得到五。"),kind="transfer")]
+        with patch("knowterra.lesson_verification.conditions", side_effect=[["待核对"], ["待核对"]]), \
+                patch("knowterra.lesson_verification.complete",side_effect=[answer(), answer()]) as call:
+            self.assertFalse(gate.verify_application(demo, SOURCES, "求和"))
+            self.assertFalse(gate.verify_application(demo, SOURCES, "求和"))
+            self.assertTrue(gate.verify_application(transfer, SOURCES, "求和"))
+            self.assertEqual(call.call_count, 2)
+
     def test_every_assertion_needs_an_independent_check(self):
         page = screen(paragraph("只有分母相同才相等。只有分子不同才会改变。"), kind="formal")
         self.assertEqual(len(conditions([page])), 2)
