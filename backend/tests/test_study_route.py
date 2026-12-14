@@ -8,7 +8,7 @@ from unittest.mock import patch
 from knowterra.lesson_queue import LessonQueue
 from knowterra.lesson_generation import _writing_images, EvidenceFact
 from knowterra.lesson_script import _expand_proposal
-from knowterra.lesson_verification import Verification, categorical_claim
+from knowterra.lesson_verification import Verification, categorical_claim, checked_verdict, conditions
 from knowterra.model import Settings
 from knowterra.schema import Edge, GenerationStats, SourceRef
 from knowterra.store import Store
@@ -27,6 +27,16 @@ def graph():
 
 
 class RouteTests(TestCase):
+    def test_every_assertion_needs_an_independent_check(self):
+        page = screen(paragraph("只有分母相同才相等。只有分子不同才会改变。"), kind="formal")
+        self.assertEqual(len(conditions([page])), 2)
+        valid = dict(case="取相等的两个正整数", result="代回后满足全部条件", supported=True)
+        for checks in ([], [valid], [valid, dict(valid, supported=False)], [valid, dict(valid, case="")]):
+            with self.assertRaises(ValueError):
+                checked_verdict(json.dumps(dict(json.loads(answer()), checks=checks)), 2)
+        data = dict(json.loads(answer()), checks=[valid, dict(valid, case="取不同的两个正整数")])
+        self.assertEqual(checked_verdict(json.dumps(data), 2).decision, "pass")
+
     def test_short_heading_preserves_definition_but_not_incidental_mentions(self):
         for original, expected in [("向量场\n与路径的选择无关的场满足上述条件。", [1, 2]),
                                    ("下一讲讨论向量场\n其余内容留给第二部分介绍。", [2])]:

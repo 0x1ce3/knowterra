@@ -9,7 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from hashlib import sha256
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic, sleep
 from typing import Literal
 
@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d12", "checks-d9", "practice-d11")
+LESSON_VERSIONS = ("script-d5", "pages-d13", "checks-d10", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -849,7 +849,10 @@ def generate_page(
     chapter_context: ChapterContext | None = None,
     image_hooks: dict[tuple[str, int], CourseImageHook] | None = None,
     teaching: TeachingPlan | None = None,
+    throttled: Event | None = None,
 ) -> LessonPage:
+    if throttled is not None and throttled.is_set():
+        return placeholder_page(beat.action, number, beat.source_refs, "服务限流，等待续写", node, goal=script.claim)
     neighbor_claims = neighbor_claims or {}
     prompt = "\n".join((_PAGE_FORMAT, LEVEL_GUIDANCE[node.level], PAGE_PLAYBOOKS[beat.action]))
     prompt += reading_guidance(beat.action, facts, sources, has_intuition=any(
@@ -1048,6 +1051,9 @@ def generate_page(
             if error.status == 429 and attempt == 0:
                 sleep(5)
                 continue
+            if error.status == 429 and throttled is not None:
+                throttled.set()
+                review_flags.append(f"第 {number} 页服务限流，暂停本节后续写作，保留已完成页面。")
             if error.status not in {503, 504} or budget_rewrite_used:
                 break
         except (ValueError, TypeError) as error:
@@ -1651,6 +1657,7 @@ def _generate_scripted_lesson(
     previous_summary = None
     room = _LESSON_PAGE_LIMITS[node.level][1] - len(script.beats)
     previous = {p.id: p for p in node.lesson.pages} if resume else {}
+    throttled = Event()
     for number, beat in enumerate(script.beats, 1):
         pid = f"{beat.action}-{number}"
         saved = [previous[key] for key in (pid, continuation_page_id(pid)) if key in previous]
@@ -1672,6 +1679,7 @@ def _generate_scripted_lesson(
                 snippets={key: snippets[key] for key in refs}, images=page_images,
                 neighbors=neighbors, prior=pages, review_flags=review_flags, stats=stats, neighbor_claims=neighbor_claims,
                 split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context, teaching=teaching,
+                throttled=throttled,
                 image_hooks=image_hooks,
             )
             # Review the complete beat before preview, including any continuation.

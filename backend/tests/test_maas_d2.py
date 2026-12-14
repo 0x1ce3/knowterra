@@ -50,10 +50,17 @@ class LiveRegressions(TestCase):
         busy = model.ModelError("busy", 429)
         for second in (busy, draft):
             stats = gen.LessonGenerationStats()
+            throttled = gen.Event()
             with patch.object(gen, "sleep") as wait, patch.object(gen, "complete", side_effect=[busy, second]) as call:
                 page = gen.generate_page(model.Settings(), n, script, beat, None, number=1, sources=[],
                     facts=[], snippets={("slides", 3): "位置编号可用整数表示。"}, images={}, neighbors={},
-                    prior=[], review_flags=[], stats=stats)
+                    prior=[], review_flags=[], stats=stats, throttled=throttled)
+                self.assertEqual(throttled.is_set(), second is busy)
+                if throttled.is_set():
+                    later = gen.generate_page(model.Settings(), n, script, beat, None, number=2, sources=[],
+                        facts=[], snippets={}, images={}, neighbors={}, prior=[page], review_flags=[],
+                        stats=stats, throttled=throttled)
+                    self.assertTrue(later.placeholder)
             wait.assert_called_once_with(5)
             self.assertEqual(call.call_count, 2)
             self.assertEqual(call.call_args_list[0], call.call_args_list[1])
