@@ -76,8 +76,11 @@ def conditions(screens):
         # Do not spend a page review on a rejected misconception or a reading instruction.
         text = re.sub(r"(?:并非|不是|不一定|不能默认|不能一律|不能认为|不是说|并不|未必|不必)"
                       r"[^，；。！？\n]{0,10}?(?:必然|必须|一律|一定会)|不能一律|当成了?[「“]必然", "", sentence)
-        if text.strip("。？！ ") in {"检验必要条件", "必要条件", "充分条件与必要条件"}:
+        if re.fullmatch(r"(?:检验|判断|辨析|识别)?(?:充分条件与)?必要条件[。？]?", text.strip()):
             return False
+        # A proposition under explicit challenge is not an assertion by the teacher.
+        text = re.sub(r"(?:检验|反驳|质疑|若认定|如果认定|误以为|错误地认为)"
+                      r"[「“][^」”\n]{1,64}[」”](?:或[「“][^」”\n]{1,64}[」”])?", "", text)
         return re.search(strong, text)
     return list(dict.fromkeys(claim for screen in screens for _, text in prose(screen)
                               for sentence in re.split(r"(?<=[。！？\n])", text)
@@ -279,9 +282,14 @@ class Verification:
             try:
                 payload = dict(goal=goal, sources=material, example=[dict(prose(s)) for s in screens])
                 if claims:
-                    # Avoid priming the reviewer with the author's argument for the disputed claim.
+                    # Keep the problem data for references to an earlier example.
                     payload = {"sources": material, "教学目标（仅辅助理解任务，不作证明）": goal,
                                "断言条数": len(claims), "待证断言": [proof_task(s) for s in claims]}
+                    if any(re.search(r"上述|该例|材料|第.{1,3}[份组项]|例[子题]|判[错断]|作答", c) for c in claims):
+                        payload["页内情境（待核，不可作证据）"] = [dict(prose(s)) for s in screens]
+                        check += ("虚构例题可以提供新输入，不必在课件中出现同一例子。只用原文规则独立验证例题。"
+                                  "把学生如何作答与客观结论分开。例如本题要求先标注再比较，是操作步骤。"
+                                  "只有在断言对象本身必须满足某条件、或声称其他解法均无效时，才要求证明必要性。")
                 # Give the reviewer verbatim anchors for OCR-heavy pages, without
                 # accepting a paraphrase or a short generic connective as evidence.
                 payload["可选原文短引"] = list(dict.fromkeys(

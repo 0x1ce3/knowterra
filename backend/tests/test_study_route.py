@@ -32,9 +32,12 @@ class RouteTests(TestCase):
             claims = conditions([screen(paragraph(sentence),kind="close")])
             self.assertEqual(len(claims),2)
             self.assertFalse(any("或" in c for c in claims))
-        for advice in ("只有一个日期时，要看它修饰的是哪件事。", "检验必要条件"):
+        for advice in ("只有一个日期时，要看它修饰的是哪件事。", "检验必要条件",
+                       "用两个实例检验“两者必然相同”或“两者必然不同”的预设。",
+                       "如果认定“两者必然不同”，第一份就会判错。"):
             self.assertFalse(conditions([screen(paragraph(advice),kind="close")]))
-        for rule in ("只有一个日期时，必须指事件日期。", "只有一个日期才能登记。"):
+        for rule in ("只有一个日期时，必须指事件日期。", "只有一个日期才能登记。",
+                     "反驳“两者必然不同”后，就能得出两者必然相同。", "实际两者必然不同。"):
             self.assertTrue(conditions([screen(paragraph(rule),kind="close")]))
         note = "分母为零或者超出范围，须检查定义。"
         self.assertFalse(conditions([screen(paragraph(note),kind="close")]))
