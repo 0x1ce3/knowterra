@@ -81,6 +81,8 @@ For changes affecting the interactive world, compare the same course, viewport a
 
 At the end of every task, briefly evaluate the result against the user's goal. State what was delivered, what remains incomplete or falls short, and what has and has not been verified. Distinguish offline fixtures from live results. If no known gaps remain, say so within the scope of the checks performed.
 
+Own follow-through on known issues. Fix what fits the current task. Record unresolved issues in the project plan with the affected behavior, a named follow-up stage and a concrete verification criterion. Review these entries when starting that stage, and close them only with evidence. Preserve autonomous on-demand generation and track coverage, explanation quality and latency together.
+
 ## Git Workflow
 
 - Active initial v1 development is currently consolidated on `main`.
