@@ -397,6 +397,8 @@ class Store:
                 db.execute("BEGIN IMMEDIATE")
                 if "learner_id" not in self._table_columns(db, "lesson_attempts"):
                     db.execute("ALTER TABLE lesson_attempts ADD COLUMN learner_id TEXT NOT NULL DEFAULT 'default'")
+                if "learner_id" not in self._table_columns(db, "chat_sessions"):
+                    db.execute("ALTER TABLE chat_sessions ADD COLUMN learner_id TEXT NOT NULL DEFAULT 'default'")
                 job_columns = self._table_columns(db, "lesson_jobs")
                 if "retries" not in job_columns:
                     db.execute("ALTER TABLE lesson_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
@@ -411,6 +413,7 @@ class Store:
                 db.execute("ALTER TABLE lesson_jobs ADD COLUMN IF NOT EXISTS after_node TEXT")
                 db.execute("ALTER TABLE lesson_jobs ADD COLUMN IF NOT EXISTS reading INTEGER NOT NULL DEFAULT 0")
                 db.execute("ALTER TABLE lesson_attempts ADD COLUMN IF NOT EXISTS learner_id TEXT NOT NULL DEFAULT 'default'")
+                db.execute("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS learner_id TEXT NOT NULL DEFAULT 'default'")
             db.execute("""CREATE INDEX IF NOT EXISTS lesson_attempts_by_learner
                           ON lesson_attempts(project_id, learner_id, node_id, set_index)""")
             example = _builtin_project(example_project())
@@ -976,7 +979,7 @@ class Store:
                     misconceptions.append(dict(row))
         return learner_count, progress, wrong_counts, misconceptions
 
-    def list_sessions(self, project_id: str):
+    def list_sessions(self, project_id: str, learner_id: str = "default"):
         with self.connection() as db:
             rows = db.execute("""
                 SELECT
@@ -987,18 +990,18 @@ class Store:
                     s.updated_at,
                     (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count
                 FROM chat_sessions s
-                WHERE s.project_id = ?
+                WHERE s.project_id = ? AND s.learner_id = ?
                 ORDER BY s.updated_at DESC, s.rowid DESC
-            """, (project_id,)).fetchall()
+            """, (project_id, learner_id)).fetchall()
             return [dict(row) for row in rows]
 
-    def create_session(self, project_id: str, title: str | None = None) -> dict:
+    def create_session(self, project_id: str, title: str | None = None, learner_id: str = "default") -> dict:
         session_id = uuid4().hex
         session_title = (title or "").strip()[:80] or "新对话"
         with self.connection() as db:
             db.execute(
-                "INSERT INTO chat_sessions (id, project_id, title) VALUES (?, ?, ?)",
-                (session_id, project_id, session_title),
+                "INSERT INTO chat_sessions (id, project_id, title, learner_id) VALUES (?, ?, ?, ?)",
+                (session_id, project_id, session_title, learner_id),
             )
             row = db.execute(
                 "SELECT id, project_id, title, created_at, updated_at, 0 AS message_count FROM chat_sessions WHERE id = ?",
@@ -1006,11 +1009,11 @@ class Store:
             ).fetchone()
             return dict(row)
 
-    def get_session(self, project_id: str, session_id: str):
+    def get_session(self, project_id: str, session_id: str, learner_id: str = "default"):
         with self.connection() as db:
             session = db.execute(
-                "SELECT id, project_id, title, created_at, updated_at FROM chat_sessions WHERE id = ? AND project_id = ?",
-                (session_id, project_id),
+                "SELECT id, project_id, title, created_at, updated_at FROM chat_sessions WHERE id = ? AND project_id = ? AND learner_id = ?",
+                (session_id, project_id, learner_id),
             ).fetchone()
             if session is None:
                 return None
@@ -1033,11 +1036,11 @@ class Store:
                 ],
             }
 
-    def rename_session(self, project_id: str, session_id: str, title: str) -> dict | None:
+    def rename_session(self, project_id: str, session_id: str, title: str, learner_id: str = "default") -> dict | None:
         with self.connection() as db:
             result = db.execute(
-                "UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?",
-                (title, session_id, project_id),
+                "UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND learner_id = ?",
+                (title, session_id, project_id, learner_id),
             )
             if result.rowcount != 1:
                 return None
@@ -1051,11 +1054,11 @@ class Store:
             ).fetchone()
             return dict(row)
 
-    def delete_session(self, project_id: str, session_id: str) -> bool:
+    def delete_session(self, project_id: str, session_id: str, learner_id: str = "default") -> bool:
         with self.connection() as db:
             result = db.execute(
-                "DELETE FROM chat_sessions WHERE id = ? AND project_id = ?",
-                (session_id, project_id),
+                "DELETE FROM chat_sessions WHERE id = ? AND project_id = ? AND learner_id = ?",
+                (session_id, project_id, learner_id),
             )
             return result.rowcount == 1
 
@@ -1067,20 +1070,23 @@ class Store:
         answer_text: str,
         node_id: str | None,
         citations: list[CitationRef],
+        learner_id: str = "default",
     ) -> dict:
         user_id = uuid4().hex
         assistant_id = uuid4().hex
-        citations_json = json.dumps([item.model_dump() for item in citations], ensure_ascii=False)
+        citations_json = json.dumps([item.model_dump(exclude_none=True) for item in citations], ensure_ascii=False)
         with self.connection() as db:
             count_row = db.execute(
                 "SELECT COUNT(*) AS cnt FROM chat_messages WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             session_row = db.execute(
-                "SELECT title FROM chat_sessions WHERE id = ? AND project_id = ?",
-                (session_id, project_id),
+                "SELECT title FROM chat_sessions WHERE id = ? AND project_id = ? AND learner_id = ?",
+                (session_id, project_id, learner_id),
             ).fetchone()
-            if count_row["cnt"] == 0 and session_row and session_row["title"] == "新对话":
+            if not session_row:
+                raise LookupError("对话已移除。")
+            if count_row["cnt"] == 0 and session_row["title"] == "新对话":
                 auto_title = question.strip().splitlines()[0][:24] or "新对话"
                 db.execute(
                     "UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",

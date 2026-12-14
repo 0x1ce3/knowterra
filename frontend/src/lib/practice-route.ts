@@ -27,3 +27,40 @@ export function feedbackDetails(item: PracticeFeedback) {
   }
   return details
 }
+
+interface PracticeDraft {
+  choices: number[]
+  retry: number[] | null
+}
+
+const drafts = new Map<string, string>()
+
+export function readDraft(scope: string | undefined, questions: { options: string[] }[]): PracticeDraft | null {
+  if (!scope) return null
+  const key = 'knowterra:practice:' + scope
+  let raw = drafts.get(key)
+  try { raw ??= sessionStorage.getItem(key) ?? undefined } catch { /* storage disabled */ }
+  if (!raw) return null
+  try {
+    const { choices, retry } = JSON.parse(raw)
+    if (!Array.isArray(choices) || choices.length !== questions.length ||
+        choices.some((v, i) => !Number.isInteger(v) || v < -1 || v >= questions[i].options.length)) return null
+    if (retry !== null && (!Array.isArray(retry) || !retry.length || new Set(retry).size !== retry.length ||
+        retry.some(i => !Number.isInteger(i) || i < 0 || i >= questions.length) ||
+        choices.some((v, i) => v < 0 && !retry.includes(i)))) return null
+    return { choices, retry }
+  } catch {
+    return null
+  }
+}
+
+export function saveDraft(scope: string | undefined, value: PracticeDraft | null) {
+  if (!scope) return
+  const key = 'knowterra:practice:' + scope
+  if (value) drafts.set(key, JSON.stringify(value))
+  else drafts.delete(key)
+  try {
+    if (value) sessionStorage.setItem(key, JSON.stringify(value))
+    else sessionStorage.removeItem(key)
+  } catch { /* fall back to tab memory */ }
+}

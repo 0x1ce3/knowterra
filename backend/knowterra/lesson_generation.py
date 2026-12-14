@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d19", "practice-d13")
+LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d19", "practice-d14")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1402,6 +1402,8 @@ def _repair_practice_question(
             verify_single_answer(settings, question, stats=stats,
                                  body=allowed_pages[question.review_page] if focus else None, passed=passed,
                                  transfer_slot=semantic)
+            if semantic and focus == "情境迁移" and question.skill != focus:
+                raise ValueError("本题实际动作是" + question.skill + "。另选生活或生产环境，隐藏所用规则，改变推理任务。")
             return question
         except ValueError as error:
             if stats:
@@ -1470,6 +1472,30 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
             "主张": goal, "可回跳讲解": allowed_pages, "建议能力": skills,
         }, ensure_ascii=False, separators=(",", ":"))},
     ]
+    def parallel_draft():
+        # Give application design a separate context. Ordinary questions cannot
+        # anchor the model on the preceding example, answer pattern or symbols.
+        def author(task):
+            sheet = {"主张": goal, "可回跳讲解": allowed_pages}
+            reply = _practice_call(_quiz_settings(practice_settings, tier="strong"), [
+                {"role": "system", "content": task + _PRACTICE_FORMAT},
+                {"role": "user", "content": json.dumps(sheet, ensure_ascii=False)},
+            ], stats, "assembly")
+            return decode_object(reply)
+
+        ordinary = (
+            '出三道短小的单选题，返回 {"questions":[题1,题2,题3]}。题一概念辨析，'
+            "题二给一个具体错误步骤让学生诊断错因，题三改变一项条件让学生预测结果。"
+            "每题选一个不同的小目标。优先选择能按本页一步核实的问题，避免复杂积分或多项条件。"
+            "检查每题三个选项不等价，严格只有一个正确项。"
+        )
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            extra = pool.submit(author, _TRANSFER_TASK + "只返回单个题目JSON对象。")
+            regular = author(ordinary).get("questions")
+            if not isinstance(regular, list) or len(regular) != 3:
+                raise ValueError("基础组需三道题。")
+            return {"practice": [regular[:2], [regular[2], extra.result()]]}
+
     reviewed = set()
 
     def subject_check(flat):
@@ -1490,7 +1516,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
         if attempt:
             record_assembly_retry(stats)
         try:
-            reply = decode_object(_practice_call(
+            reply = parallel_draft() if use_streaming and not replacement else decode_object(_practice_call(
                 _quiz_settings(replace(practice_settings, review_timeout=min(settings.review_timeout or 90, 90)),
                                tier="strong"), messages, stats, "assembly",
             ))
@@ -1515,7 +1541,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                 raise ValueError("应生成两组测验，每组两题。")
             group_sizes = [len(group) for group in practice]
             validate_stems(item.get("question") for group in practice for item in group if isinstance(item, dict))
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with ThreadPoolExecutor(max_workers=3) as pool:
                 futures = [
                     pool.submit(_repair_practice_question, practice_settings, draft, goal, allowed_pages, stats,
                                 focus=skills[i][j], passed=passed)

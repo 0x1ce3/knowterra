@@ -677,6 +677,8 @@ class SourcePage(BaseModel):
 
 
 class CitationRef(BaseModel):
+    quote: str | None = None
+    lesson_page_id: Identifier | None = None
     material_id: Identifier
     filename: str
     format: Literal["example", "pdf", "pptx"]

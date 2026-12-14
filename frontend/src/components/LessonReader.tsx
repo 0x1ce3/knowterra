@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { continuation } from '@/lib/study-route'
-import { corrections, feedbackDetails, practiceStart } from '@/lib/practice-route'
+import { corrections, feedbackDetails, practiceStart, readDraft, saveDraft } from '@/lib/practice-route'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -290,7 +290,6 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   const [set, setSet] = useState(() => Math.min(count - 1, practiceStart(assessment)))
   const top = useRef<HTMLElement>(null)
   const [reload, setReload] = useState(0)
-  const drafts = useRef(new Map<number, { choices: number[]; retry: number[] | null }>())
   function moveTo(index?: number) {
     requestAnimationFrame(() => {
       const target = index === undefined ? top.current : top.current?.querySelector<HTMLElement>(`[data-trial="${index}"]`)
@@ -312,7 +311,7 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
     setError('')
     api.practice(projectId, nodeId, set).then(next => {
       if (!active) return
-      const draft = drafts.current.get(set)
+      const draft = readDraft(next.draft_key, next.questions)
       setData(draft ? { ...next, result: null } : next)
       setRetryOnly(draft?.retry ?? null)
       setChoices(draft?.choices ?? next.result?.map(item => item.selected_option) ?? next.questions.map(() => -1))
@@ -320,9 +319,14 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
     return () => { active = false }
   }, [projectId, nodeId, set, reload])
 
+  useEffect(() => {
+    if (data && !data.result && (retryOnly || choices.some(v => v >= 0))) {
+      saveDraft(data.draft_key, { choices, retry: retryOnly })
+    }
+  }, [data, choices, retryOnly])
+
   function changeSet(next: number) {
     if (next === set || busy) return
-    if (data && !data.result) drafts.current.set(set, { choices, retry: retryOnly })
     setData(null)
     setSet(next)
     moveTo()
@@ -335,7 +339,7 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
     setError('')
     try {
       const response = await api.submitPractice(projectId, nodeId, set, choices, [...visited])
-      drafts.current.delete(set)
+      saveDraft(data.draft_key, null)
       setRetryOnly(null)
       setData({ ...data, result: response.result })
       onProgress(projectId, nodeId, response.progress)
@@ -527,7 +531,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
 
   const activePage = activeTab === 'lab' ? lesson.pages.find(item => item.id === activeLab) : page
   useLayoutEffect(() => {
-    onReadingPageChange?.(activePage && !preview ? { id: activePage.id, claim: activePage.claim } : null)
+    onReadingPageChange?.(activePage && !preview ? { id: activePage.id, title: activePage.title, claim: activePage.claim } : null)
     return () => onReadingPageChange?.(null)
   }, [activePage, preview, onReadingPageChange])
 
@@ -733,7 +737,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
             visited={visited} pages={lesson.pages} onRelated={onRelated}
             onAsk={onAsk && ((question, reviewPage) => {
               const target = lesson.pages[reviewIndex(lesson.pages, reviewPage)]
-              onAsk(question, target ? { id: target.id, claim: target.claim } : null)
+              onAsk(question, target ? { id: target.id, title: target.title, claim: target.claim } : null)
             })} onResult={(results, progress) => {
               if (progress.assessment && !progress.mastered) {
                 const { review_page, review_hint } = progress.assessment

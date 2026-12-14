@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { corrections, feedbackDetails, practiceStart, newMastery } from '../src/lib/practice-route.ts'
+import { corrections, feedbackDetails, practiceStart, newMastery, readDraft, saveDraft } from '../src/lib/practice-route.ts'
 
 test('resume missed groups before new ones and preserve correct answers on correction', () => {
   assert.equal(practiceStart({group_states:['unseen','review']}),1)
@@ -18,4 +18,15 @@ test('viewing, recorrecting and revisiting never repeat mastery rewards', () => 
   assert.equal(newMastery({mastered:false},{mastered:true,historical_mastered:true}),true)
   assert.equal(newMastery({mastered:false,historical_mastered:true},{mastered:true}),false)
   assert.equal(newMastery({mastered:true},{mastered:true}),false)
+})
+
+test('drafts stay local to learner and revision and clear on submission', () => {
+  const q = [{options:['a','b']}, {options:['c','d']}]
+  const draft = {choices:[1,-1],retry:[1]}
+  saveDraft('one',draft)
+  assert.deepEqual(readDraft('one',q),draft)
+  assert.equal(readDraft('two',q),null)
+  assert.equal(readDraft('one',q.slice(1)),null)
+  saveDraft('one',null)
+  assert.equal(readDraft('one',q),null)
 })

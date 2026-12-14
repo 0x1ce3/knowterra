@@ -99,13 +99,46 @@ class TutorAndExplorationAPITests(unittest.TestCase):
                 self.assertEqual(recent["selected_option_text"], "增大窗口")
                 self.assertEqual(recent["question"], lesson.practice[0][0].question)
                 self.assertEqual(recent["hint"], "拥塞时增大会推高在途量。")
-                self.assertNotIn("question", stale)
+                self.assertEqual(stale, {"stale": True, "review_page": "window"})
+                self.assertNotIn("旧版错因", supplied)
+                client.post(url, json={"node_id": "tcp", "page_id": "window", "question": "只给提示"})
+                self.assertIn("苏格拉底式引导", call.call_args.args[1][0]["content"])
+                self.assertEqual(client.post(url, json={"node_id": "tcp", "page_id": "gone", "question": "是什么"}).status_code, 409)
 
                 sid = client.post(sessions).json()["id"]
                 response = client.post(f"{sessions}/{sid}/messages", json={"node_id": "tcp", "question": "请给完整解析。"})
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertIn("直答模式", call.call_args.args[1][0]["content"])
                 self.assertIn("拥塞会增加排队", call.call_args.args[1][-1]["content"])
+
+    def test_sessions_are_learner_scoped(self):
+        pid = self.store.create_project(project([("region", [node("plain")])]), [material()])
+        with TestClient(create_app(self.settings)) as client:
+            base = f"/api/projects/{pid}/sessions"
+            url = base + "/" + client.post(base, headers={"X-Learner-Id": "a"}).json()["id"]
+            self.assertEqual(client.get(base).json(), [])
+            self.assertEqual(client.get(url).status_code, 404)
+            self.assertEqual(client.patch(url, json={"title": "改名"}).status_code, 404)
+            self.assertEqual(client.delete(url).status_code, 404)
+            self.assertEqual(client.post(url+"/messages", json={"question": "追问"}).status_code, 404)
+            self.assertEqual(client.get(url, headers={"X-Learner-Id": "a"}).status_code, 200)
+
+    def test_grounding_rejects_swapped_quotes_and_partial_support(self):
+        from backend.knowterra.model import _grounded_reply
+        one, two = material(), material()
+        two = MaterialRecord("other", "另一份.pdf", "pdf", two.pages)
+        windows = {1: "频度看出现样方数", 2: "密度看个体总数"}
+        refs = {1: (one, one.pages[0]), 2: (two, two.pages[0])}
+        points = [dict(text=text+"。", source=i, quote=text) for i, text in windows.items()]
+        def answer(rows):
+            return _grounded_reply({"points": rows}, refs, windows, {"id": "formal"})
+        good = answer(points)
+        self.assertEqual([r.material_id for r in good.citations], [one.id, two.id])
+        self.assertEqual(good.citations[0].lesson_page_id, "formal")
+        for change in [dict(source=1), dict(quote="编造出来"), dict(text="第一句。第二句。")]:
+            blocked = answer([points[0], dict(points[1], **change)])
+            self.assertFalse(blocked.citations)
+            self.assertIn("没有足够", blocked.text)
 
     def test_missing_and_invalid_pedagogy_records_do_not_prevent_tutoring(self):
         pid = self.store.create_project(project([("region", [node("plain")])]), [material()])

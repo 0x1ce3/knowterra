@@ -28,6 +28,8 @@ import { cn } from '@/lib/utils'
 interface TutorProps {
   project: Project
   selectedNodeId: string | null
+  following: boolean
+  onReturn: (node: string, page: string) => void
   selectedPage?: ReadingPageContext | null
   draftRequest?: { text: string } | null
   onSelectNodeId: (nodeId: string | null) => void
@@ -70,6 +72,8 @@ export function Tutor({
   project,
   selectedNodeId,
   selectedPage,
+  following,
+  onReturn,
   draftRequest,
   onSelectNodeId,
   canChat,
@@ -427,22 +431,28 @@ export function Tutor({
                   {!!message.citations?.length && (
                     <div className="flex flex-wrap gap-1.5">
                       {message.citations.map((cite, idx) => (
-                        <Button
-                          key={`${cite.material_id}-${cite.page}-${idx}`}
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() => onSource(cite.material_id, cite.page)}
-                        >
-                          <FileText className="size-3" />
-                          <span className="max-w-[160px] truncate">
-                            {singleMaterial
-                              ? sourceLabel(cite.format, cite.page)
-                              : `${cite.filename} · ${sourceLabel(cite.format, cite.page)}`}
-                          </span>
-                        </Button>
+                        <div key={idx} className="max-w-full space-y-1">
+                          {cite.quote && <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">〔{idx + 1}〕{cite.quote}</p>}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => onSource(cite.material_id, cite.page)}
+                          >
+                            <FileText className="size-3" />
+                            <span className="max-w-[160px] truncate">
+                              {singleMaterial
+                                ? sourceLabel(cite.format, cite.page)
+                                : `${cite.filename} · ${sourceLabel(cite.format, cite.page)}`}
+                            </span>
+                          </Button>
+                        </div>
                       ))}
                     </div>
+                  )}
+                  {message.node_id && message.citations?.[0]?.lesson_page_id && (
+                    <Button variant="secondary" size="xs"
+                      onClick={() => onReturn(message.node_id!, message.citations[0].lesson_page_id!)}>回到讲解</Button>
                   )}
                 </CardContent>
               </Card>
@@ -497,10 +507,10 @@ export function Tutor({
           </Select>
         </div>
 
-        {selectedPage?.claim && (
+        {selectedPage && (
           <div className="rounded-lg border border-indigo-200/80 border-l-4 border-l-indigo-600 bg-indigo-50/70 px-2.5 py-1.5 text-xs">
-            <p className="font-semibold text-indigo-900">当前关联页</p>
-            <p className="line-clamp-2 text-slate-700 wrap-anywhere" title={selectedPage.claim}>
+            <p className="font-semibold text-indigo-900">{following ? '跟随阅读' : '固定讲解页'} · {selectedPage.title}</p>
+            <p className="line-clamp-2 text-slate-700 wrap-anywhere" title={selectedPage.claim ?? undefined}>
               {selectedPage.claim}
             </p>
           </div>

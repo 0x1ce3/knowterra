@@ -108,6 +108,13 @@ def _request_learner(learner_id: str | None = None, x_learner_id: str | None = H
 def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | None,
                     learner_id: str = "default") -> dict:
     context = {}
+    current = next((p for p in node.lesson.pages if p.id == page_id and not p.placeholder), None) if node.lesson else None
+    if page_id and not current:
+        raise HTTPException(409, "该讲解页已更新或仍待核，请重新选择。")
+    if current:
+        from .lesson_practice import practice_page_content
+        context["reading"] = dict(id=current.id, title=current.title, text=practice_page_content(current)[:2200],
+                                  sources=[r.model_dump() for r in current.sources])
     cached = store.latest_lesson_evidence(project_id, node.id)
     if cached:
         try:
@@ -116,6 +123,8 @@ def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | No
             pass
         else:
             refs = {(ref.material_id, ref.page) for ref in node.source_refs}
+            if current and current.sources:
+                refs &= {(r.material_id, r.page) for r in current.sources}
             facts = [fact for fact in plan.facts if (fact.source.material_id, fact.source.page) in refs]
             if facts:
                 context.update(facts=[{"kind": fact.kind, "detail": fact.detail[:320],
@@ -146,7 +155,9 @@ def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | No
                 mistake["question"] = current.question
                 if type(selected_option) is int and 0 <= selected_option < len(current.options):
                     mistake["selected_option_text"] = current.options[selected_option]
-        if mistake:
+        if mistake and (not page_id or result.get("review_page") == page_id):
+            if "question" not in mistake:
+                mistake = {"stale": True, "review_page": result.get("review_page")}
             mistakes.append(mistake)
     if mistakes:
         context["recent_wrong_answers"] = mistakes
@@ -1135,6 +1146,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_practice(project_id: str, node_id: str, set_index: int, learner_id: str = Depends(_request_learner)):
         _, questions, revision = lesson_questions(definition_of(get_project_row(project_id)), node_id, set_index)
         return {
+            "draft_key": sha256(json.dumps([learner_id, project_id, node_id, set_index, revision,
+                                             [(q.question, q.options) for q in questions]]).encode()).hexdigest(),
             "questions": [question.model_dump(include={"question", "options", "review_page", "skill"}, exclude_none=True)
                           for question in questions],
             "result": store.lesson_attempt(project_id, node_id, set_index, revision, learner_id),
@@ -1179,35 +1192,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"progress": state, "correct": correct, "explanation": quiz.explanation if correct else ""}
 
     @app.get("/api/projects/{project_id}/sessions")
-    def list_sessions(project_id: str):
+    def list_sessions(project_id: str, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        return store.list_sessions(project_id)
+        return store.list_sessions(project_id, learner_id=learner_id)
 
     @app.post("/api/projects/{project_id}/sessions", status_code=201)
-    def create_session(project_id: str, request: CreateSessionRequest | None = None):
+    def create_session(project_id: str, request: CreateSessionRequest | None = None, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        return store.create_session(project_id, request.title if request else None)
+        return store.create_session(project_id, request.title if request else None, learner_id=learner_id)
 
     @app.get("/api/projects/{project_id}/sessions/{session_id}")
-    def get_session(project_id: str, session_id: str):
+    def get_session(project_id: str, session_id: str, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        session = store.get_session(project_id, session_id)
+        session = store.get_session(project_id, session_id, learner_id=learner_id)
         if session is None:
             raise HTTPException(404, "找不到这个对话会话。")
         return session
 
     @app.patch("/api/projects/{project_id}/sessions/{session_id}")
-    def rename_session(project_id: str, session_id: str, request: RenameSessionRequest):
+    def rename_session(project_id: str, session_id: str, request: RenameSessionRequest, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        updated = store.rename_session(project_id, session_id, request.title)
+        updated = store.rename_session(project_id, session_id, request.title, learner_id=learner_id)
         if updated is None:
             raise HTTPException(404, "找不到这个对话会话。")
         return updated
 
     @app.delete("/api/projects/{project_id}/sessions/{session_id}")
-    def delete_session(project_id: str, session_id: str):
+    def delete_session(project_id: str, session_id: str, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        if not store.delete_session(project_id, session_id):
+        if not store.delete_session(project_id, session_id, learner_id=learner_id):
             raise HTTPException(404, "找不到这个对话会话。")
         return {"deleted": True}
 
@@ -1215,17 +1228,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def send_message(project_id: str, session_id: str, request: SendMessageRequest,
                      learner_id: str = Depends(_request_learner)):
         row = get_project_row(project_id)
-        session = store.get_session(project_id, session_id)
+        session = store.get_session(project_id, session_id, learner_id=learner_id)
         if session is None:
             raise HTTPException(404, "找不到这个对话会话。")
         definition = definition_of(row)
         materials = store.list_material_records(project_id)
         node = None
+        if request.page_id and not request.node_id:
+            raise HTTPException(422, "指定讲解页时须选择课节。")
         if request.node_id:
             node, _ = get_node(definition, request.node_id)
             if not node.source_refs and materials:
                 node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
-        history = [ChatTurn(role=msg["role"], text=msg["text"][:2800]) for msg in session["messages"]]
+        history = [ChatTurn(role=msg["role"], text=msg["text"][:2800]) for msg in session["messages"]
+                   if msg["node_id"] == request.node_id]
         try:
             answer = tutor_answer(
                 project_settings(definition), definition.title, node, materials, request.question, history,
@@ -1240,6 +1256,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             answer.text,
             node.id if node else None,
             answer.citations,
+            learner_id=learner_id,
         )
 
     frontend = ROOT / "frontend" / "dist"

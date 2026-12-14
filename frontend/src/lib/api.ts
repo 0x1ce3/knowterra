@@ -146,6 +146,7 @@ export interface PracticeFeedback {
 }
 
 interface PracticeSet {
+  draft_key?: string
   questions: Array<{ question: string; options: string[]; review_page: string; skill?: string }>
   result: PracticeFeedback[] | null
 }
@@ -198,7 +199,7 @@ export interface ExplorationMap {
 export type LessonStatus = 'ready' | 'partial' | 'failed'
 export type LessonSource = 'scripted' | 'legacy' | 'builtin'
 export type QualityDimension = 'restate' | 'exemplify' | 'distinguish' | 'predict' | 'transfer'
-export type ReadingPageContext = Pick<LessonPage, 'id' | 'claim'>
+export type ReadingPageContext = Pick<LessonPage, 'id' | 'claim' | 'title'>
 
 export interface NodeHeatmapItem {
   first_pass_count?: number
@@ -415,6 +416,8 @@ export interface Citation {
 }
 
 export interface CitationRef {
+  quote?: string
+  lesson_page_id?: string
   material_id: string
   filename: string
   format: MaterialFormat

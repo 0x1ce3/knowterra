@@ -83,6 +83,7 @@ function KnowTerraShell() {
   const [service, setService] = useState<ServiceStatus | null>(null)
   const [openNodeId, setOpenNodeId] = useState<string | null>(null)
   const [followNode,setFollowNode] = useState<string>()
+  const [returnIndex, setReturnIndex] = useState(0)
   const [initialPageId, setInitialPageId] = useState<string | null>(null)
   const [readingPage, setReadingPage] = useState<ReadingPageContext | null>(null)
   const [teacherOpen, setTeacherOpen] = useState(false)
@@ -399,7 +400,7 @@ function KnowTerraShell() {
       )}
       {openEntry && (
         <DocumentFloatingViewer
-          key={openEntry.node.id}
+          key={openEntry.node.id + '/' + returnIndex}
           project={project}
           region={openEntry.region}
           regionIndex={openEntry.regionIndex}
@@ -597,6 +598,18 @@ function KnowTerraShell() {
                   project={project}
                   selectedNodeId={tutorNodeId}
                   draftRequest={tutorDraft}
+                  following={Boolean(tutorPage?.followReading && openNodeId === tutorNodeId && openEntry)}
+                  onReturn={(id, pageId) => {
+                    const region = project.regions.find(item => item.nodes.some(node => node.id === id))
+                    const node = region?.nodes.find(item => item.id === id)
+                    if (!region || !node?.lesson?.pages.some(page => page.id === pageId)) {
+                      setError('这页讲解已更新')
+                      return
+                    }
+                    changeTutorOpen(false)
+                    setReturnIndex(previous => previous + 1)
+                    openNodeCard(node, region, pageId)
+                  }}
                   selectedPage={tutorPage?.followReading && openNodeId === tutorNodeId && openEntry
                     ? readingPage : tutorPage?.page}
                   onSelectNodeId={nodeId => {
