@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d15", "checks-d16", "practice-d11")
+LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d17", "practice-d12")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -878,6 +878,7 @@ def generate_page(
         "沿用相邻节点符号和编号，若不同要解释原因。术语首次出现时用短句交代含义，类比要指出失效条件。"
         "多步变形逐步注明条件并代回核对，原材料互相矛盾时指出分歧，不补造结论。"
         "除去含参数的因子前先说明非零依据，未给非零条件就单独检查为零的情形。"
+        "类比须符合常识且保留原约束。检验恒等式的例子不能代替一般证明，假设须明确，逐分量实际求导后再代回。"
         "区分同一数值与各自为正。证明题写出关键等式和理由，逐题对应，避免把同页的其他题目混入本题。"
     )
     if "归一化" in script.claim and ("波函数" in script.claim or "ψ" in script.claim.lower()):
@@ -1304,6 +1305,8 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
                 raise ValueError("未提供有效的新情境映射。")
         if "mapping" in response:
             expected.add("mapping")
+    if require_mapping and response.get("skill") != "情境迁移" and response.get("mapping") is None:
+        response.pop("mapping", None)
     if set(response) != expected:
         raise ValueError("独立核题字段不完整或包含额外字段。")
     if calculated := explicit_preorder(question):
@@ -1458,6 +1461,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
     messages = [
         {"role": "system", "content": "为已经写完的微课生成 2 组迁移测验，每组 2 题。"
          "按建议能力和主张分配不同子目标。每组两种能力，两组合计至少三种，包含一道陌生场景迁移，不能仅换数字。"
+         "先算出答案，再安排干扰项。逐项代回，尤其核对方向、正负、定义域及等价表述。答案下标从零开始。"
          "每题必须独立可解且只有一个正确选项。把新情境所需条件写进题干，解法只用回看页已教内容。"
          "第二组末题必须遵守以下要求。" + _TRANSFER_TASK +
          "合适时混合数字、术语和动作类答案；题目本身决定答案的形式。"

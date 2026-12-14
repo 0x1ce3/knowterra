@@ -158,17 +158,19 @@ def _decode_attempt(raw: str):
 
 
 def tracks_transfer(lesson):
-    return bool(lesson and len(lesson.practice) > 1
-                and any(q.skill == "情境迁移" for group in lesson.practice for q in group))
+    # Legacy multi-group courses do not label skills, but still require every group.
+    return bool(lesson and len(lesson.practice) > 1)
 
 
 def _assessment(lesson, groups):
     """Each current group contributes one first and one latest response, regardless of order."""
     passed = first_passes = corrected = 0
     transfer, initial_transfer = [], []
+    group_states = []
     wrong = None
     for index, questions in enumerate(lesson.practice):
         first, latest = groups.get(index, ([], []))
+        group_states.append("unseen" if not latest else "passed" if all(a["correct"] for a in latest) else "review")
         passed += bool(latest) and all(a["correct"] for a in latest)
         first_passes += bool(first) and all(a["correct"] for a in first)
         corrected += sum(not a["correct"] and b["correct"] for a, b in zip(first, latest))
@@ -179,9 +181,10 @@ def _assessment(lesson, groups):
             if latest and not latest[i]["correct"] and wrong is None:
                 wrong = latest[i]
     def outcome(values):
-        return False if False in values else None if None in values else True
+        return False if False in values else None if not values or None in values else True
     return {
         "groups": len(lesson.practice), "attempted": len(groups), "passed": passed,
+        "group_states": group_states, "has_transfer": bool(transfer),
         "first_passes": first_passes, "corrected": corrected,
         "transfer": outcome(transfer), "first_transfer": outcome(initial_transfer),
         "mastered": passed == len(lesson.practice),

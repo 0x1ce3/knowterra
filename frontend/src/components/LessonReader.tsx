@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { continuation } from '@/lib/study-route'
+import { corrections, feedbackDetails, practiceStart } from '@/lib/practice-route'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -286,7 +287,17 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   onAsk?: (question: string, reviewPage: string) => void
   onResult: (result: NonNullable<Awaited<ReturnType<typeof api.practice>>["result"]>, progress: NodeProgress) => void
 }) {
-  const [set, setSet] = useState(0)
+  const [set, setSet] = useState(() => Math.min(count - 1, practiceStart(assessment)))
+  const top = useRef<HTMLElement>(null)
+  const [reload, setReload] = useState(0)
+  const drafts = useRef(new Map<number, { choices: number[]; retry: number[] | null }>())
+  function moveTo(index?: number) {
+    requestAnimationFrame(() => {
+      const target = index === undefined ? top.current : top.current?.querySelector<HTMLElement>(`[data-trial="${index}"]`)
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'start', behavior: 'instant' })
+    })
+  }
   const [data, setData] = useState<Awaited<ReturnType<typeof api.practice>> | null>(null)
   const [choices, setChoices] = useState<number[]>([])
   const [retryOnly, setRetryOnly] = useState<number[] | null>(null)
@@ -301,11 +312,21 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
     setError('')
     api.practice(projectId, nodeId, set).then(next => {
       if (!active) return
-      setData(next)
-      setChoices(next.result?.map(item => item.selected_option) ?? next.questions.map(() => -1))
+      const draft = drafts.current.get(set)
+      setData(draft ? { ...next, result: null } : next)
+      setRetryOnly(draft?.retry ?? null)
+      setChoices(draft?.choices ?? next.result?.map(item => item.selected_option) ?? next.questions.map(() => -1))
     }).catch(cause => { if (active) setError(errorText(cause)) })
     return () => { active = false }
-  }, [projectId, nodeId, set])
+  }, [projectId, nodeId, set, reload])
+
+  function changeSet(next: number) {
+    if (next === set || busy) return
+    if (data && !data.result) drafts.current.set(set, { choices, retry: retryOnly })
+    setData(null)
+    setSet(next)
+    moveTo()
+  }
 
   async function submit() {
     if (!data || submitPending.current) return
@@ -314,10 +335,13 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
     setError('')
     try {
       const response = await api.submitPractice(projectId, nodeId, set, choices, [...visited])
+      drafts.current.delete(set)
       setRetryOnly(null)
       setData({ ...data, result: response.result })
       onProgress(projectId, nodeId, response.progress)
       onResult(response.result, response.progress)
+      const wrong = response.result.findIndex(item => !item.correct)
+      moveTo(wrong < 0 ? undefined : wrong)
     } catch (cause) {
       setError(errorText(cause))
     } finally {
@@ -326,13 +350,42 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
     }
   }
 
+  const visible = retryOnly ?? data?.questions.map((_, i) => i) ?? []
+  const answered = visible.filter(i => choices[i] >= 0).length
+  const missed = data?.result?.flatMap((item, i) => item.correct ? [] : [i]) ?? []
+  const next = assessment?.group_states?.findIndex((state, i) => i !== set && state !== 'passed')
   return (
-    <section aria-label="独立测验" className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-xl font-semibold">测验 · 第 {set + 1} 组</h3>
-        {set > 0 && <Button variant="outline" size="sm" disabled={busy} onClick={() => setSet(set - 1)}>上一组</Button>}
-      </div>
-      {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+    <section ref={top} tabIndex={-1} aria-label="独立测验" className="space-y-4 outline-none">
+      <header className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xl font-semibold">{retryOnly ? '错题订正' : '独立试炼'}</h3>
+          {data && <span role="status" className="text-sm font-medium tabular-nums">
+            {data.result ? `答对 ${data.questions.length - missed.length}/${data.questions.length} 题` : `已答 ${answered}/${visible.length} 题`}
+          </span>}
+        </div>
+        {count > 1 && <nav aria-label="测验分组" className="flex flex-wrap gap-2">
+          {Array.from({ length: count }, (_, i) => {
+            const state = assessment?.group_states?.[i]
+            return <Button key={i} size="sm" variant={set === i ? 'default' : 'outline'} disabled={busy}
+              aria-current={set === i ? 'step' : undefined} onClick={() => changeSet(i)}>
+              第 {i + 1} 组{state === 'passed' ? ' · 通过' : state === 'review' ? ' · 待订正' : ''}
+            </Button>
+          })}
+        </nav>}
+        {assessment && assessment.attempted > 0 && <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={assessment.mastered ? 'default' : 'secondary'}>{assessment.mastered ? '已掌握' : `通过 ${assessment.passed}/${assessment.groups} 组`}</Badge>
+          <Badge variant="outline">首答通过 {assessment.first_passes} 组</Badge>
+          {assessment.corrected > 0 && <Badge variant="outline">已订正 {assessment.corrected} 题</Badge>}
+          {assessment.has_transfer !== false && <Badge variant="outline">{assessment.transfer === null ? '迁移未测' : !assessment.transfer ? '迁移待回学'
+            : assessment.first_transfer ? '迁移首答通过' : '迁移订正通过'}</Badge>}
+        </div>}
+        {missed.length > 0 && <nav aria-label="定位错题" className="flex flex-wrap items-center gap-2">
+          {missed.map(i => <Button size="sm" variant="outline" key={i} onClick={() => moveTo(i)}>错题 {i+1}</Button>)}
+        </nav>}
+      </header>
+      {error && <Alert variant="destructive"><AlertDescription>{error}
+        {!data && <Button variant="outline" size="sm" onClick={() => setReload(n => n + 1)}>重新载入</Button>}
+      </AlertDescription></Alert>}
       {!data && !error && <p role="status" className="text-sm text-muted-foreground">正在载入题目…</p>}
       {data && <>
         {data.questions.map((item, index) => {
@@ -340,7 +393,7 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
           const result = data.result?.[index]
           const source = pages.find(page => page.id === item.review_page)
           return (
-            <Card key={`${set}-${index}`} className="py-4">
+            <Card key={`${set}-${index}`} data-trial={index} tabIndex={-1} className="scroll-mt-3 py-4 outline-none">
               <CardContent className="space-y-3">
                 {item.skill && <Badge variant="outline">{item.skill}</Badge>}
                 <LessonText id={`prompt-${index}`} className="font-medium" text={`${index + 1}. ${item.question}`} />
@@ -369,17 +422,17 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
                   result.correct ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
                     : 'border-amber-200 bg-amber-50 text-amber-950')}>
                   <p><strong>{result.correct ? '答对了' : '答错了'}</strong> · 正确答案为「{item.options[result.answer_index]}」</p>
+                  {!result.correct && <LessonText className="font-medium" text={`你的选择 · ${item.options[result.selected_option]}`} />}
+                  {!result.correct && feedbackDetails(result).map(line => <LessonText text={line} key={line} />)}
                   <LessonText text={result.explanation} />
                   {result.evidence && <div className="space-y-1 border-l-2 pl-3">
                     <p className="font-medium">依据 · {source?.title}</p>
                     <LessonText text={result.evidence} />
                   </div>}
                   {!result.correct && <>
-                    {result.hint && <LessonText className="font-medium" text={result.hint} />}
-                    {result.supplement && <LessonText text={result.supplement} />}
                     <div className="flex flex-wrap gap-2">
                       {result.prerequisite && <Button variant="outline" size="sm" onClick={() => onRelated(result.prerequisite!)}>回顾先修课</Button>}
-                      <Button variant="outline" size="sm" onClick={() => onReview(result.review_page, result.hint || result.explanation)}>回到对应讲解</Button>
+                      <Button variant="outline" size="sm" onClick={() => onReview(result.review_page, result.hint || result.basis || result.explanation)}>回到对应讲解</Button>
                       {onAsk && <Button variant="outline" size="sm" onClick={() => onAsk(
                         `这道题是：${item.question} 我选了「${item.options[result.selected_option]}」。请结合课件，从我混淆的那一步讲起。`, result.review_page
                       )}>请助教讲这道错题</Button>}
@@ -392,22 +445,19 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
         })}
         {!data.result ? <Button disabled={busy || choices.some(choice => choice < 0)} onClick={() => void submit()}>{retryOnly ? '提交错题' : '提交这组测验'}</Button> : (
           <div className="flex flex-wrap items-center gap-2">
-            <p role="status" className="text-sm font-medium">答对 {data.result.filter(item => item.correct).length}/{data.questions.length} 题</p>
-            {assessment && <>
-              <Badge variant="outline">通过 {assessment.passed}/{assessment.groups} 组</Badge>
-              <Badge variant="outline">{assessment.transfer === null ? '迁移未测' : !assessment.transfer ? '迁移待回学'
-                : assessment.first_transfer ? '迁移首答通过' : '迁移订正通过'}</Badge>
-            </>}
-            {set + 1 < count && <Button onClick={() => setSet(set + 1)}>再来几道</Button>}
-            {data.result.some(item => !item.correct) && <Button variant="outline" onClick={() => {
-              const results = data.result!
-              setRetryOnly(results.flatMap((item, i) => item.correct ? [] : [i]))
-              setChoices(results.map(item => item.correct ? item.selected_option : -1))
+            {missed.length > 0 && <Button onClick={() => {
+              const retry = corrections(data.result!)
+              setRetryOnly(retry.indices)
+              setChoices(retry.choices)
               setData({ ...data, result: null })
+              moveTo()
             }}>重练错题</Button>}
+            {next !== undefined && next >= 0 && <Button variant={missed.length ? 'outline' : 'default'}
+              onClick={() => changeSet(next)}>前往第 {next+1} 组</Button>}
             <Button variant="outline" onClick={() => {
               setChoices(data.questions.map(() => -1))
               setData({ ...data, result: null })
+              moveTo()
             }}>重做本组</Button>
           </div>
         )}
@@ -593,7 +643,10 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
           <div className="flex min-w-0 flex-col gap-5 px-4 py-5 @lg/reader:p-7 @[80rem]/reader:px-10">
             {review?.state === 'review' && review.page === page.id && !page.placeholder && (
               <Alert className="border-amber-200 bg-amber-50 text-amber-950">
-                <AlertDescription className="text-amber-950">根据上次作答 · {review.hint}</AlertDescription>
+                <AlertDescription className="space-y-2 text-amber-950">
+                  <LessonText text={review.hint || '回看本题依据'} />
+                  {hasPractice && <Button variant="outline" size="sm" onClick={() => switchTab('practice')}>返回错题</Button>}
+                </AlertDescription>
               </Alert>
             )}
             {review?.state === 'passed' && experimentPages.length > 0 && !page.placeholder && !hasExperiment(page) && (

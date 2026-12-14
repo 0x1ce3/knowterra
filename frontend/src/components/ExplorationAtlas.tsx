@@ -1,4 +1,5 @@
 import { arrangePortals, portals, type Portal } from '@/lib/atlas-portals'
+import { newMastery } from '@/lib/practice-route'
 import { chooseRealm, themes } from '@/lib/realm-themes'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, Compass, MapPin, Navigation, Route } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
@@ -240,7 +241,11 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
       for (const [id, progress] of Object.entries(project.progress)) {
         const previous = previousProgress.current[id]
         const explored = Boolean(progress?.explored && !previous?.explored)
-        const mastered = Boolean(progress?.mastered && !previous?.mastered)
+        const mastered = newMastery(previous, progress)
+        if (!progress?.mastered && pendingGains.current.get(id)?.mastered) {
+          if (pendingGains.current.get(id)?.explored) pendingGains.current.set(id, { explored: true, mastered: false })
+          else pendingGains.current.delete(id)
+        }
         if (!explored && !mastered) continue
         const pending = pendingGains.current.get(id)
         pendingGains.current.set(id, {

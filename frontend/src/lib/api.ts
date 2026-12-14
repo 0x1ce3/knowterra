@@ -37,6 +37,8 @@ export interface NodeProgress {
     attempted: number
     passed: number
     first_passes: number
+    group_states?: Array<'passed' | 'review' | 'unseen'>
+    has_transfer?: boolean
     corrected: number
     transfer: boolean | null
     first_transfer: boolean | null

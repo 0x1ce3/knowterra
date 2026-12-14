@@ -32,6 +32,10 @@ class RouteTests(TestCase):
             claims = conditions([screen(paragraph(sentence),kind="close")])
             self.assertEqual(len(claims),2)
             self.assertFalse(any("或" in c for c in claims))
+        for advice in ("只有一个日期时，要看它修饰的是哪件事。", "检验必要条件"):
+            self.assertFalse(conditions([screen(paragraph(advice),kind="close")]))
+        for rule in ("只有一个日期时，必须指事件日期。", "只有一个日期才能登记。"):
+            self.assertTrue(conditions([screen(paragraph(rule),kind="close")]))
         note = "分母为零或者超出范围，须检查定义。"
         self.assertFalse(conditions([screen(paragraph(note),kind="close")]))
 

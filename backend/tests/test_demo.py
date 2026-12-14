@@ -354,7 +354,11 @@ class DemoTests(unittest.TestCase):
             self.assertFalse(result["progress"]["explored"])
             next_set = client.get(f"{practice}/1").json()
             self.assertNotEqual(first["questions"], next_set["questions"])
-            self.assertTrue(client.post(f"{practice}/1", json={"options": [1, 2, 0]}).json()["progress"]["mastered"])
+            mixed = client.post(f"{practice}/1", json={"options": [1, 2, 0]}).json()["progress"]
+            self.assertFalse(mixed["mastered"])
+            self.assertEqual(mixed["assessment"]["group_states"], ["review", "passed"])
+            self.assertIsNone(mixed["assessment"]["transfer"])
+            self.assertFalse(mixed["assessment"]["has_transfer"])
             self.assertEqual(client.get(f"{practice}/2").status_code, 404)
 
         with TestClient(create_app(Settings(database=self.database))) as client:
@@ -549,7 +553,9 @@ class DemoTests(unittest.TestCase):
                 )
             self.assertIsNone(client.get(f"{practice}/practice/0").json()["result"])
             self.assertTrue(client.get(f"{practice}/practice/1").json()["result"][0]["correct"])
-            self.assertTrue(client.get(base).json()["progress"]["rebuild-tree"]["mastered"])
+            reopened = client.get(base).json()["progress"]["rebuild-tree"]
+            self.assertTrue(reopened["historical_mastered"])
+            self.assertFalse(reopened["mastered"])
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("UPDATE progress SET explored = 0, mastered = 0 WHERE node_id = 'rebuild-tree'")
             self.assertEqual(len(client.get(f"{practice}/practice/1").json()["questions"]), 3)
