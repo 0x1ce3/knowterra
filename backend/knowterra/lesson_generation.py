@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d19", "practice-d14")
+LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d19", "practice-d15")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1292,6 +1292,8 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
             if transfer_slot:
                 lesson_transfer.validate_links(response["mapping"], question.question)
         except ValueError:
+            if transfer_slot:
+                raise
             # A mislabeled exercise may be valid. Reclassify blind, never invent
             # a skill to satisfy the mix and never count it as transfer.
             revised = [*messages, {"role": "user", "content": (
@@ -1384,7 +1386,10 @@ def _repair_practice_question(
                     record_assembly_retry(stats)
                 rewrite = attempt <= (1 if focus else 2)
                 action = "重写此题" if rewrite else "丢弃此题，补一道不同的新题"
-                response = decode_object(_practice_call(_quiz_settings(settings, tier="fast"), [
+                cfg = _quiz_settings(settings, tier="fast")
+                if focus == "情境迁移" and supports_maas_lesson_streaming(settings):
+                    cfg = replace(cfg, disable_thinking=False)
+                response = decode_object(_practice_call(cfg, [
                     {"role": "system", "content": f"{action}，只返回单题 JSON 对象。{_PRACTICE_FORMAT}"
                      + (_TRANSFER_TASK if focus == "情境迁移" else "")},
                     {"role": "user", "content": json.dumps({
@@ -1475,10 +1480,13 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
     def parallel_draft():
         # Give application design a separate context. Ordinary questions cannot
         # anchor the model on the preceding example, answer pattern or symbols.
-        def author(task):
+        def author(task, transfer=False):
             sheet = {"主张": goal, "可回跳讲解": allowed_pages}
-            reply = _practice_call(_quiz_settings(practice_settings, tier="strong"), [
-                {"role": "system", "content": task + _PRACTICE_FORMAT},
+            cfg = _quiz_settings(practice_settings, tier="strong")
+            if transfer:
+                cfg = replace(cfg, disable_thinking=False)
+            reply = _practice_call(cfg, [
+                {"role": "system", "content": task if transfer else task + _PRACTICE_FORMAT},
                 {"role": "user", "content": json.dumps(sheet, ensure_ascii=False)},
             ], stats, "assembly")
             return decode_object(reply)
@@ -1490,7 +1498,7 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
             "检查每题三个选项不等价，严格只有一个正确项。"
         )
         with ThreadPoolExecutor(max_workers=2) as pool:
-            extra = pool.submit(author, _TRANSFER_TASK + "只返回单个题目JSON对象。")
+            extra = pool.submit(author, _TRANSFER_TASK, True)
             regular = author(ordinary).get("questions")
             if not isinstance(regular, list) or len(regular) != 3:
                 raise ValueError("基础组需三道题。")
@@ -1502,7 +1510,8 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
         pending = [(i, q.model_dump_json()) for i, q in enumerate(flat) if q.model_dump_json() not in reviewed]
         if not pending:
             return []
-        payload = [flat[i].model_dump(exclude={"option_basis", "review_page"}) for i, _ in pending]
+        payload = [{**flat[i].model_dump(exclude={"option_basis", "review_page"}),
+                    "课程定义与约定": allowed_pages[flat[i].review_page][:650]} for i, _ in pending]
         response = decode_object(_practice_call(_quiz_settings(practice_settings, tier="strong"), [
             {"role": "system", "content": lesson_transfer.REVIEW},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
@@ -1516,9 +1525,12 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
         if attempt:
             record_assembly_retry(stats)
         try:
+            cfg = _quiz_settings(replace(practice_settings, review_timeout=min(settings.review_timeout or 90, 90)),
+                                 tier="strong")
+            if use_streaming and replacement:
+                cfg = replace(cfg, disable_thinking=False)
             reply = parallel_draft() if use_streaming and not replacement else decode_object(_practice_call(
-                _quiz_settings(replace(practice_settings, review_timeout=min(settings.review_timeout or 90, 90)),
-                               tier="strong"), messages, stats, "assembly",
+                cfg, messages, stats, "assembly",
             ))
             practice = reply.get("practice")
             if replacement:
@@ -1561,8 +1573,6 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                 if issues and attempt == 2:
                     raise ValueError(issues[0][1])
                 if attempt < 2 and (issues or len(distinct) < 3 or "情境迁移" not in distinct):
-                    target = "情境迁移" if "情境迁移" not in distinct else next(
-                        skill for skill in ("错误诊断", "条件变化", "概念辨析") if skill not in distinct)
                     # Preserve the most diversity and replace a member of the
                     # uniform group first. Re-audit only the changed input.
                     def rank(pos):
@@ -1575,6 +1585,9 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                         i, j = divmod(issues[0][0], 2)
                         target = groups[i][j].skill
                         record_block(stats, "练习", "学科复核")
+                    else:
+                        target = "情境迁移" if "情境迁移" not in distinct else next(
+                            skill for skill in ("错误诊断", "条件变化", "概念辨析") if skill not in distinct)
                     skills[i][j] = target
                     replacement = groups, i, j
                     retained = [q.question for q in flat if q is not groups[i][j]]
