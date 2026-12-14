@@ -147,3 +147,39 @@ class LiveRegressions(TestCase):
         extra = next(n for n in result._nodes_by_id().values() if second in n.outline_headings)
         self.assertTrue(extra.summary.startswith("仅目录提及"))
         self.assertEqual(extra.source_pages, [1])
+
+    def test_capacity_error_retries_patch_without_rewriting_chapter(self):
+        from test_pedagogy_and_exploration import SETTING
+        mat = deck("Chapter 4 Encoding", *[f"算法示例 {i}" for i in range(13)])
+        unit = model.teaching_units(model._build_material_source_index([mat])[0])[0]
+        raw = draft(node("ch", "编码", [1], "chapter"), node("zip", "压缩", list(range(2, 13)), "section", "ch"))
+        excessive = dict(links=[dict(id="zip", source_pages=[13, 14])])
+        fixed = dict(links=[dict(id="zip", source_pages=[13]), dict(id="ch", source_pages=[14])])
+        for final in (fixed, excessive):
+            with patch.object(model, "complete", side_effect=list(map(json.dumps, (raw, excessive, final)))) as call:
+                def generate():
+                    return model._request_outline(SETTING, [{"role": "user", "content": str(final is fixed)}],
+                                                  unit.pages, unit=unit, per_file=True)
+                if final is fixed:
+                    result = generate()._nodes_by_id()
+                    self.assertEqual(result["ch"].source_pages, [1, 14])
+                    self.assertEqual(result["zip"].source_pages, list(range(2, 14)))
+                else:
+                    with self.assertRaises(model.ModelError):
+                        generate()
+                self.assertEqual(call.call_count, 3)
+                self.assertIn("slots", call.call_args.args[1][-1]["content"])
+
+    def test_transient_audit_and_unverified_transfer_do_not_discard_siblings(self):
+        from backend.knowterra import lesson_generation as gen
+        from test_lesson_practice import BODY, example, audit
+        settings = model.Settings(url="https://api.modelarts-maas.com/openai/v1",
+                                  model=next(iter(model.MAAS_STREAMING_MODELS)))
+        for response in (model.ModelError("service", 503), json.dumps(audit(skill="情境迁移"))):
+            question = example()
+            passed = {}
+            with patch.object(gen, "complete", side_effect=[response, json.dumps(audit())]) as provider:
+                gen.verify_single_answer(settings, question, body=BODY, passed=passed)
+                gen.verify_single_answer(settings, question, body=BODY, passed=passed)
+                self.assertEqual(question.skill, "基础运算")
+                self.assertEqual(provider.call_count, 2)

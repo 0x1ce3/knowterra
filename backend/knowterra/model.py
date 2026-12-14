@@ -649,8 +649,14 @@ def _apply_source_patch(original, patch, missing):
             if not isinstance(pages, list) or not pages or any(type(p) is not int or p not in missing for p in pages):
                 raise ValueError("补图只能使用未归属的来源编号")
             if kind == "links":
-                nodes[entry["id"]]["source_pages"].extend(pages)
+                node = nodes[entry["id"]]
+                combined = list(dict.fromkeys(node["source_pages"] + pages))
+                if len(combined) > 12:
+                    raise ValueError(f"补图节点 {node['id']} 引用超过 12 页，请按教学内容分拆到其他目标")
+                node["source_pages"] = combined
             else:
+                if len(pages) > 12:
+                    raise ValueError("补图新增目标引用超过 12 页，请按教学内容拆分")
                 if entry["parent_id"] not in nodes or entry["id"] in nodes:
                     raise ValueError("补图节点的父级或编号无效")
                 leaf = {k: entry[k] for k in ("id", "title", "summary", "parent_id", "source_pages")}
@@ -671,7 +677,7 @@ def _request_outline(
         key = sha256(json.dumps([settings.url, settings.model, messages], sort_keys=True).encode()).digest()
         cached = settings.chapters.get(key)
     correction = None
-    for attempt in ([-1, 0, 1, 2] if cached else [0, 1, 2]):
+    for attempt in range(-1 if cached else 0, 4):
         try:
             response = cached if attempt < 0 else complete(settings, messages)
         except ModelError as error:
@@ -772,8 +778,15 @@ def _request_outline(
                 request = _missing_source_request(definition, unit)
                 if request:
                     messages, missing = request
-                    correction = response, missing
+                    correction = response, missing, attempt
                     continue
+            if (correction and attempt == correction[2] + 1 and settings.configured
+                    and (str(error).startswith("补图") or str(error).startswith("来源未归属"))):
+                messages.append({"role": "user", "content": (
+                    f"本次补图未通过：{str(error)[:160]}。请从原始待补清单重新返回完整 links 和 add，"
+                    "不得超过每项 slots，多个知识点需要分开。禁止改写已通过的地图。"
+                )})
+                continue
             if attempt:
                 detail = str(error).splitlines()[0][:180] if type(error) is ValueError else "结构或引用不合法"
                 raise ModelError(f"知识地图未通过核对：{detail}") from error

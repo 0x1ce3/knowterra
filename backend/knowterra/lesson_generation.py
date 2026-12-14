@@ -1070,11 +1070,30 @@ def verify_single_answer(settings: Settings, question: Quiz, *, stats: Generatio
             if response is not None and stats is not None:
                 stats.practice_audit_hits += 1
         if response is None:
-            response = decode_object(_practice_call(consistency_settings, messages, stats, "audit"))
+            try:
+                raw = _practice_call(consistency_settings, messages, stats, "audit")
+            except ModelError as error:
+                if error.status not in (503, 504) or not require_mapping:
+                    raise
+                # Retry only this blind check, never regenerate its siblings.
+                raw = _practice_call(consistency_settings, messages, stats, "audit")
+            response = decode_object(raw)
     expected = {"verdicts", "evidence", "in_scope", "skill"} if body is not None else {"verdicts"}
     if require_mapping and response.get("skill") == "情境迁移":
-        _require_transfer_mapping(response.get("mapping"), question.question, body)
-        expected.add("mapping")
+        try:
+            _require_transfer_mapping(response.get("mapping"), question.question, body)
+        except ValueError:
+            # A mislabeled exercise may be valid. Reclassify blind, never invent
+            # a skill to satisfy the mix and never count it as transfer.
+            revised = [*messages, {"role": "user", "content": (
+                "迁移映射无法核实。请按题面实际动作重新独立核题，只能选择概念辨析、基础运算、"
+                "过程预测、错误诊断或条件变化，若这些均不适用填 in_scope=false。不要返回 mapping。"
+            )}]
+            response = decode_object(_practice_call(consistency_settings, revised, stats, "audit"))
+            if response.get("skill") == "情境迁移":
+                raise ValueError("未提供有效的新情境映射。")
+        if "mapping" in response:
+            expected.add("mapping")
     if set(response) != expected:
         raise ValueError("独立核题字段不完整或包含额外字段。")
     if calculated := explicit_preorder(question):
