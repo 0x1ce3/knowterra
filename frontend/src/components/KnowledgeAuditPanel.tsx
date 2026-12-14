@@ -7,14 +7,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { api, errorText, type Citation, type KnowledgeAudit, type Project, type SourceRef } from '@/lib/api'
 
 const labels: Record<string, string> = {
-  uncovered: '未匹配', conflict: '目录冲突', duplicate: '疑似重复', mention_only: '仅提及',
+  uncovered: '未匹配', translation: '译名待核', conflict: '目录冲突', duplicate: '疑似重复', mention_only: '仅提及',
   review: '待核对', decision: '重组记录', matched: '已关联',
+}
+const bodyLabels: Record<string, string> = {
+  missing: '正文未检出', mention: '仅见词项', evidence: '有解释线索', pending: '待生成', unassigned: '缺具体归属',
 }
 const kinds: Record<string, string> = {
   concept:'概念', code:'代码', formula:'公式', heading:'目录', table:'表格', figure:'图形',
   page:'原页', visual_only:'纯图', unknown:'媒体', retain:'保留', merge:'合并', group:'归组', review:'保留待核',
 }
-type Row = { status: string; reason: string; title: string; refs: SourceRef[]; targets: string; kind: string }
+type Row = { status: string; reason: string; title: string; refs: SourceRef[]; targets: string; kind: string
+  body?: string; excerpt?: string; page?: string; line?: number | null }
 
 function rowsOf(data: KnowledgeAudit, project: Project): Row[] {
   const names = new Map(project.regions.flatMap(r=>r.nodes.map(n=>[n.id,n.title] as const)))
@@ -30,8 +34,9 @@ function rowsOf(data: KnowledgeAudit, project: Project): Row[] {
       title: d.sources.map(n=>n.title).join('、') || '未确认的重组建议',
       refs:d.sources.flatMap(n=>n.refs), targets:d.target_id ? titles([d.target_id]) : '', reason:d.reason,
     })),
-    ...data.items.map(t=>({ status:t.status, kind:t.kind, reason:t.reason, title:t.text,
-      refs:[t], targets:titles(t.node_ids) })),
+    ...data.items.map(t=>({ status:t.status, kind:t.kind, reason:t.reason, title:t.alias ? t.text + '（' + t.alias + '）' : t.text,
+      refs:[t], targets:titles(t.node_ids), body:t.lesson_status, excerpt:t.excerpt, line:t.line,
+      page:t.lesson_node && t.lesson_page ? titles([t.lesson_node]) + ' · ' + t.lesson_page : undefined })),
   ]
 }
 
@@ -66,6 +71,7 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
   const [data,setData]=useState<KnowledgeAudit>()
   const [error,setError]=useState('')
   const [revision,setRevision]=useState(0)
+  const [body,setBody]=useState(false)
   const [filter,setFilter]=useState('')
   const [file,setFile]=useState('all')
   const [query,setQuery]=useState('')
@@ -86,15 +92,28 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
   if(!data) return <p role="status">正在核对原页与地图…</p>
   const q=query.trim().toLowerCase()
   const candidates=rows.filter(r=>(file==='all'||r.refs.some(ref=>ref.material_id===file))
-    && (!q || [r.title,r.reason,r.targets,kinds[r.kind]].join(' ').toLowerCase().includes(q)))
+    && (!q || [r.title,r.reason,r.targets,r.excerpt,kinds[r.kind]].join(' ').toLowerCase().includes(q)))
+  const options=body ? bodyLabels : labels
+  const group=(row:Row)=>body ? row.body : row.status
   const totals:Record<string,number>={}
-  for(const r of candidates)totals[r.status]=(totals[r.status]??0)+1
-  const active=filter || Object.keys(labels).find(key=>totals[key]) || 'review'
-  const hits=candidates.filter(r=>r.status===active)
+  for(const r of candidates){
+    const key=group(r)
+    if(key) totals[key]=(totals[key]??0)+1
+  }
+  const active=filter || Object.keys(options).find(key=>totals[key]) || Object.keys(options)[0]
+  const hits=candidates.filter(r=>group(r)===active)
   return <Card className="min-w-0 gap-0 py-0">
     <CardContent className="space-y-3 p-4">
       <h3 ref={top} tabIndex={-1} className="font-semibold">地图已引用 {data.referenced_pages} / {data.pages} 页</h3>
-      <p className="text-xs text-muted-foreground">按原页线索计数，同页可能有多项。未匹配的词项请核对译名与归属，已关联不代表讲解完整。</p>
+      <div className="flex flex-wrap gap-2">
+        {[false,true].map(mode=><Button key={String(mode)} variant={body===mode?'default':'outline'}
+          size="sm" aria-pressed={body===mode} onClick={()=>{setBody(mode);setFilter('');reset()}}>
+          {mode?'讲解正文':'地图归属'}
+        </Button>)}
+      </div>
+      <p className="text-xs text-muted-foreground">{body
+        ? '按同一来源页核对已关联或明确列出的概念。未生成单列，解释线索仍需核对原意。'
+        : '逐项核对原课件与地图。每页可能包含多项，译名差异和上位概括需单独确认。'}</p>
       <div className="grid min-w-0 gap-2 sm:grid-cols-2">
         <Select value={file} onValueChange={v=>{setFile(v);setFilter('');reset()}}>
           <SelectTrigger aria-label="筛选课件" className="w-full min-w-0"><SelectValue/></SelectTrigger>
@@ -106,7 +125,7 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
           onChange={e=>{setQuery(e.target.value);setFilter('');reset()}}/>
       </div>
       <div className="flex flex-wrap gap-1.5">
-        {Object.entries(labels).map(([key,label])=><Button key={key} size="sm" variant={key===active?'default':'outline'}
+        {Object.entries(options).map(([key,label])=><Button key={key} size="sm" variant={key===active?'default':'outline'}
           className="h-7 px-2 text-xs tabular-nums" aria-pressed={key===active}
           onClick={()=>{setFilter(key);reset()}}>{label} {totals[key]??0}</Button>)}
       </div>
@@ -114,7 +133,11 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
       {hits.slice(offset,offset+batchSize).map((row,i)=><article key={offset+i}
         className="min-w-0 space-y-1.5 border-t pt-3 text-sm wrap-anywhere">
         <h4 className="font-medium"><Badge variant="outline" className="mr-2">{kinds[row.kind]??row.kind}</Badge>{row.title}</h4>
-        <p className="text-xs text-muted-foreground">{row.reason}</p>
+        <p className="text-xs text-muted-foreground">{row.reason}{row.line ? ' · 原文第 '+row.line+' 行' : ''}</p>
+        {row.body && <Badge variant="outline">{bodyLabels[row.body]}</Badge>}
+        {row.excerpt && <blockquote className="border-l-2 pl-3 text-sm">
+          <p className="text-xs text-muted-foreground">{row.page}</p>{row.excerpt}
+        </blockquote>}
         {row.targets && <p className="text-xs text-indigo-800">{row.targets}</p>}
         <div className="flex flex-wrap gap-1">
           {row.refs.map((r,j)=><Button key={j} variant="secondary" size="sm" aria-expanded={selected===r}

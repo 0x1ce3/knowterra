@@ -209,7 +209,11 @@ export interface TopMisconception {
 export interface KnowledgeAudit {
   pages: number
   referenced_pages: number
-  items: Array<SourceRef & { status: string; kind: string; reason: string; text: string; node_ids: string[] }>
+  items: Array<SourceRef & {
+    status: string; kind: string; reason: string; text: string; node_ids: string[]
+    alias?: string; line?: number | null; lesson_status?: string
+    lesson_node?: string; lesson_page?: string; excerpt?: string
+  }>
   conflicts: Array<SourceRef & { reason: string; text: string; expected: string[] }>
   duplicate_candidates: Array<{ title: string; node_ids: string[]; reason: string }>
   decisions: Array<{ action: string; target_id?: string; reason: string; sources: Array<{ title: string; refs: SourceRef[] }> }>

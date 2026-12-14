@@ -10,6 +10,12 @@ _CONTENTS = {"目录", "本章目录", "本章内容", "本节内容", "contents
 _CODE = re.compile(r"^\s*(?:#include|(?:def|class|public|private|void|int|bool|float|double|return|for|if|while)\b.*[;:({]|[\w.]+\(.*\);)")
 _MATH = re.compile(r"\\(?:frac|sum|int|sqrt)|[∑∏√∫∂∇≤≥≠≈]|(?:[\w)\]]\s*=\s*[^=>])")
 _ENUM = re.compile(r"^(?:[•▪➢●◆]|\d+\)|[（(]\d+[）)]|[一二三四五六七八九十]+、)")
+_LIST = re.compile(r"^(?:知识点|主要内容|条件|性质|方法|分类|包括|概念|种类|类型|特性|操作|要求|要点|步骤|试求|求解|存储结构)[:：]")
+_NAME = re.compile(r"[一-鿿]{2,18}|[A-Za-z][A-Za-z0-9+.#-]*(?: +[A-Za-z][A-Za-z0-9+.#-]*){0,6}")
+_ALIAS = re.compile(r"^(.{2,60}?)(?:\s*\(([^()]{2,40})\)|[, ]*\s*(?:又称为?|也称为?|亦称为?|简称为?|also known as)\s*([^,。;]{2,40}))[。.]?$", re.I)
+_GENERIC = {"example", "examples", "definition", "meaning", "introduction", "summary",
+            "exercise", "solution", "review", "outline", "conclusion", "notes"}
+_IGNORE = {"问题", "分析", "解答", "解", "答案", "示例", "练习", "提示", "例题", "思考", "小结", "总结", "例", "解法"}
 _HEADING = re.compile(r"^(\d+(?:\.\d+){1,3})[.、:\s]+([^\d\s].{0,76})$")
 
 
@@ -33,29 +39,136 @@ def _directory(lines, known):
     return []
 
 
-def inventory(materials):
-    """At least one entry per retained source page. Signals are candidates, not recall."""
+def _initials(phrase):
+    return "".join(word if word.isupper() else word[0].upper() for word in phrase.split())
+
+
+def _terms(line, first):
+    """Keep source spelling. An explicit parallel list is stronger than a heading."""
+    if (re.search(r"https?://|密码", line, re.I)
+            or len(line) <= 500 and (heading_key(line) in _CONTENTS or chapter_header(line))):
+        return
+    s = _clean(line)
+    parts = re.split("[：:]", s, maxsplit=1)
+    topic = parts[0]
+    if heading_key(topic) in _GENERIC or re.fullmatch(r"(?:例|图|表|example)\s*\d*", topic, re.I):
+        return
+    if len(parts) == 2 and (_LIST.match(s) or
+            re.search(r"(?:条件|分类|性质|方法|类型|包括|分为|有)$", topic) and "、" in parts[1]):
+        topic = parts[1]
+    elif len(parts) == 2 and re.search(r"(?:问题|目标|内容|应用)$", topic) and _NAME.fullmatch(parts[1]):
+        topic = parts[1]
+    listed = bool(re.search(r"、|[；;](?=\S)|\s/\s", topic)
+                  and not re.search("如何|过程|得到|是否|[。！？]|访问|^从|^则|^记出|[{}()]", topic))
+    terms = re.split(r"[、；;]|(?<=\s)/(?=\s)", topic) if listed else [topic]
+    for term in terms:
+        term = _clean(term).rstrip("？?;；")
+        if _ENUM.match(line) and "得到" in term:
+            term = term.split("得到")[-1]
+        term = term.removeprefix("类似地,").strip()
+        if term in _IGNORE or not 2 <= len(term) <= 80 or not re.search(r"[^\W\d_]", term):
+            continue
+        if re.fullmatch(r"(?:[A-Za-z] +){2,}[A-Za-z]", term):
+            continue
+        alias = _ALIAS.fullmatch(term)
+        other = None
+        if alias:
+            left, right = alias[1].strip(), (alias[2] or alias[3]).strip()
+            # Parentheses may be a qualifier or a counterexample, not a synonym.
+            english = left if left.isascii() else right
+            bilingual = left.isascii() != right.isascii() and not re.match(r"^(?:example|e\.g\.|such as)\b", english, re.I)
+            abbreviated = (left.isascii() and right.isascii() and _initials(left) == _initials(right)
+                           and any(len(w) > 1 and w.isupper() for w in right.split()))
+            if (_NAME.fullmatch(left) and _NAME.fullmatch(right) and
+                    (alias[3] or bilingual or abbreviated)):
+                term, other = left, right
+        short = bool(_NAME.fullmatch(term))
+        compact = (short or bool(re.fullmatch(r"[一-鿿]{2,10}[A-Za-z]", term))) and not re.search(
+            r"^(?:当|若|如果|假设|由于|所以|如何|是否|其中|下图|例如|已知|则|从|的|先将|根据|类似|已将|访问|[①-⑩])"
+            r"|[是为]|可以|需要|如何|问题|思考|什么|其[左右]|[的和与于及将了其]$|[+]{2}$", term)
+        bullet = bool(_ENUM.match(line))
+        if not (first or listed or bullet or _HEADING.match(line) or short or other
+                or len(parts) == 2 and len(parts[0]) <= 32):
+            continue
+        # Ignore unmarked English prose unless it is a title, definition or list.
+        if term.isascii() and not (first or listed or bullet or other or len(parts) == 2):
+            continue
+        explicit = bool(other or listed and short or compact and
+                        (bullet or len(parts) == 2 or first or re.search(
+                            r"性$|法$|式$|条件$|定义$|实验$|定理$|效应$|关系$|原理$|意义$|方程$|模型$|结构$|机制$", term)))
+        if re.match(r"^(?:能否|如何|为什么|怎样|何时)", term) and s.endswith(("?", "？")):
+            explicit = True
+        if bullet and re.search(r"(?:和|与).{1,10}(?:确定|求解|判断|比较)", term):
+            explicit = True
+        if term.isascii() and (len(term) < 3 or not first and not listed and len(parts) == 1) and not other:
+            explicit = False
+        yield term, other, explicit
+
+
+def page_checklist(page):
+    """Compact hints for one requested source. Full lines still go to extraction."""
+    if page.visual_only:
+        return ["纯图待核，须有原图依据"]
+    lines = [s.strip() for s in page.text.splitlines() if s.strip() and not s.strip().isdecimal()]
+    if lines and lines[0].casefold() in _CONTENTS:
+        return ["目录，仅核对提及范围"]
+    result = [label for kind, label in (("figure","图形待核"), ("table","表格待核"), ("formula","公式待核"))
+              if kind in page.media]
+    remaining = 200
+    for i, s in enumerate(lines):
+        medium = ("代码待核" if _CODE.search(s) else "表格待核" if " | " in s
+                  else "公式待核" if _MATH.search(s) and not s.endswith(";") else None)
+        if medium and medium not in result:
+            if len(result) >= 12:
+                return [*result, "另有候选，请核对全文"]
+            result.append(medium)
+        if medium in {"代码待核", "表格待核"}:
+            continue
+        for term, alias, explicit in _terms(s, i == 0):
+            label = term if not alias else f"{term}（{alias}）"
+            if not explicit or label in result:
+                continue
+            if len(label) > remaining or len(result) >= 12:
+                return [*result, "另有候选，请核对全文"]
+            remaining -= len(label)
+            result.append(label)
+    return result
+
+
+def inventory(materials, *, headings_only=False):
+    """At least one signal per retained page in a full audit. Skip term scans while mapping."""
     entries = []
     for unit in _index_pages(materials):
         known = {heading_key(t) for t in unit.section_titles}
         for mat, page in unit.pages.values():
-            seen = set()
+            seen = {}
 
-            def add(kind, text, line=None, explicit=False):
+            def add(kind, text, line=None, explicit=False, alias=None):
                 # One signal per medium and page, not one warning per code line.
                 key = (kind, text if kind in {"concept", "heading"} else "")
-                if key in seen or not text:
+                if not text:
                     return
-                seen.add(key)
-                entries.append(dict(material_id=mat.id, page=page.number, kind=kind,
-                                    text=text[:180], line=line, explicit=explicit))
+                if key not in seen:
+                    seen[key] = dict(material_id=mat.id, page=page.number, kind=kind,
+                                     text=text[:180], line=line, explicit=explicit)
+                    entries.append(seen[key])
+                if alias:
+                    seen[key]["alias"] = alias
+                    seen[key]["line"] = line
+                if explicit:
+                    seen[key]["explicit"] = True
 
             if page.visual_only:
-                add("visual_only", "纯图页")
+                if not headings_only:
+                    add("visual_only", "纯图页")
                 continue
             lines = [s.strip() for s in page.text.splitlines()]
             useful = [s for s in lines if s and not s.isdecimal()]
             directory = _directory(useful, known)
+            if headings_only:
+                for line in directory:
+                    add("heading", line)
+                continue
             for kind in page.media:
                 if kind == "table" and " | " in page.text:
                     continue
@@ -75,31 +188,9 @@ def inventory(materials):
                     continue
                 if _MATH.search(s) and not s.endswith(";"):
                     add("formula", s, i)
-                if heading_key(s) in _CONTENTS or chapter_header(s):
-                    continue
-                if not directory and (s == useful[0] or _ENUM.match(s) or _HEADING.match(s)
-                                      or re.fullmatch(r"[一-鿿]{3,18}", s)
-                                      or re.match(r"^[^:：]{2,32}[:：]", s)):
-                    if re.search(r"https?://", s, re.I) or "密码" in s:
-                        continue
-                    topic = re.split("[：:]", s, maxsplit=1)[0]
-                    if re.match(r"^(?:知识点|主要内容|条件|性质|方法|分类|包括|概念)[：:]", s):
-                        topic = s[len(topic)+1:]
-                    # A conjunction inside a sentence is not a list of learning goals.
-                    enumeration = ("、" in topic and len(topic) <= 42
-                                   and not re.search("从|访问|如何|以及|过程|得到|是否", topic))
-                    terms = re.split(r"[、；;]|(?<=\w)\s+/\s+(?=\w)", topic) if enumeration else [topic]
-                    for term in terms:
-                        term = _clean(term)
-                        if term in {"问题", "分析", "解答", "解", "答案", "示例", "练习", "提示"}:
-                            continue
-                        if _ENUM.match(s) and "得到" in term:
-                            term = term.split("得到")[-1]
-                        explicit = enumeration or (bool(_ENUM.match(s)) and len(term) <= 10
-                            and not re.search("是|为|的|其|若|从|实现|提出|结构|需要|问题|序列|使用|概念", term)
-                            and not s.endswith(("：", ":")))
-                        if 2 <= len(term) <= 80 and re.search(r"[^\W\d_]", term):
-                            add("concept", term, i, explicit)
+                if not directory:
+                    for term, alias, explicit in _terms(s, s == useful[0]):
+                        add("concept", term, i, explicit, alias)
             if not seen:
                 add("page", (useful or ["原页无可定位文字"])[0])
     return entries
@@ -133,7 +224,7 @@ def _directory_state(materials, definition, items):
 def mark_mentions(materials, definition):
     if not any(n.outline_headings for n in definition._nodes_by_id().values()):
         return
-    items = inventory(materials)
+    items = inventory(materials, headings_only=True)
     directory, body = _directory_state(materials, definition, items)
     for n in definition._nodes_by_id().values():
         if (n.outline_headings and n.id not in body and n.source_refs
@@ -152,13 +243,76 @@ def _matches(term, n):
         return False
     if any(key == _key(x) for x in [n.title, *n.outline_headings]):
         return True
-    if len(key) < 3:
+    if len(key) < 2:
         return False
-    return bool(re.search(r"(?<![a-z0-9非不])" + re.escape(key) + r"(?![a-z0-9])", heading_key(n.summary)))
+    # A component inside another word (e.g. 速度 inside 加速度) is not a match.
+    return any(_position(key, heading_key(value)) >= 0 for value in (n.title, n.summary))
+
+
+def _position(key, text):
+    start = 0
+    while key and (i := text.find(key, start)) >= 0:
+        left, right = text[:i], text[i+len(key):]
+        if key.isascii():
+            if not re.search(r"[a-z0-9非不]$", left) and not re.match("[a-z0-9]", right):
+                return i
+        elif (not left or re.search(r"(?:[\s,、。:;(与和及]|解释|区分|比较|理解|掌握|包括|介绍|以及|所谓|称为|例如)$", left)) and (
+                not right or re.match(r"[\s,、。:;)与和及的是否指表要意为只必能不需]", right)):
+            return i
+        start = i+1
+    return -1
+
+
+def _passages(page, pair):
+    # Do not promote titles, claims, quiz stems, code listings or the hook into
+    # teaching evidence. Keep the explanation attached to its actual page.
+    if page.placeholder or page.degraded or page.kind in {"hook", "close"}:
+        return
+    for block in page.blocks:
+        if block.type in {"text", "formula"}:
+            yield block.text
+        if block.type in {"steps", "diagram"}:
+            for part in block.steps if block.type == "steps" else block.items:
+                yield part.text
+    for asset in [*page.images, *([page.code] if page.code else [])]:
+        if (asset.source.material_id, asset.source.page) == pair:
+            for note in asset.notes:
+                yield note.detail
+
+
+def _lesson_evidence(terms, pair, targets):
+    """Report textual evidence, never claim semantic correctness from keywords."""
+    if not targets:
+        return {"lesson_status": "unassigned"}
+    pending = any(not n.lesson for n in targets)
+    mention = None
+    keys = [heading_key(t) for t in terms]
+    for n in targets:
+        if not n.lesson:
+            continue
+        for page in n.lesson.pages:
+            if not any((ref.material_id, ref.page) == pair for ref in page.sources):
+                continue
+            for passage in _passages(page, pair):
+                for sentence in re.split(r"[。！？\n]", passage):
+                    content = heading_key(sentence)
+                    for key in keys:
+                        offset = _position(key, content)
+                        if offset < 0:
+                            continue
+                        end = offset + len(key)
+                        found = dict(lesson_node=n.id, lesson_page=page.id,
+                                     excerpt=sentence.strip()[:250])
+                        tail = content[end:].strip(" ，,:：")
+                        if len(tail) >= 6 and re.match(
+                                r"(?:的(?:定义|含义|作用|条件|前提))?(?:指|是|表示|意味着|因为|只有|必须|不能|满足|要求|需要|例如|所以|使得|因此|如果|当|若|称为|即|means\b|requires\b|when\b|because\b|is\b)", tail):
+                            return dict(lesson_status="evidence", **found)
+                        mention = dict(lesson_status="mention", **found)
+    return mention or {"lesson_status": "pending" if pending else "missing"}
 
 
 def course_audit(materials, definition, checklist=()):
-    """Map coverage only. 'matched' means a named source + goal, never lesson quality.
+    """Separate map matching from lesson evidence. Neither certifies teaching quality.
 
     Optional independent human list uses material_id/page/text (verbatim snippet)
     and optional title (canonical target). An absent quote cannot certify a match.
@@ -193,6 +347,9 @@ def course_audit(materials, definition, checklist=()):
     for item in items:
         pair = item["material_id"], item["page"]
         kind, text = item["kind"], item["text"]
+        terms = [item.get("title", text)]
+        if item.get("alias"):
+            terms.append(item["alias"])
         targets = [n for n in by_page[pair] if n.level in {"section", "leaf"}]
         status, reason = "review", "原页有引用，尚不能自动判断内容"
         if kind == "heading":
@@ -215,21 +372,27 @@ def course_audit(materials, definition, checklist=()):
         elif kind == "manual" and pair in directory:
             status, reason = "review", "证据位于目录页，请核对有无实质正文"
         elif kind in {"concept", "manual"}:
-            term = item.get("title", text)
-            matches = [n for n in targets if _matches(term, n) or _key(term) in aliases[n.id]]
+            matches = [n for n in targets if any(_matches(t, n) or _key(t) in aliases[n.id] for t in terms)]
             if len(matches) == 1:
                 status, reason, targets = "matched", "同页目标命中", matches
             elif matches:
                 status, reason, targets = "duplicate", "同一目标有多个候选归属", matches
             elif kind == "manual":
                 status, reason = "uncovered", "独立清单目标未在对应页命中"
-            elif item.get("explicit") and re.fullmatch(r"[一-鿿]{2,12}", term):
-                status, reason = "uncovered", "原页列出的词项未在同页目标命中，请核对同义词和归属"
+            elif item.get("explicit"):
+                status, reason = "uncovered", "同页目标未直接匹配，请核对译名、上位概括或遗漏"
+                if (text.isascii() and not re.search("[一-鿿]", item.get("alias", ""))
+                        and all(re.search("[一-鿿]", n.title) for n in targets)):
+                    status, reason = "translation", "原词与同页中文目标未对齐，需查译名或补充目标"
             else:
                 reason = "原页词项未直接命中，需核对译名或遗漏"
         elif kind in {"figure","visual_only","table","formula","code","unknown"}:
             reason = "已定位原页，需核对图意、数值或步骤"
-        findings.append(dict(**item, status=status, reason=reason, node_ids=[n.id for n in targets]))
+        result = dict(**item, status=status, reason=reason, node_ids=[n.id for n in targets])
+        if kind in {"concept", "manual"} and pair not in directory and (
+                item.get("explicit") or status == "matched" or kind == "manual"):
+            result.update(_lesson_evidence(terms, pair, targets))
+        findings.append(result)
 
     conflicts = []
     for u in _index_pages(materials):
@@ -253,7 +416,41 @@ def course_audit(materials, definition, checklist=()):
                        reason="同名不同路径，保留并核对语境" if len({n.parent_id for n in group}) > 1
                        else "同级重名，需确认重复")
                   for group in duplicate_names.values() if len(group)>1]
-    return dict(materials=[dict(material_id=m.id, filename=m.filename) for m in materials],
+    return dict(lesson_counts=dict(Counter(x["lesson_status"] for x in findings if "lesson_status" in x)),
+                materials=[dict(material_id=m.id, filename=m.filename) for m in materials],
                 pages=len(pages), referenced_pages=len(pages.keys() & by_page.keys()),
                 counts=dict(Counter(x["status"] for x in findings)), items=findings, conflicts=conflicts,
                 duplicate_candidates=duplicates, decisions=definition.outline_decisions)
+
+
+def coverage_advisories(node, lesson, sources):
+    """Only flag goals the map assigns to this node. Never requeue a whole lesson."""
+    if node.level not in {"leaf", "section"}:
+        return []
+    current = node.model_copy(update={"lesson": lesson})
+    flags = []
+    for source in sources:
+        pair = source["material_id"], source["page"]
+        # The request budget applies to model hints only. Recheck the entire
+        # source locally, including terms beyond that budget or omitted by the script.
+        lines = [s.strip() for s in source["text"].splitlines() if s.strip() and not s.strip().isdecimal()]
+        if source.get("visual_only") or not lines or lines[0].casefold() in _CONTENTS:
+            continue
+        goals = {}
+        for i, line in enumerate(lines):
+            if _CODE.search(line) or " | " in line:
+                continue
+            for term, alias, explicit in _terms(line, i == 0):
+                if explicit:
+                    goals[term] = alias or goals.get(term)
+        gaps = []
+        for term, alias in goals.items():
+            terms = [term, alias] if alias else [term]
+            if not any(_matches(t, node) for t in terms):
+                continue
+            state = _lesson_evidence(terms, pair, [current])["lesson_status"]
+            if state in {"missing", "mention"}:
+                gaps.append(f"{term}（{alias}）" if alias else term)
+        if gaps:
+            flags.append(f"正文待核 · {source['filename']} 第 {pair[1]} 页 · {'、'.join(gaps)}")
+    return flags
