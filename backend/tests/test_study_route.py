@@ -43,6 +43,9 @@ class RouteTests(TestCase):
         statement = "同一正数作分子时，只有分母相同，两个商才相等。"
         task = proof_task(statement)
         self.assertEqual(task["固定条件"], "同一正数作分子时")
+        self.assertIn("同一个 k", task["代数约束"])
+        different = proof_task("两个分子同为正数时，只有分母相同，两个商才相等。")
+        self.assertIn("可以不同", different["代数约束"])
         self.assertEqual((task["假设"], task["需推出"]), ("两个商相等","分母相同"))
         self.assertEqual(proof_task("只有一条路。"), "只有一条路。")
         for note in ("不能一律默认相同。", "不是必须不同。", "不能默认二者必然相等。"):

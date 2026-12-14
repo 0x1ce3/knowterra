@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d14", "checks-d15", "practice-d11")
+LESSON_VERSIONS = ("script-d5", "pages-d15", "checks-d16", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -877,6 +877,8 @@ def generate_page(
         "原文作为依据保留出处，写讲解时把残句变为语义完整的句子。"
         "沿用相邻节点符号和编号，若不同要解释原因。术语首次出现时用短句交代含义，类比要指出失效条件。"
         "多步变形逐步注明条件并代回核对，原材料互相矛盾时指出分歧，不补造结论。"
+        "除去含参数的因子前先说明非零依据，未给非零条件就单独检查为零的情形。"
+        "区分同一数值与各自为正。证明题写出关键等式和理由，逐题对应，避免把同页的其他题目混入本题。"
     )
     if "归一化" in script.claim and ("波函数" in script.claim or "ψ" in script.claim.lower()):
         prompt += ("\n归一化只固定系数模长，整体相位任意。正实根是约定，"
@@ -903,6 +905,7 @@ def generate_page(
         prompt += "\n以 steps 或 compare 对照具体错法和正解，标明错在哪一步，并用同一输入说明修正为什么有效。"
     if beat.action == "close":
         prompt += (
+            "\n把建议写成针对本题的动作，避免把作答要求表述成唯一条件。"
             "\n必须返回两个 text 块：第一块用新的措辞收束，并给出至少一个适用条件或边界；"
             "先试零值、相等、退化和替代做法，保留与本题相关的反例。不要把可能写成必然，充分条件写成必要条件，"
             "也不要把角色不同写成数值必然不同，"
@@ -2003,27 +2006,8 @@ def generate_lesson(
     return lesson
 
 
-def _generate_lesson(
-    settings: Settings,
-    project_id: str,
-    node: Node,
-    materials: list[MaterialRecord],
-    neighbors: dict[str, str],
-    *,
-    evidence_store: Store | None = None,
-    report_phase: Callable[[str], None] | None = None,
-    separate_practice: bool = False,
-    neighbor_claims: dict[str, str] | None = None,
-    stats: GenerationStats | None = None,
-    hierarchy_context: HierarchyContext | None = None,
-    on_page_ready: Callable[[LessonPage, int, int], None] | None = None,
-    chapter_context: ChapterContext | None = None,
-) -> Lesson:
-    composition_settings = replace(settings, stream=True, disable_thinking=True) if supports_maas_lesson_streaming(settings) else settings
-    # Reconsider the original evidence for ambiguous, multi-source tasks.
-    extraction_settings = (replace(composition_settings, disable_thinking=False)
-                           if node.teaching_role == "lesson" and len(node.source_refs) > 1
-                           and not node.anchor else composition_settings)
+def collect_lesson_sources(settings, project_id, node, materials):
+    """Gather the same text, figures and media digests for generation and selective repair."""
     allowed = {(ref.material_id, ref.page) for ref in node.source_refs}
     evidence = []
     snippets = {}
@@ -2077,7 +2061,86 @@ def _generate_lesson(
     )
     if not has_readable_text and not images:
         raise ModelError("该节只有图像，请开启识图并确保课件原图可用。", 422)
+    return evidence, snippets, images, image_digests, image_hooks
 
+
+def repair_lesson_draft(settings, project_id, node, materials, neighbors, *, saved_plan,
+                        hierarchy_context=None, chapter_context=None, neighbor_claims=None):
+    """Offline migration after a prompt change. Recheck evidence and return a draft only.
+
+    The caller must review image-only facts and compare against the original project
+    before applying. This never loosens the automatic queue's signature check.
+    """
+    old = node.lesson
+    if (not old or old.status != LessonStatus.partial or old.reviewed_by_teacher or old.published_at
+            or old.practice or not any(page.placeholder for page in old.pages)):
+        raise ValueError("只可补写未发布、未审定且没有测验的缺页讲解。")
+    plan = EvidencePlan.model_validate_json(saved_plan)
+    script = LessonScript.model_validate(json.loads(saved_plan)["checkpoint"]["script"])
+    expected = {f"{b.action}-{i}": b for i, b in enumerate(script.beats, 1)}
+    if (old.goal != script.claim or (script.next_node_id and script.next_node_id not in neighbors)
+            or [page.id for page in old.pages if not page.id.endswith("-continued")] != list(expected)):
+        raise ValueError("原讲解与保存的脚本不一致。")
+    evidence, snippets, images, _, hooks = collect_lesson_sources(settings, project_id, node, materials)
+    for page in old.pages:
+        beat = expected[page.id.removesuffix("-continued")]
+        if page.kind != beat.action or any(ref not in beat.source_refs for ref in page.sources):
+            raise ValueError("讲解出处与原脚本不一致。")
+    for fact in plan.facts:
+        key = fact.source.material_id, fact.source.page
+        text = snippets.get(key, "")
+        if fact.text_lines:
+            lines = text.splitlines()
+            if any(i < 1 or i > len(lines) for i in fact.text_lines):
+                raise ValueError("旧引文行号已失效。")
+            if fact.excerpt != "\n".join(lines[i-1] for i in sorted(set(fact.text_lines))):
+                raise ValueError("原始课件已经变化。")
+        elif fact.excerpt:
+            if " ".join(fact.excerpt.split()) not in " ".join(text.split()):
+                raise ValueError("无法定位旧引文。")
+        elif key not in images:
+            raise ValueError("缺少原图。")
+    started = monotonic()
+    stats = LessonGenerationStats()
+    if supports_maas_lesson_streaming(settings):
+        settings = replace(settings, stream=True, disable_thinking=True)
+    draft = _generate_scripted_lesson(
+        settings, node, materials, neighbors, plan, evidence, snippets, images,
+        separate_practice=True, stats=stats, resume=script, hierarchy_context=hierarchy_context,
+        chapter_context=chapter_context, neighbor_claims=neighbor_claims, image_hooks=hooks,
+    )
+    stats.page_count = len(draft.pages)
+    stats.status = draft.status
+    stats.elapsed_ms = round((monotonic() - started) * 1000)
+    stats.partial_lessons = int(draft.status == LessonStatus.partial)
+    stats.degraded_pages = sum(page.degraded and not page.placeholder for page in draft.pages)
+    draft.source = "scripted"
+    draft.generation_stats = stats
+    return draft
+
+
+def _generate_lesson(
+    settings: Settings,
+    project_id: str,
+    node: Node,
+    materials: list[MaterialRecord],
+    neighbors: dict[str, str],
+    *,
+    evidence_store: Store | None = None,
+    report_phase: Callable[[str], None] | None = None,
+    separate_practice: bool = False,
+    neighbor_claims: dict[str, str] | None = None,
+    stats: GenerationStats | None = None,
+    hierarchy_context: HierarchyContext | None = None,
+    on_page_ready: Callable[[LessonPage, int, int], None] | None = None,
+    chapter_context: ChapterContext | None = None,
+) -> Lesson:
+    composition_settings = replace(settings, stream=True, disable_thinking=True) if supports_maas_lesson_streaming(settings) else settings
+    # Reconsider the original evidence for ambiguous, multi-source tasks.
+    extraction_settings = (replace(composition_settings, disable_thinking=False)
+                           if node.teaching_role == "lesson" and len(node.source_refs) > 1
+                           and not node.anchor else composition_settings)
+    evidence, snippets, images, image_digests, image_hooks = collect_lesson_sources(settings, project_id, node, materials)
     task = {
         "知识点": node.title, "摘要": node.summary, "拓展或回学候选": neighbors,
         "教学范围": hierarchy_payload(node, hierarchy_context),

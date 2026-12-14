@@ -114,6 +114,24 @@ class PracticeLatencyTests(TestCase):
             self.assertIn("checkpoint", store.latest_lesson_evidence(pid, node.id))
             saved = ProjectDefinition.model_validate_json(store.get_project(pid)["definition"])
             node.lesson = saved.regions[0].nodes[0].lesson
+            old_plan = store.latest_lesson_evidence(pid, node.id)
+            with patch.object(gen, "complete", side_effect=provider) as writer:
+                repaired = gen.repair_lesson_draft(cfg, pid, node, materials, {}, saved_plan=old_plan)
+            self.assertEqual(writer.call_count, 2)
+            self.assertEqual(repaired.status, "ready")
+            self.assertEqual(repaired.generation_stats.resumed_pages, 3)
+            self.assertEqual(repaired.first_practice_revision, 2)
+            self.assertEqual(node.lesson.status, "partial")
+            with self.assertRaises(gen.ModelError):
+                gen.repair_lesson_draft(cfg, pid, node, [], {}, saved_plan=old_plan)
+            changed_plan = json.loads(old_plan)
+            changed_plan["facts"][0]["excerpt"] = "新课件中没有这条旧引文"
+            with self.assertRaises(ValueError):
+                gen.repair_lesson_draft(cfg, pid, node, materials, {}, saved_plan=json.dumps(changed_plan))
+            node.lesson.reviewed_by_teacher = True
+            with self.assertRaises(ValueError):
+                gen.repair_lesson_draft(cfg, pid, node, materials, {}, saved_plan=old_plan)
+            node.lesson.reviewed_by_teacher = False
             ready, calls = run(provider)
             self.assertEqual(ready.status, "ready")
             self.assertEqual(ready.generation_stats.resumed_pages, 3)

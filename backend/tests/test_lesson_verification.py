@@ -24,6 +24,9 @@ PAIRS = [
     ("等式复算", "1+2=4=3", "0.1+0.2=0.3"),
     ("等式复算", "3^{3}=9", "3^{3}=27"),
     ("等式复算", "4^2=8", "4^2=16"),
+    ("等式复算", "u(1,2)=1²·2²+1³·2=4+2=7", "u(1,2)=1²·2²+1³·2=4+2=6"),
+    ("等式复算", "2³⋅3²=71", "2³⋅3²=72"),
+    ("等式复算", r"2^{3}\cdot 3^2 = 71", r"2^{3}\cdot 3^2 = 72"),
     ("合计复算", "先读十二页，又读了两页，共计十三页", "先读十二页，又读了两页，共计十四页"),
     ("单位换算", "3 m² = 300 cm²", "3 m² = 30000 cm²"),
     ("代回原式", "-3(a-2)=6 ⇒ a=4", "-3(a-2)=6 ⇒ a=0"),
@@ -80,6 +83,9 @@ class VerificationTests(TestCase):
         self.assertNotIn("指针顺序", issues(good))
 
     def test_unsupported_expressions_and_explicit_mistakes(self):
+        for text in ("√9=3", "x·2=6", "π⋅2=6.28", "x² + 1 = 2", "2⁻¹=0.5", "sin 0=0"):
+            self.assertFalse(inspect_page(screen(paragraph(text)), SOURCES), text)
+
         for text in ("当 x = 1 时，x + 1 = 2", "t - 2 = 3", "x^2=4", "1/0 无定义", "4/0 不存在。", "2+2=5？",
                      "错误做法是 1+1=3。正确计算为 1+1=2。", "2/3≈0.6667", "9.8 m/s²"):
             self.assertFalse(inspect_page(screen(paragraph(text)), SOURCES), text)

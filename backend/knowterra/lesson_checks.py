@@ -32,7 +32,8 @@ _SQUARED = re.compile(
 _POLYNOMIAL = re.compile(
     rf"{_START}(-?\d{{0,6}})([a-zA-Z])(?:(²|\^2|\^\{{2\}})(?:([+-]\d{{0,6}})\2)?)?([+-]\d{{1,8}})?=({_NUM})"
     rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\2=({_NUM})(?![\w.²³+*/^-])", re.ASCII)
-_POWER = re.compile(r"(?<![\w.^+*/-])(\d{1,6})\^(?:\{(\d{1,2})\}|(\d{1,2}))(?![\w.^])", re.ASCII)
+_POWER = re.compile(r"(?<![\w.^])(\d{1,6})\^(?:\{(\d{1,2})\}|(\d{1,2}))(?![\w.^])", re.ASCII)
+_EXPONENTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
 _AFFINE = re.compile(rf"{_START}(-?\d{{0,6}})\((-?\d{{0,6}})([a-zA-Z])([+-]\d{{1,8}})\)"
                      rf"(?:/([1-9]\d{{0,5}}))?([+-]\d{{1,6}})?=({_NUM})"
                      rf"(?:⇒|=>|推出|得到|所以|故|→|\\Rightarrow)\3=({_NUM})(?![\w.+*/^-])", re.ASCII)
@@ -123,6 +124,31 @@ def _power(match):
     return str(base ** exponent)
 
 
+def _numeric_notation(text):
+    """Normalize complete numeric operations before finding either side of an equality."""
+    text = re.sub(r"(?<=\d)[⁰¹²³⁴⁵⁶⁷⁸⁹]+", lambda m: "^" + m[0].translate(_EXPONENTS), text)
+    text = _POWER.sub(_power, text.translate(str.maketrans("×÷−＝（）", "*/-=()")))
+    text = re.sub(r"(?<=[0-9)])\s*(?:[·⋅∙]|\\cdot(?![A-Za-z]))\s*(?=[(0-9])", "*", text)
+    # A coordinate in a function label must not become the first operand.
+    text = re.sub(r"(?<![\w.])[a-zA-Z]\(\s*[-0-9., ]+\)\s*=(?!=)", " ", text, flags=re.ASCII)
+    return text
+
+
+def _numeric_chains(text):
+    # A matched number may still be part of a radical, product, function or exponent.
+    # Never compare such a fragment with the other side of the equality.
+    for match in _CHAIN.finditer(text):
+        left = text[:match.start()].rstrip()
+        right = text[match.end():].lstrip()
+        if re.search(r"[+*/^_{}√∛∜∑∏∫·⋅∙×÷⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺α-ω\\-]$|(?:sin|cos|tan|log|ln)$", left):
+            continue
+        if re.match(r"[a-zA-Zα-ω⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺·⋅∙×÷^_\\%°!]", right):
+            continue
+        if match[0].strip().startswith(("+", "-", "(")) and re.search(r"[a-zA-Z0-9)]$", left):
+            continue
+        yield match
+
+
 def _count(raw):
     if raw.isdecimal():
         return int(raw)
@@ -207,20 +233,13 @@ def arithmetic(text):
             lhs += coefficient(linear) * value
         if lhs != Fraction(rhs):
             return "代回原式", f"把 {name}={result} 代回，左边为 {lhs}，右边为 {rhs}。"
-    text = _POWER.sub(_power, text)
+    text = _numeric_notation(text)
     # Keep both operands in labelled products such as 密度0.25×区间长度2=0.5.
     text = re.sub(r"(?<=\d)\s*\*\s*(?:区间长度|长度|概率密度|密度)\s*(?=\d)", "*", text)
     text = re.sub(r"(?<=\d)\s*/\s*(?:总人数|总件数|总数|总面积|总量)\s*(?=\d)", "/", text)
-    for match in _CHAIN.finditer(text):
+    for match in _numeric_chains(text):
         raw = match[0].strip()
         if "=" not in raw and "/" not in raw:
-            continue
-        # A numeric suffix of a symbolic expression, e.g. x + 1 = 2, is not an equality.
-        before = text[:match.start()].rstrip()
-        if before and (before[-1] in "+-*/^_}" or (
-                raw.startswith(("+", "-", "(")) and re.search(r"[a-zA-Zα-ω0-9)]$", before))):
-            continue
-        if re.match(r"[a-zA-Zα-ω²³]", text[match.end():]):
             continue
         parts = raw.split("=")
         try:
@@ -315,8 +334,8 @@ def _calculations(text):
     for line in re.split(r"[。；\n]", text):
         if "=" not in line or _WRONG.search(line) or re.search("约等|近似|四舍五入|保留.{1,3}位|[？?]", line):
             continue
-        line = line.translate(str.maketrans("×÷−", "*/-"))
-        for match in _CHAIN.finditer(line):
+        line = _numeric_notation(line)
+        for match in _numeric_chains(line):
             parts = match[0].replace(" ", "").split("=")
             if (len(parts) != 2 or not re.fullmatch(_NUM, parts[1])
                     or not re.fullmatch(r"\d{1,8}[+*/-]\d{1,8}", parts[0])
