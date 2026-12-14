@@ -157,6 +157,71 @@ def _decode_attempt(raw: str):
     return 0, result if isinstance(result, list) else []
 
 
+def tracks_transfer(lesson):
+    return bool(lesson and len(lesson.practice) > 1
+                and any(q.skill == "情境迁移" for group in lesson.practice for q in group))
+
+
+def _assessment(lesson, groups):
+    """Each current group contributes one first and one latest response, regardless of order."""
+    passed = first_passes = corrected = 0
+    transfer, initial_transfer = [], []
+    wrong = None
+    for index, questions in enumerate(lesson.practice):
+        first, latest = groups.get(index, ([], []))
+        passed += bool(latest) and all(a["correct"] for a in latest)
+        first_passes += bool(first) and all(a["correct"] for a in first)
+        corrected += sum(not a["correct"] and b["correct"] for a, b in zip(first, latest))
+        for i, question in enumerate(questions):
+            if question.skill == "情境迁移":
+                transfer.append(latest[i]["correct"] if latest else None)
+                initial_transfer.append(first[i]["correct"] if first else None)
+            if latest and not latest[i]["correct"] and wrong is None:
+                wrong = latest[i]
+    def outcome(values):
+        return False if False in values else None if None in values else True
+    return {
+        "groups": len(lesson.practice), "attempted": len(groups), "passed": passed,
+        "first_passes": first_passes, "corrected": corrected,
+        "transfer": outcome(transfer), "first_transfer": outcome(initial_transfer),
+        "mastered": passed == len(lesson.practice),
+        "review_page": wrong.get("review_page") if wrong else None,
+        "review_hint": (wrong.get("hint") or wrong.get("explanation")) if wrong else None,
+    }, wrong
+
+
+def _assessments(db, project_id, lessons, learner_id=None):
+    if not lessons:
+        return {}
+    where = "project_id = ?"
+    args = [project_id]
+    if learner_id is not None:
+        where += " AND learner_id = ?"
+        args.append(learner_id)
+    if len(lessons) == 1:
+        where += " AND node_id = ?"
+        args.append(next(iter(lessons)))
+    histories = {}
+    for row in db.execute(f"SELECT node_id, learner_id, set_index, result FROM lesson_attempts WHERE {where} ORDER BY rowid", tuple(args)):
+        node, learner, index = row["node_id"], row["learner_id"], row["set_index"]
+        lesson = lessons.get(node)
+        if not lesson or not 0 <= index < len(lesson.practice):
+            continue
+        revision, answers = _decode_attempt(row["result"])
+        if revision != (lesson.first_practice_revision if index == 0 else 0):
+            continue
+        if len(answers) != len(lesson.practice[index]) or not all(
+                isinstance(a, dict) and isinstance(a.get("correct"), bool) for a in answers):
+            continue
+        groups = histories.setdefault((node, learner), {})
+        first = groups[index][0] if index in groups else answers
+        groups[index] = (first, answers)
+    if learner_id is not None:
+        for node in lessons:
+            histories.setdefault((node, learner_id), {})
+    return {key: _assessment(lessons[key[0]], groups) for key, groups in histories.items()}
+
+
 def _wrong_options(answers):
     return ((index, answer) for index, answer in enumerate(answers)
             if isinstance(answer, dict) and answer.get("correct") is False)
@@ -688,11 +753,11 @@ class Store:
         with self.connection() as db:
             return self._write_progress(db, project_id, node_id, action, correct, option, learner_id)
 
-    def _write_progress(self, db, project_id, node_id, action, correct=False, option=None, learner_id="default"):
+    def _write_progress(self, db, project_id, node_id, action, correct=False, option=None, learner_id="default", *, explored_group=False):
         table, key, learner = self._progress_partition(learner_id)
         scope = " AND learner_id = ?" if learner else ""
         values = ", ?" if learner else ""
-        explored = action == "mark" or correct
+        explored = action == "mark" or correct or explored_group
         greatest = "GREATEST" if self.backend == "postgresql" else "MAX"
         db.execute(f"""
             INSERT INTO {table} (project_id, node_id, explored, mastered, attempts, selected_option{key})
@@ -812,7 +877,15 @@ class Store:
         data = json.loads(row["result"])
         return data["answers"] if isinstance(data, dict) else data
 
-    def save_lesson_attempt(self, project_id, node_id, set_index, result, revision=0, learner_id: str = "default"):
+    def assessments(self, project_id, lessons, learner_id=None):
+        tracked = {node: lesson for node, lesson in lessons.items() if tracks_transfer(lesson)}
+        if not tracked:
+            return {}
+        with self.connection() as db:
+            return _assessments(db, project_id, tracked, learner_id)
+
+    def save_lesson_attempt(self, project_id, node_id, set_index, result, revision=0, learner_id: str = "default",
+                            *, lesson=None):
         with self.connection() as db:
             db.execute(
                 """INSERT INTO lesson_attempts (project_id, node_id, set_index, result, learner_id)
@@ -820,9 +893,14 @@ class Store:
                 (project_id, node_id, set_index, json.dumps({"revision": revision, "answers": result}, ensure_ascii=False),
                  learner_id),
             )
-            return self._write_progress(
-                db, project_id, node_id, "answer", all(item["correct"] for item in result), learner_id=learner_id,
-            )
+            correct = all(item["correct"] for item in result)
+            if not tracks_transfer(lesson):
+                return self._write_progress(db, project_id, node_id, "answer", correct, learner_id=learner_id)
+            evidence, _ = _assessments(db, project_id, {node_id: lesson}, learner_id)[node_id, learner_id]
+            state = self._write_progress(db, project_id, node_id, "answer", evidence["mastered"],
+                                         learner_id=learner_id, explored_group=correct)
+            return {**state, "historical_mastered": state["mastered"], "mastered": evidence["mastered"],
+                    "assessment": evidence}
 
     def class_analytics(self, project_id: str):
         with self.connection() as db:

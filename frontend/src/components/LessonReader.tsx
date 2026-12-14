@@ -266,12 +266,13 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
   </p>
 }
 
-function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk, onResult, visited, pages, onRelated }: {
+function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProgress, onAsk, onResult, visited, pages, onRelated }: {
   projectId: string; nodeId: string; count: number
+  assessment?: NodeProgress['assessment']
   visited: ReadonlySet<string>; pages: LessonPage[]; onRelated: (id: string) => void
   onReview: (id: string, hint: string) => void; onProgress: UpdateProgress
   onAsk?: (question: string, reviewPage: string) => void
-  onResult: (result: NonNullable<Awaited<ReturnType<typeof api.practice>>["result"]>) => void
+  onResult: (result: NonNullable<Awaited<ReturnType<typeof api.practice>>["result"]>, progress: NodeProgress) => void
 }) {
   const [set, setSet] = useState(0)
   const [data, setData] = useState<Awaited<ReturnType<typeof api.practice>> | null>(null)
@@ -304,7 +305,7 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
       setRetryOnly(null)
       setData({ ...data, result: response.result })
       onProgress(projectId, nodeId, response.progress)
-      onResult(response.result)
+      onResult(response.result, response.progress)
     } catch (cause) {
       setError(errorText(cause))
     } finally {
@@ -380,6 +381,11 @@ function PracticeReader({ projectId, nodeId, count, onReview, onProgress, onAsk,
         {!data.result ? <Button disabled={busy || choices.some(choice => choice < 0)} onClick={() => void submit()}>{retryOnly ? '提交错题' : '提交这组测验'}</Button> : (
           <div className="flex flex-wrap items-center gap-2">
             <p role="status" className="text-sm font-medium">答对 {data.result.filter(item => item.correct).length}/{data.questions.length} 题</p>
+            {assessment && <>
+              <Badge variant="outline">通过 {assessment.passed}/{assessment.groups} 组</Badge>
+              <Badge variant="outline">{assessment.transfer === null ? '迁移未测' : !assessment.transfer ? '迁移待回学'
+                : assessment.first_transfer ? '迁移首答通过' : '迁移订正通过'}</Badge>
+            </>}
             {set + 1 < count && <Button onClick={() => setSet(set + 1)}>再来几道</Button>}
             {data.result.some(item => !item.correct) && <Button variant="outline" onClick={() => {
               const results = data.result!
@@ -648,11 +654,17 @@ export function LessonReader({ project, node, lesson, onProgress, onSource, onRe
           {practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
             onReady={setGeneratedPracticeCount} />}
           {practiceOpened && practiceCount > 0 && <PracticeReader projectId={project.id} nodeId={node.id} count={practiceCount} onProgress={onProgress}
+            assessment={project.progress[node.id]?.assessment}
             visited={visited} pages={lesson.pages} onRelated={onRelated}
             onAsk={onAsk && ((question, reviewPage) => {
               const target = lesson.pages[reviewIndex(lesson.pages, reviewPage)]
               onAsk(question, target ? { id: target.id, claim: target.claim } : null)
-            })} onResult={results => {
+            })} onResult={(results, progress) => {
+              if (progress.assessment && !progress.mastered) {
+                const { review_page, review_hint } = progress.assessment
+                setReview({ state: review_page ? 'review' : 'learning', page: review_page, hint: review_hint })
+                return
+              }
               const wrong = results.find(result => !result.correct)
               setReview(wrong ? { state: 'review', page: wrong.review_page, hint: wrong.hint || wrong.explanation } :
                 { state: 'passed', page: null, hint: null })

@@ -121,7 +121,12 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
             <TableCell className="min-w-0"><span className="text-xs text-muted-foreground sm:hidden">探索率</span>
               <Rate label={row.title + '探索率'} rate={row.explored_rate} /></TableCell>
             <TableCell className="min-w-0"><span className="text-xs text-muted-foreground sm:hidden">掌握率</span>
-              <Rate label={row.title + '掌握率'} rate={row.mastered_rate} /></TableCell>
+              <Rate label={row.title + '掌握率'} rate={row.mastered_rate} />
+              {row.transfer_count !== undefined && <div className="mt-1 text-xs text-muted-foreground">
+                全组首答通过 {row.first_pass_count} 人 · 订正 {row.corrected_count} 人<br />
+                迁移通过 {row.transfer_count}/{row.transfer_attempted} 人 · 首答通过 {row.first_transfer_count} 人
+              </div>}
+            </TableCell>
             <TableCell><span className="text-xs text-muted-foreground sm:hidden">错题 </span>{row.wrong_count}</TableCell>
             <TableCell><span className="text-xs text-muted-foreground sm:hidden">质量 </span>{scoreText(row.quality_total)}</TableCell>
             <TableCell>{available ? <Publication reviewed={row.reviewed_by_teacher} /> :

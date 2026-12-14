@@ -52,7 +52,7 @@ from .schema import (
 from .storage import AssetStorageError, LocalAssetStorage, create_asset_storage
 from .atlas_recipes import VERSION as ATLAS_VERSION, project_world
 from .traversal_course import TRAVERSAL_ID
-from .store import MaterialRecord, Store
+from .store import MaterialRecord, Store, tracks_transfer
 MAX_FILES_PER_PROJECT = MAX_PROJECT_REGIONS - 1  # One region is reserved for the course overview.
 PRACTICE_JOB_SUFFIX = "#practice"
 EXPERIMENT_JOB_SUFFIX = "#experiment"
@@ -196,13 +196,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return [block.public_payload() if isinstance(block, LabBlock) else block.model_dump(mode="json")
                 for block in blocks]
 
+    def assessed_progress(project_id, definition, learner_id):
+        progress = store.progress(project_id, learner_id)
+        lessons = {key: node.lesson for key, node in definition._nodes_by_id().items() if key in progress}
+        for (key, _), (evidence, _) in store.assessments(project_id, lessons, learner_id).items():
+            state = progress[key]
+            state.update(historical_mastered=state["mastered"], mastered=evidence["mastered"], assessment=evidence)
+        return progress
+
     def project_payload(row, learner_id: str = "default"):
         definition = definition_of(row)
         materials = store.list_materials(row["id"])
         primary_material_id = materials[0]["id"] if materials else ""
         data = definition.model_dump(mode="json", exclude={"outline_decisions"})
         data["atlas_world"] = project_world(definition, row["id"], definition.atlas_world)
-        progress = store.progress(row["id"], learner_id)
+        progress = assessed_progress(row["id"], definition, learner_id)
         weak_counts = store.wrong_answer_counts(row["id"], learner_id)
         data["exploration_summary"], data["cross_links"] = _exploration_overview(definition, progress, weak_counts)
         if definition.exploration_map is None and row["format"] != "example":
@@ -909,13 +917,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         definition = definition_of(get_project_row(project_id))
         nodes = {node.id: node for region in definition.regions for node in region.nodes}
         learner_count, progress_by_node, wrong_counts, mistakes = store.class_analytics(project_id)
+        by_node = defaultdict(list)
+        for (key, _), (summary, _) in store.assessments(project_id, {k: n.lesson for k, n in nodes.items()}).items():
+            by_node[key].append(summary)
         heatmap, low_quality_pages = [], []
         for node in nodes.values():
             progress = progress_by_node.get(node.id, {})
             explored, mastered = progress.get("explored", 0), progress.get("mastered", 0)
             lesson = node.lesson
             quality = lesson.quality if lesson else None
+            assessment = {}
+            if tracks_transfer(lesson):
+                summaries = by_node[node.id]
+                mastered = sum(s["mastered"] for s in summaries)
+                assessment = {"first_pass_count": sum(s["first_passes"] == s["groups"] for s in summaries),
+                              "corrected_count": sum(s["corrected"] > 0 for s in summaries),
+                              "transfer_count": sum(s["transfer"] is True for s in summaries),
+                              "transfer_attempted": sum(s["transfer"] is not None for s in summaries),
+                              "first_transfer_count": sum(s["first_transfer"] is True for s in summaries)}
             heatmap.append({
+                **assessment,
                 "node_id": node.id, "title": node.title, "level": node.level,
                 "explored_count": explored, "mastered_count": mastered,
                 "explored_rate": explored / learner_count if learner_count else 0.0,
@@ -1006,6 +1027,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-review")
     def lesson_review(project_id: str, node_id: str, learner_id: str = Depends(_request_learner)):
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
+        if tracks_transfer(node.lesson):
+            evidence, wrong = store.assessments(project_id, {node_id: node.lesson}, learner_id)[node_id, learner_id]
+            if wrong:
+                return {"state": "review", "page": wrong.get("review_page"),
+                        "hint": wrong.get("hint") or wrong.get("explanation")}
+            state = "passed" if evidence["mastered"] else "learning" if evidence["attempted"] else "unseen"
+            return {"state": state, "page": None, "hint": None}
         latest = (store.latest_lesson_attempt(project_id, node_id, node.lesson.first_practice_revision, learner_id)
                   if node.lesson else None)
         wrong = next((item for item in latest or [] if not item["correct"]), None)
@@ -1072,12 +1100,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             option >= len(question.options) for question, option in zip(questions, request.options)
         ):
             raise HTTPException(422, "请完成这组练习的所有题目。")
-        progress = store.progress(project_id, learner_id)
+        progress = assessed_progress(project_id, definition, learner_id)
         nodes = definition._nodes_by_id()
         prerequisites = [nodes[edge.source] for edge in definition.edges if edge.target == node_id
                          and not progress.get(edge.source, {}).get("mastered")]
         result = feedback_for(lesson, questions, request.options, set(request.visited_pages), prerequisites)
-        progress = store.save_lesson_attempt(project_id, node_id, set_index, result, revision, learner_id)
+        progress = store.save_lesson_attempt(project_id, node_id, set_index, result, revision, learner_id, lesson=lesson)
         return {"result": result, "progress": progress}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/progress")
@@ -1089,7 +1117,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.action == "mark" and not node.lesson and not node.blocks:
             raise HTTPException(422, "这一节的微课还在准备中。")
         if request.action != "answer":
-            return {"progress": store.update_progress(project_id, node_id, request.action, learner_id=learner_id)}
+            state = store.update_progress(project_id, node_id, request.action, learner_id=learner_id)
+            if tracks_transfer(node.lesson):
+                evidence, _ = store.assessments(project_id, {node_id: node.lesson}, learner_id)[node_id, learner_id]
+                state.update(historical_mastered=state["mastered"], mastered=evidence["mastered"], assessment=evidence)
+            return {"progress": state}
         quiz = node.quiz
         if quiz is None or request.option is None or request.option >= len(quiz.options):
             raise HTTPException(422, "请选择有效的测验选项。")

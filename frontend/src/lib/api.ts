@@ -31,6 +31,19 @@ export interface ProjectSummary {
 }
 
 export interface NodeProgress {
+  historical_mastered?: boolean
+  assessment?: {
+    groups: number
+    attempted: number
+    passed: number
+    first_passes: number
+    corrected: number
+    transfer: boolean | null
+    first_transfer: boolean | null
+    review_page: string | null
+    review_hint: string | null
+    mastered: boolean
+  }
   explored: boolean
   mastered: boolean
   attempts: number
@@ -183,6 +196,11 @@ export type QualityDimension = 'restate' | 'exemplify' | 'distinguish' | 'predic
 export type ReadingPageContext = Pick<LessonPage, 'id' | 'claim'>
 
 export interface NodeHeatmapItem {
+  first_pass_count?: number
+  corrected_count?: number
+  transfer_count?: number
+  transfer_attempted?: number
+  first_transfer_count?: number
   node_id: string
   title: string
   level: NodeLevel

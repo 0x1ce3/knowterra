@@ -193,6 +193,48 @@ class PracticeAPI(TestCase):
                              edges=[("basic", "array")])
         return self.store.create_project(definition, [material()])
 
+    def test_mastery_requires_current_groups_and_keeps_first_attempt(self):
+        question = example()
+        transfer = example(question="把非完全二叉树改为货架编号，右孩子下标是多少？")
+        validate_solution(question, audit(), BODY)
+        validate_solution(transfer, audit(skill="情境迁移"), BODY)
+        lesson = course(practice=[[question], [transfer]])
+        pid = self.save(lesson)
+        base = f"/api/projects/{pid}"
+        path = base + "/nodes/array"
+        with TestClient(create_app(self.settings)) as client:
+            def submit(group, answer, learner="a"):
+                response = client.post(f"{path}/practice/{group}", json={"options": [answer]},
+                                       headers={"X-Learner-Id": learner})
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()["progress"]
+
+            a = {"X-Learner-Id": "a"}
+            first = submit(0, 1)
+            self.assertTrue(first["explored"])
+            self.assertFalse(first["mastered"])
+            self.assertIsNone(first["assessment"]["transfer"])
+            self.assertFalse(submit(1, 0)["mastered"])
+            self.assertFalse(submit(0, 1)["mastered"])
+            self.assertEqual(client.get(path + "/lesson-review", headers=a).json()["state"], "review")
+            self.assertFalse(submit(1, 1, "b")["mastered"])
+            self.assertTrue(submit(0, 1, "b")["mastered"])
+            fixed = submit(1, 1)
+            self.assertTrue(fixed["mastered"])
+            self.assertFalse(fixed["assessment"]["first_transfer"])
+            self.assertEqual(fixed["assessment"]["corrected"], 1)
+            self.assertEqual(client.get(base, headers=a).json()["progress"]["array"], fixed)
+            missed = submit(1, 0)
+            self.assertFalse(missed["mastered"])
+            self.assertTrue(missed["historical_mastered"])
+            row = next(r for r in client.get(base + "/analytics").json()["node_heatmap"] if r["node_id"] == "array")
+            self.assertEqual((row["mastered_count"], row["transfer_count"], row["transfer_attempted"]), (1, 1, 2))
+            self.assertEqual((row["first_pass_count"], row["first_transfer_count"]), (1, 1))
+            lesson.first_practice_revision += 1
+            summary, _ = self.store.assessments(pid, {"array": lesson}, "b")["array", "b"]
+            self.assertFalse(summary["mastered"])
+            self.assertEqual(summary["attempted"], 1)
+
     def test_answers_hidden_and_private_remediation_respects_mastery(self):
         item = example()
         validate_solution(item, audit(), BODY)

@@ -104,6 +104,21 @@ class ReconcileTests(unittest.TestCase):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_composed_titles_require_every_qualifier_and_the_same_source(self):
+        for title, target, expected in [
+                ("Balanced Binary Trees", "平衡二叉树", "matched"),
+                ("Balanced Binary Trees", "二叉树", "translation"),
+                ("Weighted Directed Graphs", "带权有向图", "matched"),
+                ("Weighted Directed Graphs", "有向图", "translation"),
+                ("Traversing Sparse Arrays", "稀疏数组遍历", "matched"),
+                ("Binary Search", "二叉搜索", "translation")]:
+            with self.subTest(title=title, target=target):
+                files = [deck(title + "\nA technical description of the operation.")]
+                definition, _ = generate(files, draft(node("a", target, [1])))
+                item = next(i for i in course_audit(files, definition)["items"] if i["text"] == title)
+                self.assertEqual(item["status"], expected)
+                self.assertNotEqual(item.get("lesson_status"), "evidence")
+
     def test_independent_checklist_detects_same_page_omission_despite_full_page_coverage(self):
         files=[deck("条件：有限性、连续性、单值性")]
         checklist=[dict(material_id="intro",page=1,text=t) for t in ("有限性","连续性","单值性")]

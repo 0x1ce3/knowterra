@@ -430,6 +430,37 @@ def _local_glossary(items, unit_of):
     return {key: next(iter(names)) for key, names in translations.items() if len(names) == 1}
 
 
+# Compose short technical headings from their parts. No substring, synonym or
+# source-specific fallback. A qualifier we don't know keeps the item for review.
+_MODIFIERS = {
+    "binary": "二叉", "complete": "完全", "balanced": "平衡", "ordered": "有序",
+    "unordered": "无序", "directed": "有向", "undirected": "无向", "weighted": "带权",
+    "linear": "线性", "circular": "循环", "dynamic": "动态", "static": "静态",
+    "depth": "深度", "breadth": "广度", "first": "优先", "path": "路径",
+    "sequential": "顺序", "recursive": "递归", "parallel": "并行", "sparse": "稀疏",
+}
+_NOUNS = {
+    "tree": "树", "graph": "图", "array": "数组", "queue": "队列", "stack": "栈",
+    "matrix": "矩阵", "table": "表", "list": "表", "compression": "压缩",
+    "search": "搜索", "traversal": "遍历", "structure": "结构", "algorithm": "算法",
+}
+
+
+def _technical_heading(text):
+    words = text.lower().replace("-", " ").split()
+    if not 2 <= len(words) <= 5 or not all(w.isascii() and w.isalpha() for w in words):
+        return None
+    action = {"searching": "查找", "sorting": "排序", "traversing": "遍历"}.get(words[0])
+    if action:
+        words.pop(0)
+    noun = _NOUNS.get(words[-1].removesuffix("s"))
+    if "binary" in words and noun != "树":
+        return None
+    if not noun or any(w not in _MODIFIERS for w in words[:-1]):
+        return None
+    return "".join(_MODIFIERS[w] for w in words[:-1]) + noun + (action or "")
+
+
 def _bilingual_target(term, node):
     """Require an explicit pair, not English words merely used in an example."""
     if not term.isascii() or not re.search("[一-鿿]", node.title):
@@ -540,8 +571,18 @@ def course_audit(materials, definition, checklist=()):
             status, reason = "review", "证据位于目录页，请核对有无实质正文"
         elif kind in {"concept", "manual"}:
             matches = [n for n in targets if any(_matches(t, n) or _key(t) in aliases[n.id] for t in terms)]
+            composed = None
+            if (not matches and kind == "concept" and item.get("explicit") and pair not in directory
+                    and not item.get("inference") and (item.get("alias") or "").isascii()):
+                composed = _technical_heading(text)
+                if composed:
+                    matches = [n for n in targets if n.title == composed]
             if len(matches) == 1:
                 status, reason, targets = "matched", "同页目标命中", matches
+                if composed:
+                    terms.append(composed)
+                    item = {**item, "map_translation": composed}
+                    reason = "原词各部分与同页唯一完整标题逐一对应，讲解依据另核"
                 if item.get("alias_from_unit"):
                     reason = "同一材料、同章原文译名与本页节点吻合"
                 elif not item.get("alias") and _bilingual_target(text, matches[0]):
