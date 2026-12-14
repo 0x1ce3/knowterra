@@ -20,7 +20,7 @@ from .course_audit import coverage_advisories, mentions_hint, page_checklist, re
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
 from .lesson_verification import Verification
-from .lesson_checks import inspect_page
+from .lesson_checks import cofactor_guide, inspect_page, operator_conflict, operator_rows
 from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_practice import (
     SKILLS, explicit_preorder, plan_skills, practice_page_content, trace_question, validate_mix, validate_solution, validate_stems,
@@ -59,7 +59,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d4", "pages-d8", "checks-d5", "practice-d11")
+LESSON_VERSIONS = ("script-d4", "pages-d9", "checks-d6", "practice-d11")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -915,6 +915,8 @@ def generate_page(
         if checks := _source_checks(teaching.confusions, snippets):
             payload["本页核对原句"] = checks
     if beat.action != "hook":
+        if rows := operator_rows(prior):
+            payload["独立复算"] = cofactor_guide(rows)
         prompt += (
             "\n易混点只作核对线索，依据仍是原文。区分充分和必要条件，不能直接套用不代表结论一定错误。"
             "公式先展开一项核对符号、下标及运算对象，等价写法说清替换关系。"
@@ -995,6 +997,9 @@ def generate_page(
             can_split=split_pages is not None, fixes=fixes, audit_predictions=check_predictions,
         )
         page, *continuation = screens
+        for i, screen in enumerate(screens):
+            if issue := operator_conflict(screen, [*prior, *screens[:i]]):
+                raise ValueError(f"{issue.rule}有误。{issue.reason}")
         if continuation:
             split_pages.extend(continuation)
             stats.split_pages += 1
@@ -1883,7 +1888,7 @@ def generate_lesson(
                 # A remapped source or a newly detected contradiction must never reach preview.
                 snippets = {(m.id, p.number): p.text for m in materials for p in m.pages
                             if (m.id, p.number) in source_to_digest}
-                if any(inspect_page(page, snippets) for page in hydrated.pages):
+                if any(inspect_page(page, snippets, hydrated.pages[:i]) for i, page in enumerate(hydrated.pages)):
                     hydrated = None
             if hydrated is not None:
                 if on_page_ready is not None:

@@ -88,7 +88,7 @@ class Verification:
 
     def check(self, page, snippets, prior, goal, *, allow_repair=True):
         """Return an unchanged/verified screen or None. Failures never expose a rejected screen."""
-        issues = inspect_page(page, snippets)
+        issues = inspect_page(page, snippets, prior)
         if not issues:
             if not page.placeholder:
                 for field, text in prose(page):
@@ -154,7 +154,7 @@ class Verification:
             candidate = _replace(page, issue, verdict.replacement)
             if candidate is None:
                 return hold("未能唯一定位有效修正。")
-            remaining = inspect_page(candidate, snippets)
+            remaining = inspect_page(candidate, snippets, prior)
             if any(not i.needs_judgment for i in remaining):
                 return hold(f"修正「{verdict.replacement[:180]}」复算仍有矛盾。")
             validate_page_quality(candidate, prior, goal, None)

@@ -427,7 +427,63 @@ def _diagram_issue(page, trees, snippets):
                         yield "图上夹角", f"由图上两个矢量量得约 {data.angle}°，需核对标注。"
 
 
-def inspect_page(page, snippets):
+def operator_rows(pages):
+    """Recognize only unambiguous operator determinants with simple variables."""
+    found = set()
+    for page in pages:
+        if page.placeholder:
+            continue
+        for b in page.blocks:
+            if b.type != "formula":
+                continue
+            for body in re.findall(r"\\begin\{vmatrix\}(.*?)\\end\{vmatrix\}", b.latex, re.S):
+                rows = [row.split("&") for row in re.split(r"\\\\", body) if row.strip()]
+                if len(rows) != 3 or any(len(row) != 3 for row in rows):
+                    continue
+                axes = [re.fullmatch(r"(?:\\partial|∂)\s*_?\s*(?:\{([a-zA-Z])\}|([a-zA-Z]))", x.strip())
+                        for x in rows[1]]
+                fields = tuple(x.strip() for x in rows[2])
+                if not all(axes) or not all(re.fullmatch("[a-zA-Z]", f) for f in fields):
+                    continue
+                coords = tuple(m[1] or m[2] for m in axes)
+                if len(set(coords + fields)) == 6:
+                    found.add((coords, fields))
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def cofactor_guide(rows):
+    axes, fields = rows
+    def derivative(i, j):
+        return f"∂{fields[j]}/∂{axes[i]}"
+    coefficients = [derivative(i, j) + " − " + derivative(j, i) for i, j in ((1, 2), (2, 0), (0, 1))]
+    return ("仅在沿用相同行列式时，沿首行展开，三个带符号的余子式依次是"
+            + "、".join(coefficients) + "。算子作用在右侧函数上，按余子式交叉求导。")
+
+
+def operator_conflict(page, prior):
+    rows = operator_rows([*prior, page])
+    if not rows:
+        return None
+    axes, fields = rows
+    for field, text in prose(page):
+        if not text or field.endswith(".latex") or page.kind == "counter":
+            continue
+        if field.startswith("blocks.") and _WRONG.search(page.blocks[int(field.split(".")[1])].title or ""):
+            continue
+        for sentence in re.split(r"[。\n！？]", text):
+            if (_WRONG.search(sentence) or re.search(r"不能|不可|不要|并非|不是|误把|散度|反例|错误", sentence)
+                    or "展开" not in sentence and "配对" not in sentence):
+                continue
+            compact = re.sub(r"\s+", "", sentence)
+            diagonal = all(f"∂{axis}作用于{f}" in compact for axis, f in zip(axes, fields))
+            reversed_ops = any(f"{fields[i]}·∂{axes[j]}" in compact and f"{fields[j]}·∂{axes[i]}" in compact
+                               for i, j in ((0, 1), (1, 2), (2, 0)))
+            if diagonal or reversed_ops:
+                return Concern(field, sentence, "算子行列式展开", cofactor_guide(rows))
+    return None
+
+
+def inspect_page(page, snippets, prior=()):
     """Return independently reproducible contradictions and narrowly selected semantic risks."""
     if page.placeholder:
         return []
@@ -436,6 +492,8 @@ def inspect_page(page, snippets):
     code = page.code.text if page.code else "\n".join(sources) if len(sources) == 1 else ""
     trees = [b for b in page.blocks if b.type == "binary-traversal"]
     issues = []
+    if issue := operator_conflict(page, prior):
+        issues.append(issue)
     for label, reason in _diagram_issue(page, trees, snippets):
         issues.append(Concern("title", "图与实验", "媒体冲突", label + " · " + reason, reason))
     sources.extend(image.reading.relation for image in page.images if image.reading and image.reading.relation)

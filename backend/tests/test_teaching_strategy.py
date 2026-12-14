@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from knowterra.course_audit import course_audit, inventory, page_checklist
+from knowterra.lesson_checks import cofactor_guide, inspect_page, operator_rows
 from knowterra.lesson_generation import (
     EvidenceFact, EvidencePlan, _lesson_content_fingerprint, _route_checklist, _source_checks, generate_lesson,
 )
@@ -17,6 +18,21 @@ from test_semantic_outline import deck, draft, generate, node
 
 
 class TeachingTests(TestCase):
+    def test_operator_cofactors_use_actual_rows_and_ignore_counterexamples(self):
+        formula = dict(type="formula", title="三阶行列式", text="沿第一行展开",
+                       latex=r"\begin{vmatrix}a&b&c\\\partial_u&\partial_{v}&\partial_w\\H&J&K\end{vmatrix}")
+        prior = [LessonPage(id="formal-2", title="展开", introduction="计算", kind="formal", blocks=[formula])]
+        self.assertIn("∂K/∂v − ∂J/∂w、∂H/∂w − ∂K/∂u、∂J/∂u − ∂H/∂v", cofactor_guide(operator_rows(prior)))
+        def screen(text, title="分量计算"):
+            return LessonPage(id="demo-3", title="展开", introduction="计算", kind="demo",
+                              blocks=[dict(type="text", title=title, text=text)])
+        for bad in ("按列配对：∂u 作用于 H，∂v 作用于 J，∂w 作用于 K。",
+                    "展开第一列得到 (J·∂w−K·∂v)a。"):
+            self.assertEqual(inspect_page(screen(bad), {}, prior)[0].rule, "算子行列式展开")
+            self.assertFalse(inspect_page(screen(bad, "错误示例"), {}, prior))
+            self.assertFalse(inspect_page(screen(bad), {}))
+        self.assertFalse(inspect_page(screen("沿首行展开，第一项为 a(∂K/∂v − ∂J/∂w)。"), {}, prior))
+
     def setUp(self):
         self.node = _sample_node("m")
         self.ref = self.node.source_refs[0]
