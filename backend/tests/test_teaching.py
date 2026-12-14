@@ -35,6 +35,23 @@ def project(*nodes):
 
 
 class TeachingTests(unittest.TestCase):
+    def test_review_validates_each_excerpt_before_coalescing_a_page(self):
+        pages = source_index(materials("只记录可观察行为。对同一事件独立编码，再核对不同意见。"))
+        graph = project(target("code", "独立编码", 1, anchor="未经核对的引文"))
+        doubts = classify(graph, pages)
+        node = doubts["code"]
+        first = dict(material_id="m", page=1, quote="对同一事件独立编码")
+        second = dict(first, quote="两人必须意见相同")
+        answer = dict(id="code", decision="teach", sources=[first, second])
+        apply_review(doubts, pages, [answer])
+        self.assertEqual(node.teaching_role, "review")
+        second["quote"] = "再核对不同意见"
+        apply_review(doubts, pages, [answer])
+        self.assertEqual(node.teaching_role, "lesson")
+        self.assertEqual(node.anchor, first["quote"])
+        self.assertEqual(len(node.source_refs), 1)
+        self.assertEqual(node.source_pages, [1])
+
     def test_mirrored_regions_require_identical_ownership(self):
         outline = dict(regions=[dict(id="unit", nodes=["n"])],
                        regions_full=[dict(id="unit", nodes_detail=[target("n", "引入", 1)])])

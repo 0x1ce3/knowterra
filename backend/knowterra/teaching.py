@@ -236,10 +236,11 @@ def apply_review(doubts, pages, answers):
                     or quote not in compact(pages[k].text)
                     or not any(r.material_id == k[0] and abs(r.page-k[1]) <= 1 for r in node.source_refs)):
                 break
-            verified[k] = item["quote"]
+            # One physical page can support a goal with several noncontiguous
+            # excerpts. Validate all of them, but bind the page only once.
+            verified.setdefault(k, item["quote"])
         else:
-            if len(verified) != len(refs) or (len(node.source_refs) > 1 and
-                    not {key(r) for r in node.source_refs} <= verified.keys()):
+            if len(node.source_refs) > 1 and not {key(r) for r in node.source_refs} <= verified.keys():
                 continue
             node.anchor = str(next(iter(verified.values())))[:180]
             set_refs(node, [SourceRef(material_id=m, page=p) for m, p in verified])
