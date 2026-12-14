@@ -124,7 +124,9 @@ def checked_verdict(raw, count):
     if count:
         checks = data.pop("checks", None)
         if data.get("decision") == "pass":
-            if not isinstance(checks, list) or len(checks) != count:
+            # A single claim may be supported by several cases. For multiple
+            # claims retain the exact positional mapping required by the prompt.
+            if not isinstance(checks, list) or not (len(checks) == count or count == 1 and 2 <= len(checks) <= 5):
                 raise ValueError("Missing counterexample check")
             for item in checks:
                 test = Challenge.model_validate(item)

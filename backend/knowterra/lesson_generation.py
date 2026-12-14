@@ -60,7 +60,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d20", "practice-d17")
+LESSON_VERSIONS = ("script-d5", "pages-d16", "checks-d21", "practice-d18")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -1234,6 +1234,17 @@ def _practice_call(settings, messages, stats, stage):
                 stats.practice_stage_ms[stage] = stats.practice_stage_ms.get(stage, 0) + elapsed
 
 
+def _author_call(settings, messages, stats):
+    """Retry just the throttled author, retaining the sibling's completed draft."""
+    try:
+        return _practice_call(settings, messages, stats, "assembly")
+    except ModelError as error:
+        if error.status != 429 or not supports_maas_lesson_streaming(settings):
+            raise
+        sleep(5)
+        return _practice_call(settings, messages, stats, "assembly")
+
+
 def _prediction_call(settings, messages, stats):
     _record_model_call(stats, "fast")
     try:
@@ -1489,10 +1500,10 @@ def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> L
                          "任务": "请另选真实职业，先推演一个决策，确保两处隐藏条件都对答案有作用。"}
             cfg = _quiz_settings(practice_settings, tier="strong")
 
-            reply = _practice_call(cfg, [
+            reply = _author_call(cfg, [
                 {"role": "system", "content": task if transfer else task + _PRACTICE_FORMAT},
                 {"role": "user", "content": json.dumps(sheet, ensure_ascii=False)},
-            ], stats, "assembly")
+            ], stats)
             return decode_object(reply)
 
         ordinary = (

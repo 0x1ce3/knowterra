@@ -83,3 +83,25 @@ class SubjectReview(unittest.TestCase):
         self.assertFalse(application_error("无人机速度由随风漂移决定，测风设备记录气流。",""))
         self.assertTrue(application_error("每秒排水两升，求总水量。","由排水强度计算。"))
         self.assertFalse(application_error("每秒排水两升，持续三秒，求总水量。","时间乘速率"))
+
+    def test_single_claim_can_use_multiple_cases_but_every_case_must_pass(self):
+        from knowterra.lesson_verification import checked_verdict
+        case = dict(case="周一发生当天登记", result="同日记录也满足要求", supported=True)
+        raw = dict(decision="pass", basis="日期无须不同", evidence="可相同也可不同",
+                   checks=[case, dict(case, case="周二补记前一天的事件")])
+        self.assertEqual(checked_verdict(json.dumps(raw), 1).decision, "pass")
+        raw["checks"][1]["supported"] = False
+        with self.assertRaises(ValueError):
+            checked_verdict(json.dumps(raw), 1)
+
+    def test_throttled_author_reuses_input_once(self):
+        from knowterra import lesson_generation as gen
+        cfg = Settings(url="https://api.modelarts-maas.com/openai/v1", model="openpangu-2.1-pro")
+        stats = GenerationStats()
+        with patch.object(gen, "sleep"), patch.object(gen, "complete", side_effect=[gen.ModelError("slow", 429), "ok"]):
+            self.assertEqual(gen._author_call(cfg, [], stats), "ok")
+        self.assertEqual(stats.practice_calls, 2)
+        with patch.object(gen, "complete", side_effect=gen.ModelError("timeout", 504)) as call:
+            with self.assertRaises(gen.ModelError):
+                gen._author_call(cfg, [], stats)
+            self.assertEqual(call.call_count, 1)
