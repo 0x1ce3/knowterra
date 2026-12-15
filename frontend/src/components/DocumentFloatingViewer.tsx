@@ -1,5 +1,5 @@
 import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type CSSProperties } from 'react'
 import { assignAtlasBiomes, atlasBiomes } from '@/lib/atlas-biomes'
 import { courseIndex } from '@/lib/study-route'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -18,6 +18,7 @@ const generationStatus: Record<NonNullable<LessonJob['phase']>, string> = {
 }
 
 function skipUnfold(view:HTMLElement){
+  delete view.dataset.preparingEntry
   for(const effect of view.getAnimations({subtree:true})){
     if(effect instanceof CSSAnimation && effect.animationName.startsWith('terra-sanctum-')) effect.finish()
   }
@@ -66,6 +67,29 @@ function NodeDocumentViewer({
 }: DocumentFloatingViewerProps) {
   const currentPage = useRef<ReadingPageContext | null>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const backdrop = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const view = backdrop.current
+    if (!view || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    // A cold first paint may stall after the tab portal mounts. Start the
+    // compositor timeline once frames settle, with a bounded wait on slow devices.
+    view.dataset.preparingEntry = ''
+    const start = performance.now()
+    let last = start
+    let settled = 0
+    function ready(now: number) {
+      if (!view?.hasAttribute('data-preparing-entry')) return
+      settled = now - last <= 40 ? settled + 1 : 0
+      last = now
+      if (settled >= 3 || now - start >= 150) delete view.dataset.preparingEntry
+      else frame = requestAnimationFrame(ready)
+    }
+    let frame = requestAnimationFrame(ready)
+    return () => {
+      cancelAnimationFrame(frame)
+      delete view.dataset.preparingEntry
+    }
+  }, [])
   const [tabBar, setTabBar] = useState<HTMLDivElement | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -209,6 +233,7 @@ function NodeDocumentViewer({
 
   return (
     <div
+      ref={backdrop}
       className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
       role="dialog"
       data-tutor-open={tutorVisible || undefined}
