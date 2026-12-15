@@ -1,0 +1,42 @@
+services:
+  knowterra:
+    image: "${KNOWTERRA_IMAGE:?Set KNOWTERRA_IMAGE to a prebuilt SWR image}"
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${KNOWTERRA_BIND_IP:-127.0.0.1}:${KNOWTERRA_HTTP_PORT:-8765}:8765"
+    env_file: .env
+    mem_limit: 680m
+    memswap_limit: 1192m
+    cpus: 1.0
+    pids_limit: 128
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    volumes:
+      - app-data:/app/.data
+      - type: bind
+        source: ./rds-ca.pem
+        target: /etc/knowterra/rds-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/status', timeout=4).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+volumes:
+  app-data:

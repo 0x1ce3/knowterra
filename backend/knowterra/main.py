@@ -1,33 +1,39 @@
 import asyncio
+from hashlib import sha256
 import json
+import logging
 from collections import defaultdict
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .bst import generate_practice, operation_for, walkthrough
 from .chapter_orchestrator import chapter_glossary, chapter_nodes, detect_duplicate_definitions, is_ready
-from .course_images import prepare_course_images, remove_course_images, render_missing_pdf_images
+from .course_audit import course_audit
+from .course_images import course_image_key, lesson_image_workspace, prepare_course_images, remove_course_images
 from .documents import MAX_UPLOAD_BYTES, DocumentError, extract_document
 from .example import EXAMPLE_ID
 from .icons import resolve_node_icon
 from .lab import LabBlock
 from .ponder import resolve_node_ponder
 from .lab_generation import generate_lab, lab_kind
-from .lesson_generation import EvidencePlan, generate_lesson
+from .lesson_generation import EvidencePlan, TeachingConflict, generate_lesson, generate_lesson_practice
 from .lesson_queue import LessonQueue
-from .model import ROOT, ModelError, Settings, generate_project, tutor_answer
+from .lesson_practice import feedback_for
+from .model import ROOT, ModelError, Settings, generate_project, source_window, tutor_answer
 from .quality import has_current_score, regenerate_page, score_lesson
 from .schema import (
+    MAX_PROJECT_REGIONS,
     BinaryTraversalBlock,
     ChatTurn,
     CreateSessionRequest,
@@ -43,22 +49,29 @@ from .schema import (
     SendMessageRequest,
     SourceRef,
 )
-from .store import MaterialRecord, Store
-
-MAX_FILES_PER_PROJECT = 8
+from .storage import AssetStorageError, LocalAssetStorage, create_asset_storage
+from .atlas_recipes import VERSION as ATLAS_VERSION, project_world
+from .traversal_course import TRAVERSAL_ID
+from .store import MaterialRecord, Store, tracks_transfer
+from .teaching import can_teach
+from .study_route import study_route, teaching_nodes
+MAX_FILES_PER_PROJECT = MAX_PROJECT_REGIONS - 1  # One region is reserved for the course overview.
 PRACTICE_JOB_SUFFIX = "#practice"
 EXPERIMENT_JOB_SUFFIX = "#experiment"
+logger = logging.getLogger(__name__)
 
 
 def _exploration_overview(definition: ProjectDefinition, progress: dict, weak_counts: dict[str, int]):
     nodes = {node.id: node for region in definition.regions for node in region.nodes}
+    ancestry = definition.ancestor_index()
     descendants = defaultdict(list)
     scopes = {}
     for region in definition.regions:
         for node in region.nodes:
-            chain = definition.ancestors(node.id)
+            chain = ancestry[node.id]
             for ancestor in chain:
-                descendants[ancestor.id].append(node.id)
+                if can_teach(node):
+                    descendants[ancestor.id].append(node.id)
             by_level = {item.level: {"id": item.id, "title": item.title, "level": item.level}
                         for item in [*chain, node] if item.level in {"domain", "chapter"}}
             scopes[node.id] = {**by_level, "region": {"id": region.id, "title": region.title, "level": "region"}}
@@ -66,9 +79,10 @@ def _exploration_overview(definition: ProjectDefinition, progress: dict, weak_co
     def rate(ids, flag):
         return sum(bool(progress.get(key, {}).get(flag)) for key in ids) / len(ids) if ids else 0.0
 
+    targets = [k for k, n in nodes.items() if can_teach(n)]
     summary = {
-        "overall_explored_rate": rate(nodes, "explored"),
-        "overall_mastered_rate": rate(nodes, "mastered"),
+        "overall_explored_rate": rate(targets, "explored"),
+        "overall_mastered_rate": rate(targets, "mastered"),
         "by_node": {
             node_id: {"explored_rate": rate(ids, "explored"), "mastered_rate": rate(ids, "mastered"),
                       "weak_count": sum(weak_counts.get(key, 0) for key in ids), "descendant_count": len(ids)}
@@ -94,6 +108,13 @@ def _request_learner(learner_id: str | None = None, x_learner_id: str | None = H
 def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | None,
                     learner_id: str = "default") -> dict:
     context = {}
+    current = next((p for p in node.lesson.pages if p.id == page_id and not p.placeholder), None) if node.lesson else None
+    if page_id and not current:
+        raise HTTPException(409, "该讲解页已更新或仍待核，请重新选择。")
+    if current:
+        from .lesson_practice import practice_page_content
+        context["reading"] = dict(id=current.id, title=current.title, text=practice_page_content(current)[:2200],
+                                  sources=[r.model_dump() for r in current.sources])
     cached = store.latest_lesson_evidence(project_id, node.id)
     if cached:
         try:
@@ -102,6 +123,8 @@ def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | No
             pass
         else:
             refs = {(ref.material_id, ref.page) for ref in node.source_refs}
+            if current and current.sources:
+                refs &= {(r.material_id, r.page) for r in current.sources}
             facts = [fact for fact in plan.facts if (fact.source.material_id, fact.source.page) in refs]
             if facts:
                 context.update(facts=[{"kind": fact.kind, "detail": fact.detail[:320],
@@ -132,7 +155,9 @@ def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | No
                 mistake["question"] = current.question
                 if type(selected_option) is int and 0 <= selected_option < len(current.options):
                     mistake["selected_option_text"] = current.options[selected_option]
-        if mistake:
+        if mistake and (not page_id or result.get("review_page") == page_id):
+            if "question" not in mistake:
+                mistake = {"stale": True, "review_page": result.get("review_page")}
             mistakes.append(mistake)
     if mistakes:
         context["recent_wrong_answers"] = mistakes
@@ -142,6 +167,7 @@ def _tutor_pedagogy(store: Store, project_id: str, node: Node, page_id: str | No
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_environment()
     store = Store(settings.database)
+    asset_storage = create_asset_storage(settings.database.parent / "course-assets")
     asset_tasks: dict[str, asyncio.Task] = {}
     quality_tasks: dict[tuple[str, str], asyncio.Task] = {}
     quality_running: set[tuple[str, str]] = set()
@@ -178,6 +204,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for region in definition.regions:
             for node in region.nodes:
                 if node.id == node_id:
+                    if not can_teach(node):
+                        raise HTTPException(422, node.teaching_reason or "此处为分组或资料，请查看原文。")
                     return node, region
         raise HTTPException(404, "找不到这个知识卡片。")
 
@@ -185,12 +213,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return [block.public_payload() if isinstance(block, LabBlock) else block.model_dump(mode="json")
                 for block in blocks]
 
+    def assessed_progress(project_id, definition, learner_id):
+        progress = store.progress(project_id, learner_id)
+        lessons = {key: node.lesson for key, node in definition._nodes_by_id().items() if key in progress}
+        for (key, _), (evidence, _) in store.assessments(project_id, lessons, learner_id).items():
+            state = progress[key]
+            state.update(historical_mastered=state["mastered"], mastered=evidence["mastered"], assessment=evidence)
+        return progress
+
+    def project_settings(definition):
+        # Only explicit import overrides are pinned. Existing projects follow the service default.
+        return replace(settings, model=definition.generation_model) if definition.generation_model else settings
+
+    def publication_issue(lesson):
+        if lesson.generation_stats.withheld_pages:
+            return "本节仍有正文推理待核对，请先重新生成。"
+        if lesson.status != LessonStatus.ready or any(page.placeholder or page.degraded for page in lesson.pages):
+            return "本节尚未完整生成，请先补全讲解。"
+        return None
+
     def project_payload(row, learner_id: str = "default"):
         definition = definition_of(row)
         materials = store.list_materials(row["id"])
         primary_material_id = materials[0]["id"] if materials else ""
-        data = definition.model_dump(mode="json")
-        progress = store.progress(row["id"], learner_id)
+        data = definition.model_dump(mode="json", exclude={"outline_decisions"})
+        if row["format"] == "custom":
+            data["study_route"] = study_route(definition)
+        data["atlas_world"] = project_world(definition, row["id"], definition.atlas_world)
+        progress = assessed_progress(row["id"], definition, learner_id)
         weak_counts = store.wrong_answer_counts(row["id"], learner_id)
         data["exploration_summary"], data["cross_links"] = _exploration_overview(definition, progress, weak_counts)
         if definition.exploration_map is None and row["format"] != "example":
@@ -221,7 +271,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         {"material_id": primary_material_id, "page": page}
                         for page in node.get("source_pages", [])
                     ]
+                # Origin is owned by the server, never by the outline model.
+                # The revision tracks the source binding, not progress, layout or lesson edits.
+                binding = [node["title"], node["summary"], sorted(
+                    (ref["material_id"], ref["page"]) for ref in node["source_refs"])]
+                node["origin"] = {
+                    "project_id": row["id"], "node_id": node_model.id,
+                    "revision": sha256(json.dumps(binding, ensure_ascii=False).encode()).hexdigest(),
+                }
                 if node_model.lesson:
+                    node["lesson"]["publication_issue"] = publication_issue(node_model.lesson)
                     node["lesson"]["practice_count"] = len(node["lesson"].pop("practice"))
                     if not has_current_score(node_model.lesson):
                         node["lesson"]["quality"] = None
@@ -238,6 +297,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if row["format"] == "custom":
             attached = {(ref["material_id"], ref["page"]) for region in data["regions"]
                         for node in region["nodes"] for ref in node["source_refs"]}
+            attached.update((r.material_id, r.page) for r in definition.reference_pages)
             indexed = [(item.id, page.number) for item in store.list_material_records(row["id"]) for page in item.pages]
             data["source_coverage"] = {
                 "total": len(indexed),
@@ -282,9 +342,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/status")
     def status():
         return {
+            "database_backend": store.backend,
+            "asset_storage_backend": asset_storage.backend,
             "model_configured": settings.configured,
             "fast_model_configured": settings.fast_model_configured,
             "example_id": EXAMPLE_ID,
+            "atlas_version": ATLAS_VERSION,
+            "atlas_example_id": TRAVERSAL_ID,
             "model_name": settings.model,
             "available_models": list(settings.available_models),
         }
@@ -316,17 +380,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def project(project_id: str, learner_id: str = Depends(_request_learner)):
         return project_payload(get_project_row(project_id), learner_id)
 
+    @app.get("/api/projects/{project_id}/knowledge-audit")
+    def knowledge_audit(project_id: str):
+        definition = definition_of(get_project_row(project_id))
+        return course_audit(store.list_material_records(project_id), definition)
+
+    def prepare_project_images(project_id, definition, material_records, raw_files):
+        try:
+            prepare_course_images(asset_storage, project_id, definition, material_records, raw_files)
+        except AssetStorageError:
+            # Keep the imported course. The original PDF is available to retry on demand.
+            logger.warning("Could not store rendered course images for project %s", project_id)
+
     @app.delete("/api/projects/{project_id}")
     async def delete_project(project_id: str):
         row = get_project_row(project_id)
         if row["format"] == "example":
             raise HTTPException(422, "演示工程不支持删除。")
         lesson_queue.discard(project_id)
-        store.delete_project(project_id)
+        local_assets = isinstance(asset_storage, LocalAssetStorage)
+        if local_assets:
+            store.delete_project(project_id)
         task = asset_tasks.get(project_id)
         if task:
             await asyncio.shield(task)
-        await run_in_threadpool(remove_course_images, settings.database, project_id)
+        try:
+            await run_in_threadpool(remove_course_images, asset_storage, project_id)
+        except AssetStorageError as error:
+            raise HTTPException(503, "暂时无法清理课件图片，请重试删除。") from error
+        if not local_assets:
+            store.delete_project(project_id)
         return {"deleted": True}
 
     @app.post("/api/projects", status_code=201)
@@ -335,6 +418,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title: str | None = Form(None),
         model: str | None = Form(None),
     ):
+        started = monotonic()
         raw_files = await read_uploads(files)
         clean_title = title.strip()[:80] if title and title.strip() else None
         clean_model = model.strip()[:120] if model and model.strip() else None
@@ -345,6 +429,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 kind, pages = await run_in_threadpool(extract_document, filename, contents)
                 material_records.append(MaterialRecord(id=uuid4().hex, filename=filename, format=kind, pages=pages))
             definition = await run_in_threadpool(generate_project, run_settings, material_records, clean_title)
+            definition.generation_model = clean_model or None
         except DocumentError as error:
             raise HTTPException(422, str(error)) from error
         except ModelError as error:
@@ -352,9 +437,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         project_id = await run_in_threadpool(store.create_project, definition, material_records, raw_files)
         if settings.vision:
             await run_in_threadpool(
-                prepare_course_images, settings.database, project_id, definition, material_records, raw_files
+                prepare_project_images, project_id, definition, material_records, raw_files
             )
-        return await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
+        created = await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
+        logger.info("map_ready project=%s elapsed_ms=%s", project_id, round((monotonic() - started) * 1000))
+        return created
 
     @app.post("/api/projects/stream")
     async def create_project_stream(
@@ -362,6 +449,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title: str | None = Form(None),
         model: str | None = Form(None),
     ):
+        started = monotonic()
         raw_files = await read_uploads(files)
         clean_title = title.strip()[:80] if title and title.strip() else None
         clean_model = model.strip()[:120] if model and model.strip() else None
@@ -387,6 +475,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
                 yield event({"stage": "generating", "percent": 55})
                 definition = await run_in_threadpool(generate_project, run_settings, material_records, clean_title)
+                definition.generation_model = clean_model or None
 
                 yield event({"stage": "saving", "percent": 90})
                 project_id = await run_in_threadpool(
@@ -396,13 +485,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     async def prepare_assets():
                         try:
                             await run_in_threadpool(
-                                prepare_course_images, settings.database, project_id, definition, material_records, raw_files
+                                prepare_project_images, project_id, definition, material_records, raw_files
                             )
                         finally:
                             asset_tasks.pop(project_id, None)
                     asset_tasks[project_id] = asyncio.create_task(prepare_assets())
                 created = await run_in_threadpool(lambda: project_payload(get_project_row(project_id)))
                 queue_project(project_id, definition)
+                logger.info("map_ready project=%s elapsed_ms=%s", project_id, round((monotonic() - started) * 1000))
                 yield event({"stage": "done", "percent": 100, "project": created})
             except (DocumentError, ModelError) as error:
                 yield event({"stage": "error", "detail": str(error)})
@@ -432,10 +522,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "pages": [page.model_dump() for page in pages],
         }
 
-    def available_page_image(project_id: str, material_id: str, number: int) -> Path | None:
-        assets = (settings.database.parent / "course-assets").resolve()
-        path = (assets / project_id / material_id / f"{number}.png").resolve()
-        return path if path.is_relative_to(assets) and path.is_file() else None
+    def available_page_image(project_id: str, material_id: str, number: int) -> bool:
+        try:
+            return asset_storage.exists(course_image_key(project_id, material_id, number))
+        except ValueError:
+            return False
+        except AssetStorageError as error:
+            raise HTTPException(503, "课件图片存储暂不可用。") from error
 
     @app.get("/api/projects/{project_id}/materials/{material_id}/pages/{number}")
     def material_page(project_id: str, material_id: str, number: int):
@@ -461,10 +554,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = store.get_material(project_id, material_id)
         if not row or number not in {page.number for page in store.pages(row)}:
             raise HTTPException(404, "找不到这个课件页。")
-        path = available_page_image(project_id, material_id, number)
-        if path is None:
-            raise HTTPException(404, "这个课件页的原图未导入。")
-        return FileResponse(path, media_type="image/png")
+        key = course_image_key(project_id, material_id, number)
+        try:
+            if isinstance(asset_storage, LocalAssetStorage):
+                if asset_storage.exists(key):
+                    return FileResponse(asset_storage.path(key), media_type="image/png")
+            else:
+                image = asset_storage.get_bytes(key)
+                if image is not None:
+                    return Response(image, media_type="image/png")
+        except ValueError:
+            pass
+        except AssetStorageError as error:
+            raise HTTPException(503, "课件图片存储暂不可用。") from error
+        raise HTTPException(404, "这个课件页的原图未导入。")
 
     def related_titles(definition: ProjectDefinition, node_id: str) -> dict[str, str]:
         linked = {edge.target for edge in definition.edges if edge.source == node_id}
@@ -476,7 +579,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = get_project_row(project_id)
         definition = definition_of(row)
         node, region = get_node(definition, node_id)
-        if is_ready(node) or (node.lesson and not settings.scripted_lessons and chapter_id is None):
+        if is_ready(node) or (node.lesson and (node.lesson.published_at or node.lesson.reviewed_by_teacher
+                                            or (not settings.scripted_lessons and chapter_id is None))):
             return
         ancestors = definition.ancestors(node_id)
         scope = chapter_id or next((item.id for item in reversed(ancestors) if item.level == "chapter"), region.id)
@@ -491,39 +595,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         materials = store.list_material_records(project_id)
         if not node.source_refs and materials:
             node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
-        if settings.vision and row["format"] == "custom":
-            asset_root = settings.database.parent / "course-assets" / project_id
-            for material in materials:
-                if material.format != "pdf":
-                    continue
-                destination = asset_root / material.id
-                missing = {ref.page for ref in node.source_refs
-                           if ref.material_id == material.id and not (destination / f"{ref.page}.png").is_file()}
-                if missing:
-                    data = store.pdf_upload(material.id)
-                    if data is not None:
-                        missing = render_missing_pdf_images(destination, data, missing)
-                    if missing and not settings.scripted_lessons:
-                        pages = "、".join(map(str, sorted(missing)))
-                        detail = "请重试，若仍失败请检查 PDF 渲染服务。" if data is not None else "请重新导入原 PDF，旧工程没有保存原文件。"
-                        raise HTTPException(424, f"缺少「{material.filename}」第 {pages} 页的原图。{detail}")
-        neighbors = related_titles(definition, node_id)
-        try:
-            lesson = generate_lesson(
-                settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
-                separate_practice=operation is not None,
-                on_page_ready=report_page, chapter_context={"chapter_glossary": glossary} if glossary else None,
-                hierarchy_context={
-                    "level": node.level,
-                    "ancestors": [ancestor.title for ancestor in ancestors],
-                    "direct_children": [child.title for child in definition.direct_children(node_id)],
-                },
-                neighbor_claims={candidate.id: candidate.lesson.goal for group in definition.regions
-                                 for candidate in group.nodes if candidate.id in neighbors
-                                 and candidate.lesson and candidate.lesson.goal},
-            )
-        except ModelError as error:
-            raise HTTPException(error.status, str(error)) from error
+        with ExitStack() as stack:
+            generation_settings = project_settings(definition)
+            if settings.vision and row["format"] == "custom":
+                pages_by_material = {
+                    material.id: {ref.page for ref in node.source_refs if ref.material_id == material.id}
+                    for material in materials if material.format == "pdf"
+                }
+                try:
+                    database, missing_by_material = stack.enter_context(lesson_image_workspace(
+                        asset_storage, settings.database, project_id, pages_by_material, store.pdf_upload,
+                    ))
+                except AssetStorageError as error:
+                    raise HTTPException(503, "课件图片存储暂不可用。") from error
+                if database != settings.database:
+                    generation_settings = replace(generation_settings, database=database)
+                if missing_by_material and not settings.scripted_lessons:
+                    material = next(item for item in materials if item.id in missing_by_material)
+                    missing, has_pdf = missing_by_material[material.id]
+                    pages = "、".join(map(str, sorted(missing)))
+                    detail = "请重试，若仍失败请检查 PDF 渲染服务。" if has_pdf else "请重新导入原 PDF，旧工程没有保存原文件。"
+                    raise HTTPException(424, f"缺少「{material.filename}」第 {pages} 页的原图。{detail}")
+            neighbors = related_titles(definition, node_id)
+            try:
+                lesson = generate_lesson(
+                    generation_settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
+                    separate_practice=operation is not None or settings.scripted_lessons,
+                    on_page_ready=report_page, chapter_context={"chapter_glossary": glossary} if glossary else None,
+                    hierarchy_context={
+                        "level": node.level,
+                        "ancestors": [ancestor.title for ancestor in ancestors],
+                        "direct_children": [child.title for child in definition.direct_children(node_id)],
+                    },
+                    neighbor_claims={candidate.id: candidate.lesson.goal for group in definition.regions
+                                     for candidate in group.nodes if candidate.id in neighbors
+                                     and candidate.lesson and candidate.lesson.goal},
+                )
+            except TeachingConflict as error:
+                # A rejected plan has no safe preview. Persist the stop across prefetch/restart.
+                latest = get_project_row(project_id)
+                checked = definition_of(latest)
+                target = checked._nodes_by_id().get(node_id)
+                if (target and not target.lesson and target.source_refs == node.source_refs
+                        and (target.title, target.summary) == (node.title, node.summary)):
+                    target.teaching_role = "review"
+                    target.teaching_reason = str(error)[:240]
+                    store.update_definition(project_id, latest["definition"], checked)
+                raise HTTPException(error.status, str(error)) from error
+            except ModelError as error:
+                raise HTTPException(error.status, str(error)) from error
         if operation:
             for page in lesson.pages:
                 page.blocks = [block for block in page.blocks if not isinstance(block, (PredictionBlock, BinaryTraversalBlock))]
@@ -536,12 +656,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             updated = definition_of(latest)
             target, _ = get_node(updated, node_id)
             current_lesson = target.lesson.model_dump_json() if target.lesson else None
-            if current_lesson != previous_lesson:
+            if current_lesson != previous_lesson or (node.title, node.summary, node.anchor) != (target.title, target.summary, target.anchor) or (
+                    target.source_refs and node.source_refs != target.source_refs):
                 return
+            if target.lesson and target.lesson.generation_stats.withheld_pages:
+                # A legacy or invalidated checkpoint may have forced a fresh script.
+                # Never replace healthy or teacher-edited pages with that new draft.
+                proposed = {page.id: page for page in lesson.pages}
+                if any(proposed.get(page.id) != page for page in target.lesson.pages if not page.placeholder):
+                    store.record_generation(project_id, node_id, lesson)
+                    raise HTTPException(409, "原讲解已变化，未覆盖已通过的页面。")
             if target.lesson and lesson.status == LessonStatus.partial:
                 previous_pages = sum(not page.placeholder for page in target.lesson.pages)
                 candidate_pages = sum(not page.placeholder for page in lesson.pages)
-                if candidate_pages <= previous_pages:
+                if target.lesson.published_at or target.lesson.reviewed_by_teacher or candidate_pages <= previous_pages:
                     store.record_generation(project_id, node_id, lesson)
                     return
             target.source_refs = node.source_refs
@@ -552,7 +680,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(502, "微课未通过工程校验，请重试。") from error
             generation = (node_id, lesson) if settings.scripted_lessons else None
             if store.update_definition(project_id, latest["definition"], updated, generation=generation):
-                return
+                return lesson
         raise HTTPException(409, "工程正在被修改，请重试。")
 
     def prepare_practice(project_id: str, node_id: str):
@@ -561,20 +689,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if node.lesson is None or not node.lesson.practice_pending:
             return
         operation = operation_for(node.title, f"{definition.title} {region.title}")
-        if operation is None:
+        prepared = None
+        if operation is not None:
+            review_page = next(page.id for page in node.lesson.pages if page.stage == "interact")
+            try:
+                groups = [generate_practice(project_settings(definition), operation, node.title, review_page)]
+            except ModelError as error:
+                raise HTTPException(error.status, str(error)) from error
+        elif node.lesson.source == "scripted":
+            try:
+                prepared = generate_lesson_practice(project_settings(definition), node.lesson, node.lesson.goal or node.summary)
+                groups = prepared.practice
+            except ModelError as error:
+                raise HTTPException(error.status, str(error)) from error
+        else:
             raise HTTPException(422, "这个节点没有可复算的二叉搜索树测验。")
-        review_page = next(page.id for page in node.lesson.pages if page.stage == "interact")
-        try:
-            practice = generate_practice(settings, operation, node.title, review_page)
-        except ModelError as error:
-            raise HTTPException(error.status, str(error)) from error
         for _ in range(3):
             row = get_project_row(project_id)
             updated = definition_of(row)
             target, _ = get_node(updated, node_id)
             if target.lesson is None or not target.lesson.practice_pending:
                 return
-            target.lesson.practice = [practice]
+            if (target.lesson.pages != node.lesson.pages or target.lesson.goal != node.lesson.goal
+                    or target.lesson.first_practice_revision != node.lesson.first_practice_revision):
+                raise HTTPException(409, "讲解已更新，需按当前页面重新生成测验。")
+            if prepared is not None:
+                target.lesson.generation_stats = prepared.generation_stats
+                target.lesson.review_flags = list(dict.fromkeys(target.lesson.review_flags + prepared.review_flags))
+            target.lesson.practice = groups
             target.lesson.practice_pending = False
             checked = ProjectDefinition.model_validate(updated.model_dump())
             if store.update_definition(project_id, row["definition"], checked):
@@ -595,11 +737,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if has_generated_experiment(node):
             return
         refs = {(ref.material_id, ref.page) for ref in node.source_refs}
-        sources = [f"{material.filename} 第 {page.number} 页\n{page.text[:1200]}"
+        sources = [f"{material.filename} 第 {page.number} 页\n{source_window(page.text, node.title, 1200)}"
                    for material in store.list_material_records(project_id) for page in material.pages
-                   if (material.id, page.number) in refs]
+                   if (material.id, page.number) in refs and not page.visual_only]
+        sources.sort(key=lambda text: node.title not in text)
         try:
-            experiment = generate_lab(settings, node.title, kind, sources[:6])
+            experiment = generate_lab(project_settings(definition_of(row)), node.title, kind, sources[:6])
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
         for _ in range(3):
@@ -608,6 +751,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             target, _ = get_node(updated, node_id)
             if has_generated_experiment(target):
                 return
+            if not target.lesson or target.lesson.pages != node.lesson.pages:
+                raise HTTPException(409, "讲解已更新，请按当前页面重新生成实验。")
             page = next((page for page in target.lesson.pages if page.stage == "interact"), None) if target.lesson else None
             if page is None:
                 raise HTTPException(409, "没有可用的交互实验页。")
@@ -625,7 +770,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
         original = node.lesson.model_dump_json()
         try:
-            score = score_lesson(settings, node.lesson)
+            score = score_lesson(project_settings(definition_of(row)), node.lesson)
         except ModelError:
             score = None
         for _ in range(3):
@@ -681,7 +826,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             public_page = {**page.model_dump(mode="json"), "blocks": blocks_payload(page.blocks)}
             loop.call_soon_threadsafe(job.preview, public_page, completed, total)
 
-        await run_in_threadpool(prepare_lesson, project_id, node_id, report_phase, report_page, job.chapter_id)
+        completed = await run_in_threadpool(prepare_lesson, project_id, node_id, report_phase, report_page, job.chapter_id)
+        if completed is None:
+            job.outcome = "preserved"
+            return
+        job.cache_hit = completed.generation_stats.cache_hit
+        job.outcome = "degraded" if completed.generation_stats.degraded_pages else completed.status.value
         if settings.scripted_lessons:
             schedule_quality(project_id, node_id)
 
@@ -691,7 +841,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.configured:
             lesson_queue.enqueue([
                 (project_id, node.id)
-                for region in definition.regions for node in region.nodes if not node.lesson and not node.blocks
+                for node in teaching_nodes(definition)
+                if not node.lesson and not node.blocks
             ])
 
     @app.post("/api/projects/{project_id}/lesson-prefetch", status_code=202)
@@ -704,11 +855,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}/lesson-prefetch")
     async def lesson_prefetch_status(project_id: str):
         definition = definition_of(get_project_row(project_id))
-        counts = dict.fromkeys(("idle", "queued", "running", "ready", "failed"), 0)
+        counts = dict.fromkeys(("idle", "queued", "running", "ready", "partial", "failed"), 0)
         for region in definition.regions:
             for node in region.nodes:
+                if not can_teach(node):
+                    continue
                 job = lesson_queue.jobs.get((project_id, node.id))
-                if node.lesson or node.blocks:
+                if job and job.state in {"queued", "running"}:
+                    counts[job.state] += 1
+                elif node.lesson and publication_issue(node.lesson):
+                    counts["failed" if node.lesson.status == LessonStatus.failed else "partial"] += 1
+                elif node.lesson or node.blocks:
                     counts["ready"] += 1
                 else:
                     counts[job.state if job else "idle"] += 1
@@ -717,7 +874,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def resolve_chapter(project_id: str, chapter_id: str):
         definition = definition_of(get_project_row(project_id))
         try:
-            return chapter_nodes(definition, chapter_id)
+            selected = [n for n in chapter_nodes(definition, chapter_id) if can_teach(n)]
+            if not any(n.teaching_role for n in selected):
+                return selected
+            included = {n.id for n in selected}
+            return [n for n in teaching_nodes(definition) if n.id in included]
         except KeyError as error:
             raise HTTPException(404, "找不到这个章节或区域。") from error
 
@@ -761,25 +922,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         partial = node.lesson is not None and node.lesson.status != LessonStatus.ready
-        if node.lesson and (not retry or not partial):
+        if node.lesson and (not retry or not partial or node.lesson.published_at or node.lesson.reviewed_by_teacher):
             return {"state": "ready", "error": None, "lesson_status": node.lesson.status}
         if not settings.configured:
             raise HTTPException(503, "请先配置模型，再生成微课。")
         return lesson_queue.request((project_id, node_id), retry=retry, partial=partial).payload()
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-job")
-    async def lesson_status(project_id: str, node_id: str, experiment: bool = False,
+    async def lesson_status(project_id: str, node_id: str, experiment: bool = False, after_pages: int | None = None,
                             learner_id: str = Depends(_request_learner)):
         if experiment:
             return experiment_job(project_id, node_id, learner_id=learner_id)
-        row = get_project_row(project_id)
-        node, _ = get_node(definition_of(row), node_id)
+        if after_pages is not None and (pending := lesson_queue.jobs.get((project_id, node_id))):
+            await pending.wait_for_change(after_pages)
+        # The queue already validated the node. Re-read the live job after a
+        # wait because deletion discards it. Only terminal responses need a
+        # fresh definition and the individual learner's progress.
         job = lesson_queue.jobs.get((project_id, node_id))
         if job and job.state in {"queued", "running"}:
-            return job.payload()
+            return {**job.payload(), "supports_wait": True} if after_pages is not None else job.payload()
+        row = get_project_row(project_id)
+        node, _ = get_node(definition_of(row), node_id)
         if node.lesson:
-            return {"state": "ready", "error": None, "lesson_status": node.lesson.status,
-                    "project": project_payload(row, learner_id)}
+            return {"state": "ready", "error": job.error if job and job.state == "failed" else None,
+                    "lesson_status": node.lesson.status, "project": project_payload(row, learner_id)}
         return job.payload() if job else {"state": "idle", "error": None}
 
     def experiment_job(project_id: str, node_id: str, *, request: bool = False, retry: bool = False,
@@ -812,15 +978,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}/analytics")
     def project_analytics(project_id: str):
         definition = definition_of(get_project_row(project_id))
-        nodes = {node.id: node for region in definition.regions for node in region.nodes}
+        nodes = {node.id: node for region in definition.regions for node in region.nodes if can_teach(node)}
         learner_count, progress_by_node, wrong_counts, mistakes = store.class_analytics(project_id)
+        by_node = defaultdict(list)
+        for (key, _), (summary, _) in store.assessments(project_id, {k: n.lesson for k, n in nodes.items()}).items():
+            by_node[key].append(summary)
         heatmap, low_quality_pages = [], []
         for node in nodes.values():
             progress = progress_by_node.get(node.id, {})
             explored, mastered = progress.get("explored", 0), progress.get("mastered", 0)
             lesson = node.lesson
             quality = lesson.quality if lesson else None
+            assessment = {}
+            if tracks_transfer(lesson):
+                summaries = by_node[node.id]
+                mastered = sum(s["mastered"] for s in summaries)
+                assessment = {"first_pass_count": sum(s["first_passes"] == s["groups"] for s in summaries),
+                              "corrected_count": sum(s["corrected"] > 0 for s in summaries),
+                              "transfer_count": sum(s["transfer"] is True for s in summaries),
+                              "transfer_attempted": sum(s["transfer"] is not None for s in summaries),
+                              "first_transfer_count": sum(s["first_transfer"] is True for s in summaries)}
             heatmap.append({
+                **assessment,
                 "node_id": node.id, "title": node.title, "level": node.level,
                 "explored_count": explored, "mastered_count": mastered,
                 "explored_rate": explored / learner_count if learner_count else 0.0,
@@ -860,6 +1039,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lesson = node.lesson
         if lesson is None:
             raise HTTPException(404, "这个节点还没有生成讲解。")
+        if reason := publication_issue(lesson):
+            raise HTTPException(409, reason)
         if not lesson.reviewed_by_teacher or lesson.published_at is None:
             lesson.reviewed_by_teacher = True
             lesson.published_at = lesson.published_at or datetime.now(timezone.utc).isoformat()
@@ -893,7 +1074,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(503, "请先配置模型，再重写讲解页。")
         materials = store.list_material_records(project_id)
         try:
-            lesson = await run_in_threadpool(regenerate_page, settings, node.lesson, page_id,
+            lesson = await run_in_threadpool(regenerate_page, project_settings(definition), node.lesson, page_id,
                                             node=node, materials=materials, neighbors=related_titles(definition, node_id))
         except ModelError as error:
             raise HTTPException(error.status, str(error)) from error
@@ -909,6 +1090,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/projects/{project_id}/nodes/{node_id}/lesson-review")
     def lesson_review(project_id: str, node_id: str, learner_id: str = Depends(_request_learner)):
         node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
+        if tracks_transfer(node.lesson):
+            evidence, wrong = store.assessments(project_id, {node_id: node.lesson}, learner_id)[node_id, learner_id]
+            if wrong:
+                return {"state": "review", "page": wrong.get("review_page"),
+                        "hint": wrong.get("hint") or wrong.get("explanation")}
+            state = "passed" if evidence["mastered"] else "learning" if evidence["attempted"] else "unseen"
+            return {"state": state, "page": None, "hint": None}
         latest = (store.latest_lesson_attempt(project_id, node_id, node.lesson.first_practice_revision, learner_id)
                   if node.lesson else None)
         wrong = next((item for item in latest or [] if not item["correct"]), None)
@@ -919,14 +1107,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state = "passed" if latest or (progress and progress["explored"]) else "learning" if progress else "unseen"
         return {"state": state, "page": None, "hint": None}
 
-    def lesson_questions(project_id, node_id, set_index):
-        node, _ = get_node(definition_of(get_project_row(project_id)), node_id)
+    def lesson_questions(definition, node_id, set_index):
+        node, _ = get_node(definition, node_id)
         if node.lesson is None or not 0 <= set_index < len(node.lesson.practice):
             raise HTTPException(404, "找不到这组练习。")
         revision = node.lesson.first_practice_revision if set_index == 0 else 0
-        return node.lesson.practice[set_index], revision
+        return node.lesson, node.lesson.practice[set_index], revision
 
-    def practice_job_status(project_id: str, node_id: str, *, request: bool = False, retry: bool = False):
+    def practice_job_status(project_id: str, node_id: str, *, request: bool = False, retry: bool = False, background: bool = False):
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         if node.lesson is None:
@@ -939,44 +1127,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request:
             if not settings.configured:
                 raise HTTPException(503, "请先配置模型，再生成测验。")
+            if background:
+                lesson_queue.enqueue([key], reading=True)
+                return lesson_queue.jobs[key].payload()
             return lesson_queue.request(key, retry=retry).payload()
         job = lesson_queue.jobs.get(key)
         return job.payload() if job else {"state": "idle", "error": None}
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/practice-job")
-    async def get_practice_job(project_id: str, node_id: str):
-        return practice_job_status(project_id, node_id)
+    async def get_practice_job(project_id: str, node_id: str, wait: bool = False):
+        if wait and (pending := lesson_queue.jobs.get((project_id, node_id + PRACTICE_JOB_SUFFIX))):
+            await pending.wait_for_change(0)
+        state = practice_job_status(project_id, node_id)
+        return {**state, "supports_wait": True} if wait else state
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/practice-job", status_code=202)
-    async def request_practice_job(project_id: str, node_id: str, retry: bool = False):
-        return practice_job_status(project_id, node_id, request=True, retry=retry)
+    async def request_practice_job(project_id: str, node_id: str, retry: bool = False, background: bool = False):
+        return practice_job_status(project_id, node_id, request=True, retry=retry, background=background)
 
     @app.get("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
     def get_practice(project_id: str, node_id: str, set_index: int, learner_id: str = Depends(_request_learner)):
-        questions, revision = lesson_questions(project_id, node_id, set_index)
+        _, questions, revision = lesson_questions(definition_of(get_project_row(project_id)), node_id, set_index)
         return {
-            "questions": [question.model_dump(exclude={"answer_index", "explanation", "feedback"}) for question in questions],
+            "draft_key": sha256(json.dumps([learner_id, project_id, node_id, set_index, revision,
+                                             [(q.question, q.options) for q in questions]]).encode()).hexdigest(),
+            "questions": [question.model_dump(include={"question", "options", "review_page", "skill"}, exclude_none=True)
+                          for question in questions],
             "result": store.lesson_attempt(project_id, node_id, set_index, revision, learner_id),
         }
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/practice/{set_index}")
     def submit_practice(project_id: str, node_id: str, set_index: int, request: LessonAnswers,
                         learner_id: str = Depends(_request_learner)):
-        questions, revision = lesson_questions(project_id, node_id, set_index)
+        definition = definition_of(get_project_row(project_id))
+        lesson, questions, revision = lesson_questions(definition, node_id, set_index)
         if len(request.options) != len(questions) or any(
             option >= len(question.options) for question, option in zip(questions, request.options)
         ):
             raise HTTPException(422, "请完成这组练习的所有题目。")
-        result = [
-            {
-                "selected_option": option, "correct": option == question.answer_index,
-                "answer_index": question.answer_index, "explanation": question.explanation,
-                "review_page": question.review_page,
-                "hint": question.feedback[option] if question.feedback else None,
-            }
-            for question, option in zip(questions, request.options)
-        ]
-        progress = store.save_lesson_attempt(project_id, node_id, set_index, result, revision, learner_id)
+        progress = assessed_progress(project_id, definition, learner_id)
+        nodes = definition._nodes_by_id()
+        prerequisites = [nodes[edge.source] for edge in definition.edges if edge.target == node_id
+                         and not progress.get(edge.source, {}).get("mastered")]
+        result = feedback_for(lesson, questions, request.options, set(request.visited_pages), prerequisites)
+        progress = store.save_lesson_attempt(project_id, node_id, set_index, result, revision, learner_id, lesson=lesson)
         return {"result": result, "progress": progress}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/progress")
@@ -988,7 +1182,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.action == "mark" and not node.lesson and not node.blocks:
             raise HTTPException(422, "这一节的微课还在准备中。")
         if request.action != "answer":
-            return {"progress": store.update_progress(project_id, node_id, request.action, learner_id=learner_id)}
+            state = store.update_progress(project_id, node_id, request.action, learner_id=learner_id)
+            if tracks_transfer(node.lesson):
+                evidence, _ = store.assessments(project_id, {node_id: node.lesson}, learner_id)[node_id, learner_id]
+                state.update(historical_mastered=state["mastered"], mastered=evidence["mastered"], assessment=evidence)
+            return {"progress": state}
         quiz = node.quiz
         if quiz is None or request.option is None or request.option >= len(quiz.options):
             raise HTTPException(422, "请选择有效的测验选项。")
@@ -997,35 +1195,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"progress": state, "correct": correct, "explanation": quiz.explanation if correct else ""}
 
     @app.get("/api/projects/{project_id}/sessions")
-    def list_sessions(project_id: str):
+    def list_sessions(project_id: str, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        return store.list_sessions(project_id)
+        return store.list_sessions(project_id, learner_id=learner_id)
 
     @app.post("/api/projects/{project_id}/sessions", status_code=201)
-    def create_session(project_id: str, request: CreateSessionRequest | None = None):
+    def create_session(project_id: str, request: CreateSessionRequest | None = None, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        return store.create_session(project_id, request.title if request else None)
+        return store.create_session(project_id, request.title if request else None, learner_id=learner_id)
 
     @app.get("/api/projects/{project_id}/sessions/{session_id}")
-    def get_session(project_id: str, session_id: str):
+    def get_session(project_id: str, session_id: str, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        session = store.get_session(project_id, session_id)
+        session = store.get_session(project_id, session_id, learner_id=learner_id)
         if session is None:
             raise HTTPException(404, "找不到这个对话会话。")
         return session
 
     @app.patch("/api/projects/{project_id}/sessions/{session_id}")
-    def rename_session(project_id: str, session_id: str, request: RenameSessionRequest):
+    def rename_session(project_id: str, session_id: str, request: RenameSessionRequest, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        updated = store.rename_session(project_id, session_id, request.title)
+        updated = store.rename_session(project_id, session_id, request.title, learner_id=learner_id)
         if updated is None:
             raise HTTPException(404, "找不到这个对话会话。")
         return updated
 
     @app.delete("/api/projects/{project_id}/sessions/{session_id}")
-    def delete_session(project_id: str, session_id: str):
+    def delete_session(project_id: str, session_id: str, learner_id: str = Depends(_request_learner)):
         get_project_row(project_id)
-        if not store.delete_session(project_id, session_id):
+        if not store.delete_session(project_id, session_id, learner_id=learner_id):
             raise HTTPException(404, "找不到这个对话会话。")
         return {"deleted": True}
 
@@ -1033,20 +1231,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def send_message(project_id: str, session_id: str, request: SendMessageRequest,
                      learner_id: str = Depends(_request_learner)):
         row = get_project_row(project_id)
-        session = store.get_session(project_id, session_id)
+        session = store.get_session(project_id, session_id, learner_id=learner_id)
         if session is None:
             raise HTTPException(404, "找不到这个对话会话。")
         definition = definition_of(row)
         materials = store.list_material_records(project_id)
         node = None
+        if request.page_id and not request.node_id:
+            raise HTTPException(422, "指定讲解页时须选择课节。")
         if request.node_id:
             node, _ = get_node(definition, request.node_id)
             if not node.source_refs and materials:
                 node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
-        history = [ChatTurn(role=msg["role"], text=msg["text"][:2800]) for msg in session["messages"]]
+        history = [ChatTurn(role=msg["role"], text=msg["text"][:2800]) for msg in session["messages"]
+                   if msg["node_id"] == request.node_id]
         try:
             answer = tutor_answer(
-                settings, definition.title, node, materials, request.question, history,
+                project_settings(definition), definition.title, node, materials, request.question, history,
                 pedagogy_context=_tutor_pedagogy(store, project_id, node, request.page_id, learner_id) if node else None,
             )
         except ModelError as error:
@@ -1058,6 +1259,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             answer.text,
             node.id if node else None,
             answer.citations,
+            learner_id=learner_id,
         )
 
     frontend = ROOT / "frontend" / "dist"

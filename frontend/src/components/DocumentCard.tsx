@@ -36,40 +36,52 @@ interface DocumentCardProps {
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
-export function DocumentSection({ block, onLine, codeText, onPredictionAnswered }: {
+export function DocumentSection({ block, onLine, codeText, firstLine, onPredictionAnswered, entry }: {
+  entry?: { step: number }
   block: Block
   onLine?: (line: number | null) => void
   codeText?: string
+  firstLine?: number | null
   onPredictionAnswered?: () => void
 }) {
+  const isBoard = block.type !== 'formula' && block.type !== 'text' && block.type !== 'prediction'
+  let content
+  switch (block.type) {
+    case 'lab':
+      content = <GenericLab lab={block} />
+      break
+    case 'binary-traversal':
+      content = <BinaryTraversal block={block} onLine={onLine} codeText={codeText} firstLine={firstLine} entry={entry} />
+      break
+    case 'prediction':
+      content = <PredictionExercise prediction={block} onAnswered={onPredictionAnswered} />
+      break
+    case 'tree-representation':
+      content = <TreeRepresentation key={block.root} root={block.root} children={block.children} challengeNode={block.challenge_node} />
+      break
+    case 'steps':
+    case 'diagram':
+      content = <InteractiveBlock block={block} />
+      break
+    case 'formula':
+      content = <div className="space-y-3">
+        <Card className="min-w-0 gap-0 bg-card py-4 shadow-xs">
+          <CardContent className="overflow-x-auto px-4 text-center sm:px-6">
+            <Suspense fallback={<code className="font-mono text-sm">{block.latex}</code>}>
+              <Formula latex={block.latex} />
+            </Suspense>
+          </CardContent>
+        </Card>
+        <LessonText className="text-[15px] leading-7 text-foreground/90" text={block.text} />
+      </div>
+      break
+    case 'text':
+      content = <LessonText className="text-[15px] leading-7 text-foreground/90" text={block.text} />
+  }
   return (
-    <section className="space-y-3">
+    <section className="min-w-0 space-y-3">
       <h2 className="text-lg font-semibold tracking-tight text-foreground">{block.title}</h2>
-
-      {block.type === 'lab' ? (
-        <GenericLab lab={block} />
-      ) : block.type === 'binary-traversal' ? (
-        <BinaryTraversal block={block} onLine={onLine} codeText={codeText} />
-      ) : block.type === 'prediction' ? (
-        <PredictionExercise prediction={block} onAnswered={onPredictionAnswered} />
-      ) : block.type === 'tree-representation' ? (
-        <TreeRepresentation key={block.root} root={block.root} children={block.children} challengeNode={block.challenge_node} />
-      ) : block.type === 'steps' || block.type === 'diagram' ? (
-        <InteractiveBlock block={block} />
-      ) : (
-        <div className="space-y-3">
-          {block.type === 'formula' && (
-            <Card className="bg-muted/30 py-4 shadow-none">
-              <CardContent className="overflow-x-auto px-5 text-center">
-                <Suspense fallback={<code className="font-mono text-sm">{block.latex}</code>}>
-                  <Formula latex={block.latex} />
-                </Suspense>
-              </CardContent>
-            </Card>
-          )}
-          <LessonText className="text-[15px] leading-7 text-foreground/90" text={block.text} />
-        </div>
-      )}
+      {isBoard ? <Card className="min-w-0 gap-0 rounded-xl bg-card p-3 shadow-xs sm:p-4">{content}</Card> : content}
     </section>
   )
 }

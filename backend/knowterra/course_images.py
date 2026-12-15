@@ -1,5 +1,7 @@
-"""Keep local images for the PDF pages cited by a generated course."""
+"""Render and store images for the PDF pages cited by a generated course."""
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import logging
 import shutil
 import subprocess
@@ -7,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .schema import ProjectDefinition
+from .storage import AssetStorage, LocalAssetStorage
 from .store import MaterialRecord
 
 logger = logging.getLogger(__name__)
@@ -78,28 +81,97 @@ def render_missing_pdf_images(destination: Path, data: bytes, pages: set[int]) -
     return {page for page in missing if not (destination / f"{page}.png").is_file()}
 
 
+def course_image_key(project_id: str, material_id: str, page: int) -> str:
+    return f"{project_id}/{material_id}/{page}.png"
+
+
+def _render_course_pages(storage: AssetStorage, project_id: str, material_id: str, data: bytes, pages: set[int]):
+    def key(page: int) -> str:
+        return course_image_key(project_id, material_id, page)
+
+    if isinstance(storage, LocalAssetStorage):
+        return render_missing_pdf_images(storage.path(key(1)).parent, data, pages)
+
+    missing = {page for page in pages if not storage.exists(key(page))}
+    if not missing:
+        return set()
+    with TemporaryDirectory() as temp:
+        workspace = Path(temp)
+        remaining = render_missing_pdf_images(workspace, data, missing)
+        for page in missing - remaining:
+            storage.put_bytes(key(page), (workspace / f"{page}.png").read_bytes(), "image/png")
+        return remaining
+
+
 def prepare_course_images(
-    database: Path,
+    storage: AssetStorage | Path,
     project_id: str,
     definition: ProjectDefinition,
     materials: list[MaterialRecord],
     uploads: list[tuple[str, bytes]],
 ):
+    if isinstance(storage, Path):
+        storage = LocalAssetStorage(storage.parent / "course-assets")
     selected: dict[str, set[int]] = {}
     for region in definition.regions:
         for node in region.nodes:
             for ref in node.source_refs:
                 selected.setdefault(ref.material_id, set()).add(ref.page)
 
-    asset_root = database.parent / "course-assets" / project_id
     for material, (_, data) in zip(materials, uploads, strict=True):
-        if material.format != "pdf" or material.id not in selected:
+        if material.format == "pdf" and material.id in selected:
+            _render_course_pages(storage, project_id, material.id, data, selected[material.id])
+
+
+def remove_course_images(storage: AssetStorage | Path, project_id: str):
+    if isinstance(storage, Path):
+        storage = LocalAssetStorage(storage.parent / "course-assets")
+    storage.delete_prefix(project_id)
+
+
+@contextmanager
+def lesson_image_workspace(
+    storage: AssetStorage, database: Path, project_id: str, pages_by_material: dict[str, set[int]],
+    load_pdf: Callable[[str], bytes | None],
+) -> Iterator[tuple[Path, dict[str, tuple[set[int], bool]]]]:
+    """Expose the renderer's path contract and hydrate cloud images for this generation only."""
+    if isinstance(storage, LocalAssetStorage):
+        yield database, _hydrate_lesson_images(storage, storage, project_id, pages_by_material, load_pdf)
+    else:
+        with TemporaryDirectory(prefix="knowterra-vision-") as temp:
+            workspace = Path(temp)
+            staging = LocalAssetStorage(workspace / "course-assets")
+            missing = _hydrate_lesson_images(storage, staging, project_id, pages_by_material, load_pdf)
+            yield workspace / database.name, missing
+
+
+def _hydrate_lesson_images(
+    storage: AssetStorage, staging: LocalAssetStorage, project_id: str,
+    pages_by_material: dict[str, set[int]], load_pdf: Callable[[str], bytes | None],
+) -> dict[str, tuple[set[int], bool]]:
+    unresolved = {}
+    for material_id, pages in pages_by_material.items():
+        missing = set()
+        for page in pages:
+            key = course_image_key(project_id, material_id, page)
+            if storage is staging:
+                if not storage.exists(key):
+                    missing.add(page)
+            elif (image := storage.get_bytes(key)) is None:
+                missing.add(page)
+            else:
+                staging.put_bytes(key, image, "image/png")
+        if not missing:
             continue
-        render_missing_pdf_images(asset_root / material.id, data, selected[material.id])
-
-
-def remove_course_images(database: Path, project_id: str):
-    root = (database.parent / "course-assets").resolve()
-    target = (root / project_id).resolve()
-    if target.parent == root and target.name == project_id and target.is_dir():
-        shutil.rmtree(target)
+        pdf = load_pdf(material_id)
+        if pdf is None:
+            unresolved[material_id] = missing, False
+            continue
+        remaining = _render_course_pages(staging, project_id, material_id, pdf, missing)
+        if storage is not staging:
+            for page in missing - remaining:
+                key = course_image_key(project_id, material_id, page)
+                storage.put_bytes(key, staging.path(key).read_bytes(), "image/png")
+        if remaining:
+            unresolved[material_id] = remaining, True
+    return unresolved

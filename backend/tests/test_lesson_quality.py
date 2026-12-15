@@ -5,6 +5,7 @@ from unittest.mock import patch
 from backend.tests.content_fixtures import CLOSE_BLOCKS, DEMO_INTRO, EXAMPLE_TEXT, FORMAL_BLOCKS, FORMAL_INTRO, HOOK
 
 from backend.knowterra import lesson_generation
+from backend.knowterra.lesson_checks import arithmetic, inspect_page
 from backend.knowterra.lesson_quality import (
     QuizVerdictError, claim_similarity, latex_fingerprint, log_page_advisories,
     matches_next_node, validate_page_quality, validate_quiz_verdicts,
@@ -30,6 +31,23 @@ def verdicts(*values):
 
 
 class LessonQualityTests(unittest.TestCase):
+    def test_density_product_checks_both_factors(self):
+        self.assertIsNone(arithmetic("概率=密度0.25×区间长度2=0.5"))
+        self.assertEqual(arithmetic("概率=密度0.25×区间长度2=0.4")[0], "等式复算")
+
+    def test_tree_claim_requires_a_real_gap(self):
+        tree = dict(type="tree-representation", title="错误候选：底层中间留空", root="A",
+                    children={"A": ["B", "C"], "B": ["D", "E"], "C": ["F", "G"],
+                              "D": [], "E": [], "F": [], "G": []})
+        def conflicts(block):
+            return [issue for issue in inspect_page(page("counter", [block]), {}) if issue.rule == "媒体冲突"]
+
+        self.assertTrue(conflicts(tree))
+        self.assertFalse(conflicts({**tree, "title": "底层中间留空吗？"}))
+        self.assertFalse(conflicts(dict(type="binary-traversal", mode="orders", title=tree["title"], root="A",
+                                        children={"A": ["B", "C"], "B": ["D", None], "C": ["E", None],
+                                                  "D": [None, None], "E": [None, None]})))
+
     def check_page(self, target, previous=None, next_title=None):
         return validate_page_quality(target, previous or [], "一整节的主张。", next_title)
 
@@ -101,6 +119,8 @@ class LessonQualityTests(unittest.TestCase):
         raw["options"] = ["序号是 3", "结点 4", "位于 ３ 号格"]
         with self.assertRaisesRegex(ValueError, "重复或等价"):
             validate_quiz_verdicts(LessonQuestion.model_validate(raw), verdicts(False, True, False))
+        raw["options"] = ["区间两端 |Ψ|² 的差", "区间内 |Ψ|² 的定积分", "区间内 |Ψ|² 的最大值"]
+        validate_quiz_verdicts(LessonQuestion.model_validate(raw), verdicts(False, True, False))
 
     def test_quiz_rewrites_twice_then_generates_replacement_and_hides_original_answer(self):
         question = {
@@ -227,7 +247,7 @@ class Step2ALegalSampleTests(unittest.TestCase):
         from backend.knowterra.schema import GenerationStats
 
         beat = Beat(action=kind, purpose="讲清当前要点。", source_refs=[self.source])
-        script = LessonScript.model_construct(claim=self.script_goal, next_node_id=None)
+        script = LessonScript.model_construct(claim=self.script_goal, next_node_id=None, exit_hook='复习适用条件。')
         flags = []
         stats = GenerationStats()
         prompts = []
@@ -248,6 +268,17 @@ class Step2ALegalSampleTests(unittest.TestCase):
 
     def test_legal_hook_without_optional_blocks(self):
         self.assertEqual(self.validate(page("hook", [])), [])
+
+    def test_short_page_retry_does_not_ask_for_more_steps(self):
+        for kind in ("hook", "close"):
+            valid = page(kind, [text("核对条件"), text("看下一步")])
+            invalid = page(kind, [text(str(i), "用一个具体例子说明。" * 20) for i in range(5)])
+            result, _, stats, prompts = self.generate(kind, valid, invalid)
+            self.assertEqual(stats.page_retries, 1)
+            self.assertEqual(result.blocks, valid.blocks)
+            self.assertIn(lesson_generation._SHORT_PAGE_RULES[kind], prompts[0][0])
+            self.assertIn(lesson_generation._SHORT_PAGE_RULES[kind], prompts[-1][-1])
+            self.assertNotIn(lesson_generation._STEP_COUNT_RULE, prompts[-1][-1])
 
     def test_legal_hook_text_block_after_wrong_block_type(self):
         valid = page("hook", [text("试着在格子里定位", "桌上摆着三个盒子，若标记被擦掉，则先根据盒子的位置判断哪一个曾放在第一格。")])

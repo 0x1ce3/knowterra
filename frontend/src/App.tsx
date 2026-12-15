@@ -1,5 +1,6 @@
+import { courseIndex } from '@/lib/study-route'
 import {
-  AlertCircle, Backpack, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
+  AlertCircle, Backpack, ClipboardList, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
 } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -19,6 +20,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import {
   api, errorText, type Citation, type KnowledgeNode, type MaterialDetail,
   type MaterialSummary, type NodeProgress, type Project, type ProjectSummary,
+  type PublishLessonResponse, type ReadingPageContext,
   type Region, type ServiceStatus,
 } from '@/lib/api'
 import { AppSidebar } from './components/AppSidebar'
@@ -29,13 +31,21 @@ import {
 import { ExplorationAtlas } from './components/ExplorationAtlas'
 import { OverviewAtlas } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
+import { TeacherWorkbench } from './components/TeacherWorkbench'
 import { Tutor } from './components/Tutor'
 
 type Overlay = 'create' | 'settings' | 'source' | 'material' | null
 
+function learningNodes(project:Project) {
+  const nodes=project.regions.flatMap(region=>region.nodes)
+  if(!project.exploration_map)return nodes
+  const targets=new Set(courseIndex(project.exploration_map,nodes).ids)
+  return nodes.filter(n=>targets.has(n.id))
+}
+
 function summaryOf(project: Project): ProjectSummary {
-  const allNodes = project.regions.flatMap(region => region.nodes)
-  const exploredCount = allNodes.filter(node => project.progress[node.id]?.explored).length
+  const allNodes = learningNodes(project)
+  const exploredCount = allNodes.filter(node => project.progress[node.id]?.explored || project.progress[node.id]?.mastered).length
   return {
     id: project.id,
     title: project.title,
@@ -72,7 +82,13 @@ function KnowTerraShell() {
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
   const [openNodeId, setOpenNodeId] = useState<string | null>(null)
+  const [followNode,setFollowNode] = useState<string>()
+  const [returnIndex, setReturnIndex] = useState(0)
+  const [initialPageId, setInitialPageId] = useState<string | null>(null)
+  const [readingPage, setReadingPage] = useState<ReadingPageContext | null>(null)
+  const [teacherOpen, setTeacherOpen] = useState(false)
   const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
+  const [tutorPage, setTutorPage] = useState<{ page: ReadingPageContext | null; followReading: boolean } | null>(null)
   const [tutorNodeId, setTutorNodeId] = useState<string | null>(null)
   const [tutorOpen, setTutorOpen] = useState(false)
   const [tutorMounted, setTutorMounted] = useState(false)
@@ -99,11 +115,21 @@ function KnowTerraShell() {
   const materialRequest = useRef(0)
 
   function showProject(next: Project) {
+    setFollowNode(undefined)
     setProject(next)
     setOpenNodeId(null)
+    setInitialPageId(null)
+    setTeacherOpen(false)
+    setTutorPage(null)
     setTutorNodeId(null)
     setTutorDraft(null)
     localStorage.setItem('knowterra-project', next.id)
+    const url = new URL(window.location.href)
+    if (url.searchParams.has('project') && url.searchParams.get('project') !== next.id) {
+      url.searchParams.delete('worldSeed')
+      url.searchParams.set('project', next.id)
+      window.history.replaceState(window.history.state, '', url)
+    }
   }
 
   async function loadProject(id: string) {
@@ -128,8 +154,11 @@ function KnowTerraShell() {
       setService(status)
       setList(projects)
       const last = localStorage.getItem('knowterra-project') ?? localStorage.getItem('knowterra-world')
-      const initial = projects.find(item => item.id === last)?.id ?? status.example_id
+      const requested = new URLSearchParams(window.location.search).get('project')
+      const exists = (id?: string | null) => projects.find(item => item.id === id)?.id
+      const initial = exists(requested) ?? exists(last) ?? exists(status.atlas_example_id) ?? status.example_id
       await loadProject(initial)
+      if (requested && requested !== initial) setError('链接中的课程不存在，已打开可用课程。')
     } catch (cause) {
       setError(errorText(cause))
       setLoadingProject(false)
@@ -175,7 +204,8 @@ function KnowTerraShell() {
     })
   }, [])
 
-  const openNodeCard = useCallback((next: KnowledgeNode, _area: Region) => {
+  const openNodeCard = useCallback((next: KnowledgeNode, _area: Region, pageId: string | null = null) => {
+    setInitialPageId(pageId)
     setOpenNodeId(next.id)
     if (project && !project.progress[next.id]) {
       const id = project.id
@@ -230,8 +260,9 @@ function KnowTerraShell() {
     }
   }, [])
 
-  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string) => {
+  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string, page?: ReadingPageContext | null) => {
     setTutorNodeId(target.id)
+    setTutorPage({ page: page ?? null, followReading: !draft })
     if (draft) setTutorDraft({ text: draft })
     changeTutorOpen(true)
     requestAnimationFrame(() => tutorPanel.current?.focus({ preventScroll: true }))
@@ -239,7 +270,7 @@ function KnowTerraShell() {
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || overlay) return
+      if (event.defaultPrevented || overlay || teacherOpen) return
       if (event.key === 'Escape' && tutorOpen && !bagOpen) {
         event.preventDefault()
         changeTutorOpen(false)
@@ -252,7 +283,7 @@ function KnowTerraShell() {
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
-  }, [bagOpen, changeTutorOpen, overlay, tutorOpen])
+  }, [bagOpen, changeTutorOpen, overlay, teacherOpen, tutorOpen])
 
   useEffect(() => {
     if (tutorOpen) tutorPanel.current?.focus({ preventScroll: true })
@@ -300,6 +331,20 @@ function KnowTerraShell() {
     } : current)
   }, [])
 
+  const mergePublication = useCallback((projectId: string, published: PublishLessonResponse) => {
+    setProject(current => current?.id === projectId ? {
+      ...current,
+      regions: current.regions.map(region => ({
+        ...region, nodes: region.nodes.map(node => node.id === published.node_id && node.lesson
+          ? { ...node, lesson: { ...node.lesson,
+              reviewed_by_teacher: published.reviewed_by_teacher, published_at: published.published_at,
+              status: published.status,
+            } } : node),
+      })),
+    } : current)
+  }, [])
+
+  const targets = useMemo(() => project ? learningNodes(project) : [], [project])
   const openEntry = useMemo(() => {
     if (!project || !openNodeId) return null
     for (let regionIndex = 0; regionIndex < project.regions.length; regionIndex++) {
@@ -331,8 +376,8 @@ function KnowTerraShell() {
     )
   }
 
-  const allNodes = project.regions.flatMap(item => item.nodes)
-  const exploredCount = allNodes.filter(item => project.progress[item.id]?.explored).length
+  const allNodes = targets
+  const exploredCount = allNodes.filter(item => project.progress[item.id]?.explored || project.progress[item.id]?.mastered).length
   const quizNodes = allNodes.filter(item => item.lesson ? item.lesson.practice_count > 0 : item.quiz !== null)
   const masteredCount = quizNodes.filter(item => project.progress[item.id]?.mastered).length
   const quizCount = quizNodes.length
@@ -344,31 +389,38 @@ function KnowTerraShell() {
         <ExplorationAtlas
           key={project.id}
           root={project.exploration_map}
-          feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen)}
+          atlasVersion={service?.atlas_version}
+          feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)}
           project={project}
           onOpenNode={openNodeCard}
+          followNode={followNode}
         />
       ) : (
         <OverviewAtlas project={project} activeNodeId={openNodeId} onOpenNode={openNodeCard} />
       )}
       {openEntry && (
         <DocumentFloatingViewer
-          key={openEntry.node.id}
+          key={openEntry.node.id + '/' + returnIndex}
           project={project}
           region={openEntry.region}
           regionIndex={openEntry.regionIndex}
           node={openEntry.node}
-          canCloseOnEscape={overlay === null && !bagOpen && !tutorOpen}
+          canCloseOnEscape={overlay === null && !bagOpen && !tutorOpen && !teacherOpen}
           fallbackFocus={bagTrigger}
           tutorVisible={tutorOpen}
           onClose={() => setOpenNodeId(null)}
           onAskNode={handleAskNode}
+          initialPageId={initialPageId}
+          onReadingPageChange={setReadingPage}
           modelConfigured={Boolean(service?.model_configured)}
           onLessonCreated={mergeLesson}
           onRelated={id => {
             const region = project.regions.find(item => item.nodes.some(node => node.id === id))
             const next = region?.nodes.find(node => node.id === id)
-            if (region && next) openNodeCard(next, region)
+            if (region && next) {
+              setFollowNode(next.id)
+              openNodeCard(next, region)
+            }
           }}
           onSource={(materialId, number) => void openSource(materialId, number)}
           onProgress={updateProgress}
@@ -452,7 +504,7 @@ function KnowTerraShell() {
               <TooltipTrigger asChild>
                 <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5">
                   <span className="hidden text-xs text-muted-foreground sm:inline">进度</span>
-                  <Progress value={progressPercent} aria-label="学习进度" className="h-1.5 w-16 sm:w-24" />
+                  <Progress value={progressPercent} aria-label="学习进度" className="h-1.5 w-10 sm:w-24" />
                   <span className="text-xs font-medium tabular-nums">
                     {exploredCount}/{allNodes.length}
                   </span>
@@ -472,13 +524,13 @@ function KnowTerraShell() {
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="text-xs text-muted-foreground tabular-nums" role="status">
-                    微课 {generation.ready}/{allNodes.length}
+                    微课 {generation.ready}/{project.regions.reduce((n,r)=>n+r.nodes.length,0)}
                     {generation.running > 0 && <span className="hidden sm:inline"> · {generation.running} 节生成中</span>}
                     {generation.failed > 0 && <span className="hidden sm:inline"> · {generation.failed} 节失败</span>}
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {generation.ready} 节就绪 · {generation.running} 节生成中 · {generation.idle + generation.queued} 节等待 · {generation.failed} 节失败
+                  {generation.ready} 节就绪 · {generation.partial ?? 0} 节待完善 · {generation.running} 节生成中 · {generation.idle + generation.queued} 节等待 · {generation.failed} 节失败
                 </TooltipContent>
               </Tooltip>
             )}
@@ -495,6 +547,12 @@ function KnowTerraShell() {
                 </TooltipTrigger>
                 <TooltipContent>模型配置</TooltipContent>
               </Tooltip>
+
+              <Button variant="outline" size="sm" aria-label="教师工作台" title="教师工作台"
+                className="px-2 sm:px-3" onClick={() => setTeacherOpen(true)}>
+                <ClipboardList aria-hidden="true" />
+                <span className="hidden sm:inline">教师工作台</span>
+              </Button>
 
               <ThemeToggleButton />
 
@@ -533,14 +591,31 @@ function KnowTerraShell() {
               </CollapsibleTrigger>
             </div>
             <CollapsibleContent forceMount ref={tutorPanel} tabIndex={-1}
-              className="terra-utility-panel terra-tutor-panel dark data-[state=closed]:hidden">
+              className="terra-sanctum terra-tutor-panel data-[state=closed]:hidden">
               {tutorMounted && (
                 <Tutor
                   key={project.id}
                   project={project}
                   selectedNodeId={tutorNodeId}
                   draftRequest={tutorDraft}
-                  onSelectNodeId={setTutorNodeId}
+                  following={Boolean(tutorPage?.followReading && openNodeId === tutorNodeId && openEntry)}
+                  onReturn={(id, pageId) => {
+                    const region = project.regions.find(item => item.nodes.some(node => node.id === id))
+                    const node = region?.nodes.find(item => item.id === id)
+                    if (!region || !node?.lesson?.pages.some(page => page.id === pageId)) {
+                      setError('这页讲解已更新')
+                      return
+                    }
+                    changeTutorOpen(false)
+                    setReturnIndex(previous => previous + 1)
+                    openNodeCard(node, region, pageId)
+                  }}
+                  selectedPage={tutorPage?.followReading && openNodeId === tutorNodeId && openEntry
+                    ? readingPage : tutorPage?.page}
+                  onSelectNodeId={nodeId => {
+                    setTutorNodeId(nodeId)
+                    setTutorPage(null)
+                  }}
                   canChat={Boolean(service?.model_configured)}
                   onConfig={() => setOverlay('settings')}
                   onSource={(materialId, number) => void openSource(materialId, number)}
@@ -551,6 +626,16 @@ function KnowTerraShell() {
           </Collapsible>
         </div>
       </main>
+
+      <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
+        modelConfigured={Boolean(service?.model_configured)} onLessonUpdated={mergeLesson} onPublished={mergePublication}
+        onOpenLesson={(nodeId, pageId) => {
+          const region = project.regions.find(item => item.nodes.some(node => node.id === nodeId))
+          const node = region?.nodes.find(item => item.id === nodeId)
+          if (!region || !node?.lesson) return
+          setTeacherOpen(false)
+          openNodeCard(node, region, pageId)
+        }} />
 
       <Dialog open={overlay !== null} onOpenChange={open => { if (!open) setOverlay(null) }}>
         {overlay === 'create' && (

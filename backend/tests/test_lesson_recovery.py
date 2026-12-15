@@ -59,9 +59,10 @@ class LessonRecoveryTests(unittest.TestCase):
             if prompt == generation.EXTRACTION:
                 return json.dumps({"facts": [{"id": "index", "kind": "concept",
                                   "detail": "结点按层编号。", "source": REF, "text_lines": [1]}]})
-            if prompt == generation._QUIZ_AUDIT:
+            if prompt in (generation._QUIZ_AUDIT, generation._PRACTICE_AUDIT):
                 verdicts = OPTIONS if fault == "two-correct" else [{**v, "correct": index == 1} for index, v in enumerate(OPTIONS)]
-                return json.dumps({"verdicts": verdicts})
+                body = json.loads(messages[1]["content"]).get("本页讲解")
+                return json.dumps({"verdicts": verdicts, **(dict(skill="基础运算", in_scope=True, evidence=body[:20]) if body else {})})
             if not prompt.startswith(generation._PAGE_FORMAT):
                 return json.dumps({"practice": [question_variants(QUIZ)]} if "2 组" in prompt else QUIZ)
             action = json.loads(messages[1]["content"])["本拍目标"]
@@ -257,8 +258,9 @@ class LessonRecoveryTests(unittest.TestCase):
         stats = generation.GenerationStats()
 
         def response(_settings, messages):
-            if messages[0]["content"] == generation._QUIZ_AUDIT:
-                return json.dumps({"verdicts": [
+            if messages[0]["content"] == generation._PRACTICE_AUDIT:
+                return json.dumps({"skill": "基础运算", "in_scope": True,
+                                   "evidence": json.loads(messages[1]["content"])["本页讲解"][:20], "verdicts": [
                     {"correct": False, "basis": "不等于两倍。"},
                     {"correct": True, "basis": "等于结点编号的两倍。"},
                     {"correct": False, "basis": "这是右孩子。"},

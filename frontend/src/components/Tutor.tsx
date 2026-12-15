@@ -21,13 +21,16 @@ import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import {
   api, errorText, sourceLabel,
-  type ChatMessage, type ChatSessionSummary, type Project,
+  type ChatMessage, type ChatSessionSummary, type Project, type ReadingPageContext,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 interface TutorProps {
   project: Project
   selectedNodeId: string | null
+  following: boolean
+  onReturn: (node: string, page: string) => void
+  selectedPage?: ReadingPageContext | null
   draftRequest?: { text: string } | null
   onSelectNodeId: (nodeId: string | null) => void
   canChat: boolean
@@ -68,6 +71,9 @@ const NO_CARD_VALUE = '__none__'
 export function Tutor({
   project,
   selectedNodeId,
+  selectedPage,
+  following,
+  onReturn,
   draftRequest,
   onSelectNodeId,
   canChat,
@@ -235,9 +241,14 @@ export function Tutor({
     }
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    const question = draft.trim()
+  const quickPrompts = [
+    '给我一个生活类比',
+    '这里最容易踩什么坑？',
+    '帮我出个小问题检验一下',
+  ]
+
+  async function sendQuestion(rawQuestion: string) {
+    const question = rawQuestion.trim()
     if (!question || !canChat || inFlight.current) return
     inFlight.current = true
     if (soundEnabled) prepareSound()
@@ -265,7 +276,7 @@ export function Tutor({
         setActiveSessionId(sessionId)
         setSessions(current => [created, ...current])
       }
-      const result = await api.sendMessage(project.id, sessionId, question, selectedNodeId)
+      const result = await api.sendMessage(project.id, sessionId, question, selectedNodeId, selectedPage?.id)
       setAnimatedReplyId(result.assistant_message.id)
       setMessages([...previousMessages, result.user_message, result.assistant_message])
       if (soundEnabled) playReplySound()
@@ -283,11 +294,16 @@ export function Tutor({
     }
   }
 
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    await sendQuestion(draft)
+  }
+
   const singleMaterial = project.materials.length <= 1
 
   return (
     <aside className="flex h-full min-h-0 flex-col" aria-label="AI 助教">
-      <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b bg-white/85 px-3 py-2.5 backdrop-blur-sm">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -369,10 +385,20 @@ export function Tutor({
 
       <ScrollArea className="min-h-0 flex-1 px-4 py-4">
         <div ref={messagesRef} className="space-y-3" aria-live="polite">
-          {!messages.length && !canChat && !loadingMessages && (
-            <Button type="button" variant="outline" size="sm" onClick={onConfig}>
-              模型配置
-            </Button>
+          {!messages.length && !loadingMessages && (
+            <div className="space-y-3 rounded-xl border border-indigo-200/70 bg-white/90 p-3.5 shadow-xs">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground">苏格拉底式 AI 导师</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  结合已核对课件事实、当前页要点与近期错题，先给线索启发，再陪你一步步推通。
+                </p>
+              </div>
+              {!canChat && (
+                <Button type="button" variant="outline" size="sm" onClick={onConfig}>
+                  去配置模型
+                </Button>
+              )}
+            </div>
           )}
 
           {loadingMessages && (
@@ -388,8 +414,8 @@ export function Tutor({
                 key={message.id}
                 className={
                   message.role === 'user'
-                    ? 'ml-6 gap-2 border-primary bg-primary py-2.5 text-primary-foreground shadow-none'
-                    : 'mr-2 gap-2 bg-muted/40 py-2.5 shadow-none'
+                    ? 'ml-6 gap-2 border-indigo-700 bg-indigo-700 py-2.5 text-white shadow-xs'
+                    : 'mr-2 gap-2 border-slate-200/80 bg-white py-2.5 text-foreground shadow-xs'
                 }
               >
                 <CardContent className="space-y-2 px-3.5 text-sm">
@@ -405,22 +431,28 @@ export function Tutor({
                   {!!message.citations?.length && (
                     <div className="flex flex-wrap gap-1.5">
                       {message.citations.map((cite, idx) => (
-                        <Button
-                          key={`${cite.material_id}-${cite.page}-${idx}`}
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() => onSource(cite.material_id, cite.page)}
-                        >
-                          <FileText className="size-3" />
-                          <span className="max-w-[160px] truncate">
-                            {singleMaterial
-                              ? sourceLabel(cite.format, cite.page)
-                              : `${cite.filename} · ${sourceLabel(cite.format, cite.page)}`}
-                          </span>
-                        </Button>
+                        <div key={idx} className="max-w-full space-y-1">
+                          {cite.quote && <p className="text-xs leading-relaxed text-muted-foreground wrap-anywhere">〔{idx + 1}〕{cite.quote}</p>}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => onSource(cite.material_id, cite.page)}
+                          >
+                            <FileText className="size-3" />
+                            <span className="max-w-[160px] truncate">
+                              {singleMaterial
+                                ? sourceLabel(cite.format, cite.page)
+                                : `${cite.filename} · ${sourceLabel(cite.format, cite.page)}`}
+                            </span>
+                          </Button>
+                        </div>
                       ))}
                     </div>
+                  )}
+                  {message.node_id && message.citations?.[0]?.lesson_page_id && (
+                    <Button variant="secondary" size="xs"
+                      onClick={() => onReturn(message.node_id!, message.citations[0].lesson_page_id!)}>回到讲解</Button>
                   )}
                 </CardContent>
               </Card>
@@ -475,6 +507,31 @@ export function Tutor({
           </Select>
         </div>
 
+        {selectedPage && (
+          <div className="rounded-lg border border-indigo-200/80 border-l-4 border-l-indigo-600 bg-indigo-50/70 px-2.5 py-1.5 text-xs">
+            <p className="font-semibold text-indigo-900">{following ? '跟随阅读' : '固定讲解页'} · {selectedPage.title}</p>
+            <p className="line-clamp-2 text-slate-700 wrap-anywhere" title={selectedPage.claim ?? undefined}>
+              {selectedPage.claim}
+            </p>
+          </div>
+        )}
+        {canChat && (
+          <div className="flex flex-wrap gap-1.5" aria-label="快捷追问">
+            {quickPrompts.map(prompt => (
+              <Button
+                key={prompt}
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={busy}
+                className="h-6 rounded-full border-slate-300/80 bg-white px-2.5 text-[11px] font-normal text-slate-700 hover:border-indigo-400 hover:bg-indigo-50/60 hover:text-indigo-900"
+                onClick={() => void sendQuestion(prompt)}
+              >
+                {prompt}
+              </Button>
+            ))}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <Label className="sr-only" htmlFor="tutor-question">输入问题</Label>
           <Textarea

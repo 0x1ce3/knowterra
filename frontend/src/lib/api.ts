@@ -31,6 +31,21 @@ export interface ProjectSummary {
 }
 
 export interface NodeProgress {
+  historical_mastered?: boolean
+  assessment?: {
+    groups: number
+    attempted: number
+    passed: number
+    first_passes: number
+    group_states?: Array<'passed' | 'review' | 'unseen'>
+    has_transfer?: boolean
+    corrected: number
+    transfer: boolean | null
+    first_transfer: boolean | null
+    review_page: string | null
+    review_hint: string | null
+    mastered: boolean
+  }
   explored: boolean
   mastered: boolean
   attempts: number
@@ -85,20 +100,30 @@ export interface SourceRef {
 export interface LessonImage {
   source: SourceRef
   caption: string
+  reading?: { kind: 'tree' | 'current' | 'ratio'; points: Record<string, [number, number]>; angle?: number | null; direction?: string | null; relation?: string | null } | null
   notes: Array<{ label: string; detail: string; x: number; y: number }>
 }
 
 export interface LessonCode {
+  first_line?: number | null
   source: SourceRef
   text: string
   notes: Array<{ line: number; detail: string }>
 }
+
+export type LessonPageKind = 'hook' | 'intuition' | 'formal' | 'demo' | 'counter' | 'transfer' | 'close'
+export type NodeLevel = 'domain' | 'chapter' | 'section' | 'leaf'
 
 export interface LessonPage {
   id: string
   title: string
   introduction: string
   stage?: 'why' | 'what' | 'how' | 'interact' | 'warning' | null
+  kind?: LessonPageKind | null
+  claim?: string | null
+  degraded?: boolean
+  placeholder?: boolean
+  review_flags?: string[]
   sources?: SourceRef[]
   next_node_id?: string | null
   images: LessonImage[]
@@ -113,15 +138,23 @@ export interface PracticeFeedback {
   correct: boolean
   explanation: string
   hint?: string | null
+  basis?: string
+  evidence?: string
+  supplement?: string
+  prerequisite?: string
   review_page: string
 }
 
 interface PracticeSet {
-  questions: Array<{ question: string; options: string[]; review_page: string }>
+  draft_key?: string
+  questions: Array<{ question: string; options: string[]; review_page: string; skill?: string }>
   result: PracticeFeedback[] | null
 }
 
 export interface KnowledgeNode {
+  teaching_role?: 'lesson' | 'container' | 'reference' | 'review' | null
+  teaching_reason?: string
+  origin?: { project_id: string; node_id: string; revision: string }
   id: string
   title: string
   summary: string
@@ -129,7 +162,22 @@ export interface KnowledgeNode {
   source_refs: SourceRef[]
   blocks: Block[]
   quiz: { question: string; options: string[] } | null
-  lesson?: { pages: LessonPage[]; practice_count: number; practice_pending?: boolean; goal?: string | null } | null
+  level?: NodeLevel
+  parent_id?: string | null
+  weak_count?: number
+  lesson?: {
+    pages: LessonPage[]
+    practice_count: number
+    generation_stats?: { withheld_pages?: number }
+    publication_issue?: string | null
+    practice_pending?: boolean
+    goal?: string | null
+    status?: LessonStatus
+    source?: LessonSource
+    review_flags?: string[]
+    reviewed_by_teacher?: boolean
+    published_at?: string | null
+  } | null
   can_generate_lab?: boolean
 }
 
@@ -148,16 +196,186 @@ export interface ExplorationMap {
   node_ids: string[]
 }
 
+export type LessonStatus = 'ready' | 'partial' | 'failed'
+export type LessonSource = 'scripted' | 'legacy' | 'builtin'
+export type QualityDimension = 'restate' | 'exemplify' | 'distinguish' | 'predict' | 'transfer'
+export type ReadingPageContext = Pick<LessonPage, 'id' | 'claim' | 'title'>
+
+export interface NodeHeatmapItem {
+  first_pass_count?: number
+  corrected_count?: number
+  transfer_count?: number
+  transfer_attempted?: number
+  first_transfer_count?: number
+  node_id: string
+  title: string
+  level: NodeLevel
+  explored_count: number
+  mastered_count: number
+  explored_rate: number
+  mastered_rate: number
+  avg_attempts: number
+  wrong_count: number
+  reviewed_by_teacher: boolean
+  published_at: string | null
+  quality_total: number | null
+}
+
+export interface LowQualityPage {
+  node_id: string
+  node_title: string
+  page_id: string
+  quality_total: number | null
+  reason: string
+}
+
+export interface TopMisconception {
+  node_id: string
+  node_title: string
+  review_page: string | null
+  hint: string
+  count: number
+}
+
+export interface KnowledgeAudit {
+  pages: number
+  referenced_pages: number
+  items: Array<SourceRef & {
+    status: string; kind: string; reason: string; text: string; node_ids: string[]
+    alias?: string; line?: number | null; lesson_status?: string; context_ids?: string[]; inference?: string
+    lesson_node?: string; lesson_page?: string; excerpt?: string
+  }>
+  conflicts: Array<SourceRef & { reason: string; text: string; expected: string[] }>
+  duplicate_candidates: Array<{ title: string; node_ids: string[]; reason: string }>
+  decisions: Array<{ action: string; target_id?: string; reason: string; sources: Array<{ title: string; refs: SourceRef[] }> }>
+}
+
+export interface ProjectAnalytics {
+  project_id: string
+  learner_count: number
+  node_heatmap: NodeHeatmapItem[]
+  low_quality_pages: LowQualityPage[]
+  top_misconceptions: TopMisconception[]
+}
+
+export type LessonQuality = Record<QualityDimension, number | null> & {
+  source: LessonSource
+  total: number | null
+  evidence: Partial<Record<QualityDimension, Array<{ page_id: string; quote: string }>>>
+  weak_pages: string[]
+  reason: string
+}
+
+export interface LessonQualityResponse {
+  status: LessonStatus
+  source: LessonSource
+  quality: LessonQuality | null
+  review_flags: string[]
+}
+
+export interface PublishLessonResponse {
+  node_id: string
+  reviewed_by_teacher: boolean
+  published_at: string
+  status: LessonStatus
+}
+
+export interface ExplorationMetrics {
+  explored_rate: number
+  mastered_rate: number
+  weak_count: number
+  descendant_count: number
+}
+
+export interface CrossLink {
+  source: string
+  target: string
+  label: string
+  source_title: string
+  target_title: string
+  source_scope: string
+  target_scope: string
+}
+
+export interface ChapterOrchestration {
+  chapter_id: string
+  ordered_nodes: string[]
+  skipped_ready: string[]
+  queued_nodes: string[]
+}
+
+type ChapterNodeState = 'ready' | 'running' | 'queued' | 'failed' | 'pending'
+
+export interface ChapterOrchestrateStatus {
+  chapter_id: string
+  summary: Record<ChapterNodeState, number>
+  nodes: Array<{
+    node_id: string
+    title: string
+    state: ChapterNodeState
+    lesson_status: NonNullable<KnowledgeNode['lesson']>['status'] | null
+    error: string | null
+  }>
+  chapter_glossary: Array<{ node_id: string; title: string; goal: string | null; defined_terms: string[] }>
+  duplicate_definitions: Array<{
+    term: string
+    first_node_id: string
+    duplicate_node_id: string
+    overlap_score: number
+    suggestion: string
+  }>
+}
+
+export interface AtlasWorld {
+  edition?: string
+  layout?: string
+  seed: string
+  version: string
+  by_map: Record<string, string>
+  islands: Record<string, {
+    gate?: string
+    room?: string
+    parent: string
+    slot: number
+    design?: {
+      requested: Record<string,string>
+      applied: {terrain:string; wonder:string; habitat:string; wall:string|null; flora:string; air:string; vista:string}
+      capacity: number
+      reasons: string[]
+    }
+    coast?: { profile: string; requested: Record<string, string>; reasons: string[] }
+    position: [number, number]
+    choices: import('../asset-lab/recipe').Recipe
+    mounts: { landmark: [number, number]; feature: [number, number][] }
+  }>
+}
+
 export interface Project {
+  study_route?: {
+    ids: string[]
+    reasons: Record<string,string>
+    conflicts: string[]
+    parallel: Record<string,string[]>
+    stages: Record<string,number>
+  }
+  hierarchy_version?: 1 | 2
+  map_fallback?: "depth" | "capacity" | null
+  atlas_world?: AtlasWorld | null
   id: string
   title: string
   description: string
   format: ProjectFormat
   created_at: string
   exploration_map?: ExplorationMap | null
+  exploration_summary?: {
+    overall_explored_rate: number
+    overall_mastered_rate: number
+    by_node?: Record<string, ExplorationMetrics>
+  }
+  cross_links?: CrossLink[]
   source_coverage?: { total: number; unmapped: SourceRef[] }
   regions: Region[]
-  edges: Array<{ source: string; target: string; label: string }>
+  edges: Array<{ source: string; target: string; label: string; relation?: string | null }>
   materials: MaterialSummary[]
   progress: Record<string, NodeProgress | undefined>
 }
@@ -166,12 +384,18 @@ export interface LessonJob {
   state: 'idle' | 'queued' | 'running' | 'ready' | 'failed'
   error: string | null
   retrying?: boolean
+  supports_wait?: boolean
   phase?: 'sources' | 'evidence' | 'composition' | 'saving'
+  ready_pages?: number
+  total_pages?: number
+  preview_pages?: LessonPage[]
   project?: Project
   count?: number
 }
 
 export interface ServiceStatus {
+  atlas_version?: string
+  atlas_example_id?: string
   model_configured: boolean
   example_id: string
 }
@@ -192,6 +416,8 @@ export interface Citation {
 }
 
 export interface CitationRef {
+  quote?: string
+  lesson_page_id?: string
   material_id: string
   filename: string
   format: MaterialFormat
@@ -261,43 +487,86 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
-function post<T>(path: string, data?: object) {
+function post<T>(path: string, data?: object, signal?: AbortSignal) {
   return request<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: data ? JSON.stringify(data) : undefined,
+    signal,
   })
 }
 
+type ApiScope = string | { id: string; title: string; level: NodeLevel | 'region' }
+type ApiProject = Omit<Project, 'cross_links'> & {
+  cross_links?: Array<Omit<CrossLink, 'source_scope' | 'target_scope'> & {
+    source_scope: ApiScope
+    target_scope: ApiScope
+  }>
+}
+type ApiLessonJob = Omit<LessonJob, 'project'> & { project?: ApiProject }
+type ApiProjectEvent = Exclude<ProjectStreamEvent, { stage: 'done' }>
+  | { stage: 'done'; percent: number; project: ApiProject }
+
+function scopeTitle(scope: ApiScope) {
+  return typeof scope === 'string' ? scope : scope.title
+}
+
+function projectFromApi(project: ApiProject): Project {
+  return {
+    ...project,
+    cross_links: project.cross_links?.map(link => ({
+      ...link, source_scope: scopeTitle(link.source_scope), target_scope: scopeTitle(link.target_scope),
+    })),
+  }
+}
+
+function jobFromApi(job: ApiLessonJob): LessonJob {
+  return { ...job, project: job.project && projectFromApi(job.project) }
+}
+
 export const api = {
+  knowledgeAudit: (projectId: string, signal?: AbortSignal) =>
+    request<KnowledgeAudit>(`/projects/${projectId}/knowledge-audit`, { signal }),
+  projectAnalytics: (projectId: string, signal?: AbortSignal) =>
+    request<ProjectAnalytics>(`/projects/${projectId}/analytics`, { signal }),
+  lessonQuality: (projectId: string, nodeId: string, signal?: AbortSignal) =>
+    request<LessonQualityResponse>(`/projects/${projectId}/nodes/${nodeId}/lesson-quality`, { signal }),
+  regenerateLessonPage: (projectId: string, nodeId: string, pageId: string) =>
+    post<ApiProject>(`/projects/${projectId}/nodes/${nodeId}/lesson/pages/${pageId}/regenerate`).then(projectFromApi),
+  publishLesson: (projectId: string, nodeId: string) =>
+    post<PublishLessonResponse>(`/projects/${projectId}/nodes/${nodeId}/lesson/publish`),
+  orchestrateChapter: (projectId: string, chapterId: string, signal?: AbortSignal) =>
+    post<ChapterOrchestration>(`/projects/${projectId}/chapters/${chapterId}/orchestrate`, undefined, signal),
+  chapterOrchestrateStatus: (projectId: string, chapterId: string, signal?: AbortSignal) =>
+    request<ChapterOrchestrateStatus>(`/projects/${projectId}/chapters/${chapterId}/orchestrate`, { signal }),
   prefetchLessons: (projectId: string) => post<{ accepted: boolean }>(`/projects/${projectId}/lesson-prefetch`),
   lessonPrefetchStatus: (projectId: string, signal: AbortSignal) =>
-    request<Record<LessonJob['state'], number>>(`/projects/${projectId}/lesson-prefetch`, { signal }),
-  requestLesson: (projectId: string, nodeId: string, retry: boolean) =>
-    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`),
-  lessonJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
-    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job`, { signal }),
+    request<Record<LessonJob['state'] | 'partial', number>>(`/projects/${projectId}/lesson-prefetch`, { signal }),
+  requestLesson: (projectId: string, nodeId: string, retry: boolean, signal?: AbortSignal) =>
+    post<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?retry=${retry}`, undefined, signal).then(jobFromApi),
+  lessonJob: (projectId: string, nodeId: string, signal: AbortSignal, pages: number) =>
+    request<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?after_pages=${pages}`, { signal }).then(jobFromApi),
   requestExperiment: (projectId: string, nodeId: string, retry: boolean) =>
-    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true&retry=${retry}`),
+    post<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true&retry=${retry}`).then(jobFromApi),
   experimentJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
-    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true`, { signal }),
-  requestPractice: (projectId: string, nodeId: string, retry: boolean) =>
-    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?retry=${retry}`),
+    request<ApiLessonJob>(`/projects/${projectId}/nodes/${nodeId}/lesson-job?experiment=true`, { signal }).then(jobFromApi),
+  requestPractice: (projectId: string, nodeId: string, retry: boolean, background = false) =>
+    post<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?retry=${retry}&background=${background}`),
   practiceJob: (projectId: string, nodeId: string, signal: AbortSignal) =>
-    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job`, { signal }),
+    request<LessonJob>(`/projects/${projectId}/nodes/${nodeId}/practice-job?wait=true`, { signal }),
   lessonReview: (projectId: string, nodeId: string) =>
     request<{ state: 'unseen' | 'learning' | 'review' | 'passed'; page: string | null; hint: string | null }>(
       `/projects/${projectId}/nodes/${nodeId}/lesson-review`,
     ),
   practice: (projectId: string, nodeId: string, set: number) =>
     request<PracticeSet>(`/projects/${projectId}/nodes/${nodeId}/practice/${set}`),
-  submitPractice: (projectId: string, nodeId: string, set: number, options: number[]) =>
+  submitPractice: (projectId: string, nodeId: string, set: number, options: number[], visitedPages: string[]) =>
     post<{ result: PracticeFeedback[]; progress: NodeProgress }>(
-      `/projects/${projectId}/nodes/${nodeId}/practice/${set}`, { options },
+      `/projects/${projectId}/nodes/${nodeId}/practice/${set}`, { options, visited_pages: visitedPages },
     ),
   status: () => request<ServiceStatus>('/status'),
   projects: () => request<ProjectSummary[]>('/projects'),
-  project: (id: string) => request<Project>(`/projects/${id}`),
+  project: (id: string, signal?: AbortSignal) => request<ApiProject>(`/projects/${id}`, { signal }).then(projectFromApi),
   deleteProject: (id: string) => request<{ deleted: boolean }>(`/projects/${id}`, { method: 'DELETE' }),
   createProjectStream: async (
     title: string,
@@ -335,7 +604,9 @@ export const api = {
       for (const chunk of chunks) {
         const line = chunk.split('\n').find(item => item.startsWith('data: '))
         if (!line) continue
-        const event = JSON.parse(line.slice(6)) as ProjectStreamEvent
+        const incoming = JSON.parse(line.slice(6)) as ApiProjectEvent
+        const event: ProjectStreamEvent = incoming.stage === 'done'
+          ? { ...incoming, project: projectFromApi(incoming.project) } : incoming
         onProgress(event)
         if (event.stage === 'error') {
           throw new Error(event.detail)
@@ -353,8 +624,8 @@ export const api = {
   material: (projectId: string, materialId: string) => (
     request<MaterialDetail>(`/projects/${projectId}/materials/${materialId}`)
   ),
-  materialPage: (projectId: string, materialId: string, page: number) => (
-    request<Citation>(`/projects/${projectId}/materials/${materialId}/pages/${page}`)
+  materialPage: (projectId: string, materialId: string, page: number, signal?: AbortSignal) => (
+    request<Citation>(`/projects/${projectId}/materials/${materialId}/pages/${page}`, { signal })
   ),
   progress: (projectId: string, nodeId: string, action: 'open' | 'mark' | 'answer', option?: number) => (
     post<ProgressResult>(`/projects/${projectId}/nodes/${nodeId}/progress`, { action, option })
@@ -376,10 +647,11 @@ export const api = {
   deleteSession: (projectId: string, sessionId: string) => (
     request<{ deleted: boolean }>(`/projects/${projectId}/sessions/${sessionId}`, { method: 'DELETE' })
   ),
-  sendMessage: (projectId: string, sessionId: string, question: string, nodeId: string | null) => (
+  sendMessage: (projectId: string, sessionId: string, question: string, nodeId: string | null, pageId?: string | null) => (
     post<SendMessageResult>(`/projects/${projectId}/sessions/${sessionId}/messages`, {
       question,
       node_id: nodeId,
+      ...(pageId ? { page_id: pageId } : {}),
     })
   ),
 }

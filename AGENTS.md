@@ -73,6 +73,22 @@ Task-book hard constraint 8 applies to every lesson-generation BLOCK rule. When 
 
 Freeze a clean Git commit before online lesson acceptance. Record the commit in every draft and report, and leave tracked code unchanged until the batch ends. Any subsequent code change requires a new acceptance round. Report how many nodes entered writing, terminal failures by stage, and the rejected-draft numerator and readable-response denominator.
 
+## Frontend performance checks
+
+For changes affecting the interactive world, compare the same course, viewport and rendering resolution before and after. Count actual WebGL renders, not animation callbacks or video frames. Report idle, drag and release FPS, p95 frame intervals, geometry and texture counts, and any long frames. Target 60 FPS on the reference desktop and 30 FPS on constrained hardware. Identify emulated viewports separately from physical devices. Check that orbiting keeps the same resolution and models, that repeated navigation releases assets and that reduced motion, hidden tabs and dialogs suspend ambient work.
+
+## Completion reports
+
+At the end of every task, briefly evaluate the result against the user's goal. State what was delivered, what remains incomplete or falls short, and what has and has not been verified. Distinguish offline fixtures from live results. If no known gaps remain, say so within the scope of the checks performed.
+
+Include a candid retrospective every time. Lead with the most consequential shortfall for a student, teacher or maintainer. Explain the decision or assumption behind it, what the earlier checks missed, the observed impact, and how the next check will catch it. Distinguish confirmed causes from hypotheses. Give a concrete counterexample or comparison where available. Even after acceptance, identify the limits of the evidence and the trade-off made. Never invent a defect to fill this section.
+
+Own follow-through on known issues. Fix what fits the current task. Record unresolved issues in the project plan with the affected behavior, a named follow-up stage and a concrete verification criterion. Review these entries when starting that stage, and close them only with evidence. Preserve autonomous on-demand generation and track coverage, explanation quality and latency together.
+
+Before implementation, read the relevant open items in the [project plan](docs/知洲_UI7-UI10_生成式知识世界前端总规划.md) and reproduce applicable failures. At handoff, distinguish fixed and retested, mitigated, open, and unverified items. For each unresolved item record its priority, next action, target stage, and a reproducible check with a pass condition. If an item slips, explain why and keep its original baseline. Acceptance of a stage does not close its open issues. Keep the chat summary concise and put supporting details in the plan or report.
+
+For teaching changes, distinguish source coverage, correct explanations, first-attempt success, retries and transfer to unfamiliar examples. For speed or cost claims, include both successful and failure paths, the comparison baseline, sample size and measurement boundaries. Keep model requests, character counts, token usage, billed cost and user-visible time separate. Verify that optimizations preserve evidence, feedback, assessment quality, prior progress and published content.
+
 ## Git Workflow
 
 - Active initial v1 development is currently consolidated on `main`.

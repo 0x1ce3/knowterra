@@ -1,7 +1,11 @@
 import json
+import os
+import re
 import sqlite3
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,6 +15,7 @@ from .traversal_course import (
     TRAVERSAL_ID, TRAVERSAL_MATERIAL_ID, traversal_project,
 )
 from .tree_course import TREE_ID, TREE_MATERIAL_ID, TREE_PAGES, tree_project
+from .atlas_recipes import project_world
 from .schema import CitationRef, Lesson, ProjectDefinition, SourcePage
 
 
@@ -53,6 +58,182 @@ _WRONG_ANSWERS = """
 """
 
 
+# Only unquoted SQL tokens are rewritten. App SQL uses TEXT for serialized JSON and UTC dates.
+_SQL_TOKEN = re.compile(
+    r"(?P<literal>'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|(?P<dollar>\$(?:[A-Za-z_]\w*)?\$).*?(?P=dollar)"
+    r"|--[^\n]*|/\*.*?\*/)|(?P<named>(?<!:):[a-zA-Z_]\w*)|(?P<q>\?)"
+    r"|(?P<word>\b(?:BLOB|rowid|CURRENT_TIMESTAMP)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+_PG_SQL_WORDS = {
+    "blob": "BYTEA",
+    "rowid": "kt_order",
+    "current_timestamp": "to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')",
+}
+_PG_ORDERED_TABLES = {"projects", "materials", "lesson_jobs", "lesson_attempts", "chat_sessions", "chat_messages"}
+_PG_CONFLICT_KEYS = {
+    "projects": ("id",), "materials": ("id",), "progress": ("project_id", "node_id"),
+    "learner_progress": ("project_id", "node_id", "learner_id"), "material_uploads": ("material_id",),
+    "lesson_jobs": ("project_id", "node_id"), "lesson_evidence": ("project_id", "node_id"),
+    "lesson_cache": ("fingerprint",), "chat_sessions": ("id",), "chat_messages": ("id",),
+}
+
+
+def _postgres_sql(sql: str, *, bindings: bool = True) -> str:
+    # psycopg requires literal percent signs to be escaped when parameters are supplied.
+    if bindings:
+        sql = sql.replace("%", "%%")
+
+    def convert(match):
+        if match["q"]:
+            return "%s"
+        if match["named"]:
+            return "%(" + match["named"][1:] + ")s"
+        if match["word"]:
+            return _PG_SQL_WORDS[match["word"].lower()]
+        return match[0]
+
+    statement = _SQL_TOKEN.sub(convert, sql)
+    ignore = re.match(r"\s*INSERT OR IGNORE\b", statement, re.IGNORECASE)
+    if ignore:
+        return "INSERT" + statement[ignore.end():].rstrip().removesuffix(";") + " ON CONFLICT DO NOTHING"
+    replace = re.match(r"\s*INSERT OR REPLACE INTO (\w+)\s*\(([^)]+)\)", statement, re.IGNORECASE)
+    if replace:
+        table = replace[1].lower()
+        keys = _PG_CONFLICT_KEYS[table]
+        columns = [column.strip() for column in replace[2].split(",")]
+        if not all(key in columns for key in keys):
+            raise ValueError("PostgreSQL replacement requires all conflict key columns")
+        updates = ", ".join(f"{column} = excluded.{column}" for column in columns if column not in keys)
+        action = "DO UPDATE SET " + updates if updates else "DO NOTHING"
+        return ("INSERT INTO " + statement[replace.start(1):].rstrip().removesuffix(";")
+                + f" ON CONFLICT ({', '.join(keys)}) {action}")
+    return statement
+
+
+def _postgres_schema(sql: str) -> str:
+    def add_order(match):
+        table = match[1]
+        return match[0] + ("kt_order BIGSERIAL NOT NULL," if table in _PG_ORDERED_TABLES else "")
+    sql = re.sub(r"CREATE TABLE IF NOT EXISTS (\w+) \(", add_order, sql)
+    sql = sql.replace("id INTEGER PRIMARY KEY", "id BIGSERIAL PRIMARY KEY")
+    return sql.replace("retry_at REAL", "retry_at DOUBLE PRECISION")
+
+
+def _postgres_params(parameters):
+    # SQLite stores the application's boolean progress flags as 0/1 in INTEGER columns.
+    if isinstance(parameters, dict):
+        return {key: int(value) if isinstance(value, bool) else value for key, value in parameters.items()}
+    return tuple(int(value) if isinstance(value, bool) else value for value in parameters)
+
+
+class _PostgresConnection:
+    def __init__(self, connection):
+        self._connection = connection
+
+    def execute(self, sql, parameters=None):
+        statement = _postgres_sql(sql, bindings=parameters is not None)
+        return self._connection.execute(statement, None if parameters is None else _postgres_params(parameters))
+
+    def executemany(self, sql, parameters):
+        with self._connection.cursor() as cursor:
+            cursor.executemany(_postgres_sql(sql), map(_postgres_params, parameters))
+
+    def executescript(self, schema):
+        # The schema contains only fixed DDL with one statement per semicolon.
+        for statement in _postgres_schema(schema).split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+
+def _decode_attempt(raw: str):
+    try:
+        result = json.loads(raw)
+    except (TypeError, ValueError):
+        return 0, []
+    if isinstance(result, dict):
+        answers = result.get("answers")
+        return result.get("revision") or 0, answers if isinstance(answers, list) else []
+    return 0, result if isinstance(result, list) else []
+
+
+def tracks_transfer(lesson):
+    # Legacy multi-group courses do not label skills, but still require every group.
+    return bool(lesson and len(lesson.practice) > 1)
+
+
+def _assessment(lesson, groups):
+    """Each current group contributes one first and one latest response, regardless of order."""
+    passed = first_passes = corrected = 0
+    transfer, initial_transfer = [], []
+    group_states = []
+    wrong = None
+    for index, questions in enumerate(lesson.practice):
+        first, latest = groups.get(index, ([], []))
+        group_states.append("unseen" if not latest else "passed" if all(a["correct"] for a in latest) else "review")
+        passed += bool(latest) and all(a["correct"] for a in latest)
+        first_passes += bool(first) and all(a["correct"] for a in first)
+        corrected += sum(not a["correct"] and b["correct"] for a, b in zip(first, latest))
+        for i, question in enumerate(questions):
+            if question.skill == "情境迁移":
+                transfer.append(latest[i]["correct"] if latest else None)
+                initial_transfer.append(first[i]["correct"] if first else None)
+            if latest and not latest[i]["correct"] and wrong is None:
+                wrong = latest[i]
+    def outcome(values):
+        return False if False in values else None if not values or None in values else True
+    return {
+        "groups": len(lesson.practice), "attempted": len(groups), "passed": passed,
+        "group_states": group_states, "has_transfer": bool(transfer),
+        "first_passes": first_passes, "corrected": corrected,
+        "transfer": outcome(transfer), "first_transfer": outcome(initial_transfer),
+        "mastered": passed == len(lesson.practice),
+        "review_page": wrong.get("review_page") if wrong else None,
+        "review_hint": (wrong.get("hint") or wrong.get("explanation")) if wrong else None,
+    }, wrong
+
+
+def _assessments(db, project_id, lessons, learner_id=None):
+    if not lessons:
+        return {}
+    where = "project_id = ?"
+    args = [project_id]
+    if learner_id is not None:
+        where += " AND learner_id = ?"
+        args.append(learner_id)
+    if len(lessons) == 1:
+        where += " AND node_id = ?"
+        args.append(next(iter(lessons)))
+    histories = {}
+    for row in db.execute(f"SELECT node_id, learner_id, set_index, result FROM lesson_attempts WHERE {where} ORDER BY rowid", tuple(args)):
+        node, learner, index = row["node_id"], row["learner_id"], row["set_index"]
+        lesson = lessons.get(node)
+        if not lesson or not 0 <= index < len(lesson.practice):
+            continue
+        revision, answers = _decode_attempt(row["result"])
+        if revision != (lesson.first_practice_revision if index == 0 else 0):
+            continue
+        if len(answers) != len(lesson.practice[index]) or not all(
+                isinstance(a, dict) and isinstance(a.get("correct"), bool) for a in answers):
+            continue
+        groups = histories.setdefault((node, learner), {})
+        first = groups[index][0] if index in groups else answers
+        groups[index] = (first, answers)
+    if learner_id is not None:
+        for node in lessons:
+            histories.setdefault((node, learner_id), {})
+    return {key: _assessment(lessons[key[0]], groups) for key, groups in histories.items()}
+
+
+def _wrong_options(answers):
+    return ((index, answer) for index, answer in enumerate(answers)
+            if isinstance(answer, dict) and answer.get("correct") is False)
+
+
+def _mistake_text(value) -> str:
+    return "" if value is None else str(value).strip(" ")
+
+
 @dataclass(frozen=True)
 class MaterialRecord:
     id: str
@@ -62,11 +243,35 @@ class MaterialRecord:
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, database_url: str | None = None):
         self.path = path
+        self._database_url = (os.environ.get("KNOWTERRA_DATABASE_URL", "") if database_url is None
+                              else database_url).strip()
+        if self._database_url and not self._database_url.startswith(("postgres://", "postgresql://")):
+            raise ValueError("KNOWTERRA_DATABASE_URL must use postgres:// or postgresql://")
+        self.backend = "postgresql" if self._database_url else "sqlite"
+
+    @contextmanager
+    def _postgres_connection(self):
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError:
+            raise RuntimeError("Install PostgreSQL support with: pip install -r backend/requirements.txt") from None
+        try:
+            connection = psycopg.connect(self._database_url, row_factory=dict_row, connect_timeout=10,
+                                         prepare_threshold=None)
+        except psycopg.OperationalError:
+            raise RuntimeError("PostgreSQL connection failed. Check the database endpoint, credentials and TLS.") from None
+        with connection:
+            yield _PostgresConnection(connection)
 
     @contextmanager
     def connection(self):
+        if self.backend == "postgresql":
+            with self._postgres_connection() as db:
+                yield db
+            return
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
@@ -77,10 +282,15 @@ class Store:
             db.close()
 
     def initialize(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.backend == "sqlite":
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as db:
-            db.execute("PRAGMA journal_mode = WAL")
-            self._migrate_legacy_tables(db)
+            if self.backend == "sqlite":
+                db.execute("PRAGMA journal_mode = WAL")
+                self._migrate_legacy_tables(db)
+            else:
+                # Serialize shared-schema creation when several replicas start at once.
+                db.execute("SELECT pg_advisory_xact_lock(824078239)")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
@@ -131,6 +341,9 @@ class Store:
                     error_status INTEGER NOT NULL DEFAULT 502,
                     retries INTEGER NOT NULL DEFAULT 0,
                     retry_at REAL NOT NULL DEFAULT 0,
+                    chapter_id TEXT,
+                    after_node TEXT,
+                    reading INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (project_id, node_id)
                 );
                 CREATE TABLE IF NOT EXISTS lesson_evidence (
@@ -180,17 +393,29 @@ class Store:
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
             """)
-            db.execute("BEGIN IMMEDIATE")
-            if "learner_id" not in self._table_columns(db, "lesson_attempts"):
-                db.execute("ALTER TABLE lesson_attempts ADD COLUMN learner_id TEXT NOT NULL DEFAULT 'default'")
+            if self.backend == "sqlite":
+                db.execute("BEGIN IMMEDIATE")
+                if "learner_id" not in self._table_columns(db, "lesson_attempts"):
+                    db.execute("ALTER TABLE lesson_attempts ADD COLUMN learner_id TEXT NOT NULL DEFAULT 'default'")
+                if "learner_id" not in self._table_columns(db, "chat_sessions"):
+                    db.execute("ALTER TABLE chat_sessions ADD COLUMN learner_id TEXT NOT NULL DEFAULT 'default'")
+                job_columns = self._table_columns(db, "lesson_jobs")
+                if "retries" not in job_columns:
+                    db.execute("ALTER TABLE lesson_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
+                if "retry_at" not in job_columns:
+                    db.execute("ALTER TABLE lesson_jobs ADD COLUMN retry_at REAL NOT NULL DEFAULT 0")
+                for column, kind in (("chapter_id", "TEXT"), ("after_node", "TEXT"), ("reading", "INTEGER NOT NULL DEFAULT 0")):
+                    if column not in job_columns:
+                        db.execute(f"ALTER TABLE lesson_jobs ADD COLUMN {column} {kind}")
+                self._import_legacy_rows(db)
+            else:
+                db.execute("ALTER TABLE lesson_jobs ADD COLUMN IF NOT EXISTS chapter_id TEXT")
+                db.execute("ALTER TABLE lesson_jobs ADD COLUMN IF NOT EXISTS after_node TEXT")
+                db.execute("ALTER TABLE lesson_jobs ADD COLUMN IF NOT EXISTS reading INTEGER NOT NULL DEFAULT 0")
+                db.execute("ALTER TABLE lesson_attempts ADD COLUMN IF NOT EXISTS learner_id TEXT NOT NULL DEFAULT 'default'")
+                db.execute("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS learner_id TEXT NOT NULL DEFAULT 'default'")
             db.execute("""CREATE INDEX IF NOT EXISTS lesson_attempts_by_learner
                           ON lesson_attempts(project_id, learner_id, node_id, set_index)""")
-            job_columns = {row["name"] for row in db.execute("PRAGMA table_info(lesson_jobs)")}
-            if "retries" not in job_columns:
-                db.execute("ALTER TABLE lesson_jobs ADD COLUMN retries INTEGER NOT NULL DEFAULT 0")
-            if "retry_at" not in job_columns:
-                db.execute("ALTER TABLE lesson_jobs ADD COLUMN retry_at REAL NOT NULL DEFAULT 0")
-            self._import_legacy_rows(db)
             example = _builtin_project(example_project())
             seeded = self._insert_project(
                 db,
@@ -325,6 +550,7 @@ class Store:
         schedule_lessons: bool = False,
     ) -> str:
         project_id = uuid4().hex
+        definition = definition.model_copy(update={"atlas_world": project_world(definition, project_id)})
         with self.connection() as db:
             self._insert_project(db, project_id, definition, "custom", materials)
             if uploads is not None:
@@ -334,9 +560,10 @@ class Store:
                      if material.format == "pdf"],
                 )
             if schedule_lessons:
+                from .study_route import teaching_nodes
                 db.executemany(
                     "INSERT INTO lesson_jobs (project_id, node_id) VALUES (?, ?)",
-                    [(project_id, node.id) for region in definition.regions for node in region.nodes
+                    [(project_id, node.id) for node in teaching_nodes(definition)
                      if not node.lesson and not node.blocks],
                 )
         return project_id
@@ -352,16 +579,18 @@ class Store:
 
     def save_lesson_job(
         self, project_id: str, node_id: str, foreground: bool, error: str | None, error_status: int,
-        retries: int, retry_at: float,
+        retries: int, retry_at: float, *, chapter_id=None, after_node=None, reading=False,
     ):
         with self.connection() as db:
             db.execute("""
-                INSERT INTO lesson_jobs (project_id, node_id, foreground, error, error_status, retries, retry_at)
-                SELECT id, ?, ?, ?, ?, ?, ? FROM projects WHERE id = ?
+                INSERT INTO lesson_jobs (project_id, node_id, foreground, error, error_status, retries, retry_at,
+                                         chapter_id, after_node, reading)
+                SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM projects WHERE id = ?
                 ON CONFLICT(project_id, node_id) DO UPDATE SET
                     foreground = excluded.foreground, error = excluded.error, error_status = excluded.error_status,
-                    retries = excluded.retries, retry_at = excluded.retry_at
-            """, (node_id, foreground, error, error_status, retries, retry_at, project_id))
+                    retries = excluded.retries, retry_at = excluded.retry_at,
+                    chapter_id = excluded.chapter_id, after_node = excluded.after_node, reading = excluded.reading
+            """, (node_id, foreground, error, error_status, retries, retry_at, chapter_id, after_node, int(reading), project_id))
 
     def complete_lesson_job(self, project_id: str, node_id: str):
         with self.connection() as db:
@@ -430,7 +659,13 @@ class Store:
             summaries = []
             for row in rows:
                 data = json.loads(row["definition"])
-                node_count = sum(len(region.get("nodes", [])) for region in data.get("regions", []))
+                targets = {n["id"] for region in data.get("regions", []) for n in region.get("nodes", [])
+                           if n.get("teaching_role") in (None, "lesson")}
+                node_count = len(targets)
+                explored = row["explored_count"]
+                if explored and any(n.get("teaching_role") for region in data["regions"] for n in region["nodes"]):
+                    explored = sum(r["node_id"] in targets for r in db.execute(
+                        "SELECT node_id FROM progress WHERE project_id=? AND explored=1", (row["id"],)))
                 summaries.append({
                     "id": row["id"],
                     "title": row["title"],
@@ -438,7 +673,7 @@ class Store:
                     "created_at": row["created_at"],
                     "material_count": row["material_count"],
                     "node_count": node_count,
-                    "explored_count": row["explored_count"],
+                    "explored_count": explored,
                 })
             return summaries
 
@@ -450,6 +685,8 @@ class Store:
         self, project_id: str, previous: str, updated: ProjectDefinition, *,
         generation: tuple[str, Lesson] | None = None,
     ):
+        prior = json.loads(previous).get("atlas_world")
+        updated = updated.model_copy(update={"atlas_world": project_world(updated, project_id, prior or {})})
         with self.connection() as db:
             changed = bool(db.execute(
                 "UPDATE projects SET definition = ? WHERE id = ? AND definition = ?",
@@ -457,6 +694,13 @@ class Store:
             ).rowcount)
             if changed and generation:
                 self._record_generation(db, project_id, *generation)
+                node_id, lesson = generation
+                if lesson._pending_checkpoint:
+                    signature, payload = lesson._pending_checkpoint
+                    db.execute("""
+                        UPDATE lesson_evidence SET plan = ?
+                        WHERE project_id = ? AND node_id = ? AND input_signature = ?
+                    """, (payload, project_id, node_id, signature))
             return changed
 
     @staticmethod
@@ -533,19 +777,20 @@ class Store:
         with self.connection() as db:
             return self._write_progress(db, project_id, node_id, action, correct, option, learner_id)
 
-    def _write_progress(self, db, project_id, node_id, action, correct=False, option=None, learner_id="default"):
+    def _write_progress(self, db, project_id, node_id, action, correct=False, option=None, learner_id="default", *, explored_group=False):
         table, key, learner = self._progress_partition(learner_id)
         scope = " AND learner_id = ?" if learner else ""
         values = ", ?" if learner else ""
-        explored = action == "mark" or correct
+        explored = action == "mark" or correct or explored_group
+        greatest = "GREATEST" if self.backend == "postgresql" else "MAX"
         db.execute(f"""
             INSERT INTO {table} (project_id, node_id, explored, mastered, attempts, selected_option{key})
             VALUES (?, ?, ?, ?, ?, ?{values})
             ON CONFLICT(project_id, node_id{key}) DO UPDATE SET
-                explored = MAX({table}.explored, excluded.explored),
-                mastered = MAX({table}.mastered, excluded.mastered),
+                explored = {greatest}({table}.explored, excluded.explored),
+                mastered = {greatest}({table}.mastered, excluded.mastered),
                 attempts = {table}.attempts + excluded.attempts,
-                selected_option = CASE WHEN {table}.mastered AND NOT excluded.mastered
+                selected_option = CASE WHEN {table}.mastered != 0 AND excluded.mastered = 0
                     THEN {table}.selected_option ELSE COALESCE(excluded.selected_option, {table}.selected_option) END
             """, (project_id, node_id, explored, correct, action == "answer", option, *learner))
         row = db.execute(
@@ -553,8 +798,51 @@ class Store:
         ).fetchone()
         return self.progress_record(row)
 
+    @staticmethod
+    def _pg_attempts(db, project_id, *, learner_id=None, node_id=None, set_index=None):
+        criteria = [("project_id", project_id), ("learner_id", learner_id), ("node_id", node_id), ("set_index", set_index)]
+        where = " AND ".join(f"{column} = ?" for column, value in criteria if value is not None)
+        rows = db.execute(
+            f"SELECT node_id, set_index, result FROM lesson_attempts WHERE {where} ORDER BY rowid DESC",
+            tuple(value for _, value in criteria if value is not None),
+        )
+        for row in rows:
+            revision, answers = _decode_attempt(row["result"])
+            yield row["node_id"], row["set_index"], revision, answers
+
+    def _pg_recent_attempt(self, project_id, node_id, learner_id, revision, *, set_index=None):
+        with self.connection() as db:
+            for _, group, observed, answers in self._pg_attempts(
+                db, project_id, learner_id=learner_id, node_id=node_id, set_index=set_index,
+            ):
+                expected = revision if set_index is not None or group == 0 else 0
+                if observed == expected:
+                    return answers
+        return None
+
+    def _pg_class_mistakes(self, db, project_id):
+        wrong_counts = Counter()
+        hints = Counter()
+        for node, _, _, answers in self._pg_attempts(db, project_id):
+            for _, answer in _wrong_options(answers):
+                wrong_counts[node] += 1
+                hint = _mistake_text(answer.get("hint")) or _mistake_text(answer.get("explanation"))
+                if hint:
+                    hints[node, answer.get("review_page"), hint] += 1
+        ordered = sorted(hints.items(), key=lambda item: (
+            -item[1], item[0][0], item[0][1] is not None, item[0][1] or "", item[0][2],
+        ))
+        return dict(wrong_counts), [
+            {"node_id": node, "review_page": page, "hint": hint, "count": count}
+            for (node, page, hint), count in ordered
+        ]
+
     def wrong_answer_counts(self, project_id: str, learner_id: str = "default") -> dict[str, int]:
         with self.connection() as db:
+            if self.backend == "postgresql":
+                return dict(Counter(node for node, _, _, answers in self._pg_attempts(
+                    db, project_id, learner_id=learner_id,
+                ) for _ in _wrong_options(answers)))
             rows = db.execute(
                 "SELECT attempt.node_id, count(*) AS count " + _WRONG_ANSWERS
                 + " AND attempt.learner_id = ? GROUP BY attempt.node_id",
@@ -564,6 +852,14 @@ class Store:
 
     def recent_wrong_answers(self, project_id: str, node_id: str, limit: int = 5, learner_id: str = "default") -> list[dict]:
         with self.connection() as db:
+            if self.backend == "postgresql":
+                results = (
+                    {"set_index": group, "revision": revision, "question_index": index, "result": answer}
+                    for _, group, revision, answers in self._pg_attempts(
+                        db, project_id, learner_id=learner_id, node_id=node_id,
+                    ) for index, answer in reversed(list(_wrong_options(answers)))
+                )
+                return list(results if limit < 0 else islice(results, limit))
             rows = db.execute(
                 """SELECT attempt.set_index, coalesce(json_extract(attempt.result, '$.revision'), 0) AS revision,
                           answer.key AS question_index, answer.value AS result """ + _WRONG_ANSWERS
@@ -575,6 +871,8 @@ class Store:
                  "result": json.loads(row["result"])} for row in rows]
 
     def lesson_attempt(self, project_id, node_id, set_index, revision=0, learner_id: str = "default"):
+        if self.backend == "postgresql":
+            return self._pg_recent_attempt(project_id, node_id, learner_id, revision, set_index=set_index)
         with self.connection() as db:
             row = db.execute(
                 """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND set_index = ?
@@ -585,6 +883,8 @@ class Store:
             return self._lesson_result(row)
 
     def latest_lesson_attempt(self, project_id, node_id, first_revision=0, learner_id: str = "default"):
+        if self.backend == "postgresql":
+            return self._pg_recent_attempt(project_id, node_id, learner_id, first_revision)
         with self.connection() as db:
             row = db.execute(
                 """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND learner_id = ?
@@ -601,7 +901,15 @@ class Store:
         data = json.loads(row["result"])
         return data["answers"] if isinstance(data, dict) else data
 
-    def save_lesson_attempt(self, project_id, node_id, set_index, result, revision=0, learner_id: str = "default"):
+    def assessments(self, project_id, lessons, learner_id=None):
+        tracked = {node: lesson for node, lesson in lessons.items() if tracks_transfer(lesson)}
+        if not tracked:
+            return {}
+        with self.connection() as db:
+            return _assessments(db, project_id, tracked, learner_id)
+
+    def save_lesson_attempt(self, project_id, node_id, set_index, result, revision=0, learner_id: str = "default",
+                            *, lesson=None):
         with self.connection() as db:
             db.execute(
                 """INSERT INTO lesson_attempts (project_id, node_id, set_index, result, learner_id)
@@ -609,20 +917,25 @@ class Store:
                 (project_id, node_id, set_index, json.dumps({"revision": revision, "answers": result}, ensure_ascii=False),
                  learner_id),
             )
-            return self._write_progress(
-                db, project_id, node_id, "answer", all(item["correct"] for item in result), learner_id=learner_id,
-            )
+            correct = all(item["correct"] for item in result)
+            if not tracks_transfer(lesson):
+                return self._write_progress(db, project_id, node_id, "answer", correct, learner_id=learner_id)
+            evidence, _ = _assessments(db, project_id, {node_id: lesson}, learner_id)[node_id, learner_id]
+            state = self._write_progress(db, project_id, node_id, "answer", evidence["mastered"],
+                                         learner_id=learner_id, explored_group=correct)
+            return {**state, "historical_mastered": state["mastered"], "mastered": evidence["mastered"],
+                    "assessment": evidence}
 
     def class_analytics(self, project_id: str):
         with self.connection() as db:
-            db.execute("BEGIN")
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" if self.backend == "postgresql" else "BEGIN")
             learner_count = db.execute("""
-                SELECT count(*) FROM (
+                SELECT count(*) AS learner_count FROM (
                     SELECT 'default' AS learner_id FROM progress WHERE project_id = :project
                     UNION SELECT learner_id FROM learner_progress WHERE project_id = :project
                     UNION SELECT learner_id FROM lesson_attempts WHERE project_id = :project
-                )
-                """, {"project": project_id}).fetchone()[0]
+                ) AS learners
+                """, {"project": project_id}).fetchone()["learner_count"]
             progress = {
                 row["node_id"]: dict(row) for row in db.execute("""
                     WITH activity AS (
@@ -637,13 +950,17 @@ class Store:
                     ), per_learner AS (
                         -- Submission history can outlive its progress row in older databases.
                         -- Use the larger count per learner because both sources track the same submissions.
-                        SELECT node_id, max(explored != 0) AS explored, max(mastered != 0) AS mastered,
+                        SELECT node_id, max(CASE WHEN explored != 0 THEN 1 ELSE 0 END) AS explored,
+                               max(CASE WHEN mastered != 0 THEN 1 ELSE 0 END) AS mastered,
                                max(attempts) AS attempts FROM activity GROUP BY node_id, learner_id
                     )
                     SELECT node_id, sum(explored) AS explored, sum(mastered) AS mastered,
-                           sum(attempts) AS attempts FROM per_learner GROUP BY node_id
+                           CAST(sum(attempts) AS BIGINT) AS attempts FROM per_learner GROUP BY node_id
                     """, {"project": project_id})
             }
+            if self.backend == "postgresql":
+                wrong_counts, misconceptions = self._pg_class_mistakes(db, project_id)
+                return learner_count, progress, wrong_counts, misconceptions
             wrong_counts = {}
             misconceptions = []
             rows = db.execute("""
@@ -662,7 +979,7 @@ class Store:
                     misconceptions.append(dict(row))
         return learner_count, progress, wrong_counts, misconceptions
 
-    def list_sessions(self, project_id: str):
+    def list_sessions(self, project_id: str, learner_id: str = "default"):
         with self.connection() as db:
             rows = db.execute("""
                 SELECT
@@ -673,18 +990,18 @@ class Store:
                     s.updated_at,
                     (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS message_count
                 FROM chat_sessions s
-                WHERE s.project_id = ?
+                WHERE s.project_id = ? AND s.learner_id = ?
                 ORDER BY s.updated_at DESC, s.rowid DESC
-            """, (project_id,)).fetchall()
+            """, (project_id, learner_id)).fetchall()
             return [dict(row) for row in rows]
 
-    def create_session(self, project_id: str, title: str | None = None) -> dict:
+    def create_session(self, project_id: str, title: str | None = None, learner_id: str = "default") -> dict:
         session_id = uuid4().hex
         session_title = (title or "").strip()[:80] or "新对话"
         with self.connection() as db:
             db.execute(
-                "INSERT INTO chat_sessions (id, project_id, title) VALUES (?, ?, ?)",
-                (session_id, project_id, session_title),
+                "INSERT INTO chat_sessions (id, project_id, title, learner_id) VALUES (?, ?, ?, ?)",
+                (session_id, project_id, session_title, learner_id),
             )
             row = db.execute(
                 "SELECT id, project_id, title, created_at, updated_at, 0 AS message_count FROM chat_sessions WHERE id = ?",
@@ -692,11 +1009,11 @@ class Store:
             ).fetchone()
             return dict(row)
 
-    def get_session(self, project_id: str, session_id: str):
+    def get_session(self, project_id: str, session_id: str, learner_id: str = "default"):
         with self.connection() as db:
             session = db.execute(
-                "SELECT id, project_id, title, created_at, updated_at FROM chat_sessions WHERE id = ? AND project_id = ?",
-                (session_id, project_id),
+                "SELECT id, project_id, title, created_at, updated_at FROM chat_sessions WHERE id = ? AND project_id = ? AND learner_id = ?",
+                (session_id, project_id, learner_id),
             ).fetchone()
             if session is None:
                 return None
@@ -719,11 +1036,11 @@ class Store:
                 ],
             }
 
-    def rename_session(self, project_id: str, session_id: str, title: str) -> dict | None:
+    def rename_session(self, project_id: str, session_id: str, title: str, learner_id: str = "default") -> dict | None:
         with self.connection() as db:
             result = db.execute(
-                "UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?",
-                (title, session_id, project_id),
+                "UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND learner_id = ?",
+                (title, session_id, project_id, learner_id),
             )
             if result.rowcount != 1:
                 return None
@@ -737,11 +1054,11 @@ class Store:
             ).fetchone()
             return dict(row)
 
-    def delete_session(self, project_id: str, session_id: str) -> bool:
+    def delete_session(self, project_id: str, session_id: str, learner_id: str = "default") -> bool:
         with self.connection() as db:
             result = db.execute(
-                "DELETE FROM chat_sessions WHERE id = ? AND project_id = ?",
-                (session_id, project_id),
+                "DELETE FROM chat_sessions WHERE id = ? AND project_id = ? AND learner_id = ?",
+                (session_id, project_id, learner_id),
             )
             return result.rowcount == 1
 
@@ -753,20 +1070,23 @@ class Store:
         answer_text: str,
         node_id: str | None,
         citations: list[CitationRef],
+        learner_id: str = "default",
     ) -> dict:
         user_id = uuid4().hex
         assistant_id = uuid4().hex
-        citations_json = json.dumps([item.model_dump() for item in citations], ensure_ascii=False)
+        citations_json = json.dumps([item.model_dump(exclude_none=True) for item in citations], ensure_ascii=False)
         with self.connection() as db:
             count_row = db.execute(
                 "SELECT COUNT(*) AS cnt FROM chat_messages WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
             session_row = db.execute(
-                "SELECT title FROM chat_sessions WHERE id = ? AND project_id = ?",
-                (session_id, project_id),
+                "SELECT title FROM chat_sessions WHERE id = ? AND project_id = ? AND learner_id = ?",
+                (session_id, project_id, learner_id),
             ).fetchone()
-            if count_row["cnt"] == 0 and session_row and session_row["title"] == "新对话":
+            if not session_row:
+                raise LookupError("对话已移除。")
+            if count_row["cnt"] == 0 and session_row["title"] == "新对话":
                 auto_title = question.strip().splitlines()[0][:24] or "新对话"
                 db.execute(
                     "UPDATE chat_sessions SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",

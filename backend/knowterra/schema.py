@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, field_validator, model_validator
 
 from .lab import LabBlock
 
@@ -176,10 +176,25 @@ class ImageNote(BaseModel):
     y: Annotated[float, Field(ge=0, le=100)]
 
 
+Percent = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False, strict=True)]
+
+
+class DiagramReading(BaseModel):
+    """A tentative reading from the extraction pass, never a teacher certification."""
+    kind: Literal["tree", "current", "ratio"]
+    points: dict[ShortText, tuple[Percent, Percent]] = Field(default_factory=dict, max_length=40)
+    root: ShortText | None = None
+    children: dict[ShortText, tuple[ShortText | None, ShortText | None]] = Field(default_factory=dict, max_length=40)
+    relation: ShortText | None = None
+    angle: float | None = None
+    direction: Literal["垂直纸面向外", "垂直纸面向里"] | None = None
+
+
 class LessonImage(BaseModel):
     source: SourceRef
     caption: BodyText
     notes: list[ImageNote] = Field(default_factory=list)
+    reading: DiagramReading | None = None
 
 
 class CodeNote(BaseModel):
@@ -190,6 +205,7 @@ class CodeNote(BaseModel):
 class LessonCode(BaseModel):
     source: SourceRef
     text: BodyText
+    first_line: Annotated[int, Field(ge=1)] | None = None
     notes: list[CodeNote] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -249,9 +265,15 @@ class LessonPage(BaseModel):
         return self
 
 
+PracticeSkill = Literal["概念辨析", "基础运算", "过程预测", "错误诊断", "条件变化", "情境迁移"]
+
+
 class LessonQuestion(Quiz):
     review_page: Identifier
     feedback: list[BodyText | None] = Field(default_factory=list)
+    skill: PracticeSkill | None = None
+    evidence: BodyText | None = None
+    option_basis: list[BodyText] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def valid_feedback(self):
@@ -293,6 +315,18 @@ class GenerationStats(BaseModel):
     strong_model_calls: int = Field(default=0, ge=0)
     fast_model_calls: int = Field(default=0, ge=0)
     cache_hit: bool = False
+    verification_calls: int = Field(default=0, ge=0)
+    practice_ms: int = Field(default=0, ge=0)
+    practice_calls: int = Field(default=0, ge=0)
+    practice_input_chars: int = Field(default=0, ge=0)
+    practice_audit_hits: int = Field(default=0, ge=0)
+    computed_questions: int = Field(default=0, ge=0)
+    # Aggregate request times overlap across workers. practice_ms is elapsed wall time.
+    practice_stage_ms: dict[str, int] = Field(default_factory=dict)
+    practice_stage_calls: dict[str, int] = Field(default_factory=dict)
+    resumed_pages: int = Field(default=0, ge=0)
+    verified_repairs: int = Field(default=0, ge=0)
+    withheld_pages: int = Field(default=0, ge=0)
 
 
 QualityDimension = Literal["restate", "exemplify", "distinguish", "predict", "transfer"]
@@ -330,6 +364,8 @@ class LessonQuality(BaseModel):
 
 
 class Lesson(BaseModel):
+    # Commit recovery data with the matching project revision. Never expose it in payloads.
+    _pending_checkpoint: tuple[str, str] | None = PrivateAttr(default=None)
     pages: Annotated[list[LessonPage], Field(min_length=1, max_length=12)]
     status: LessonStatus = LessonStatus.ready
     source: LessonSource = "legacy"
@@ -338,6 +374,7 @@ class Lesson(BaseModel):
     goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
     first_practice_revision: Annotated[int, Field(ge=0)] = 0
     practice_pending: bool = False
+    reading_prerequisites: list[ShortText] = Field(default_factory=list, max_length=16)
     review_flags: list[str] = Field(default_factory=list)
     reviewed_by_teacher: bool = False
     published_at: str | None = None
@@ -357,7 +394,8 @@ class Lesson(BaseModel):
             continuation = (
                 previous and not previous.id.endswith("-continued") and page.kind == previous.kind
                 and page.id == continuation_page_id(previous.id) and page.sources == previous.sources
-                and not page.placeholder and not previous.placeholder
+                and all(not p.placeholder or (self.status == LessonStatus.partial and p.degraded and p.review_flags)
+                        for p in (previous, page))
             )
             if page.kind is not None and not continuation:
                 beats.append(page.kind)
@@ -382,6 +420,7 @@ class Lesson(BaseModel):
 
 class LessonAnswers(BaseModel):
     options: Annotated[list[Annotated[int, Field(ge=0, le=4)]], Field(min_length=1, max_length=20)]
+    visited_pages: list[Identifier] = Field(default_factory=list, max_length=12)
 
 
 from .ponder import PonderScene
@@ -391,6 +430,11 @@ class Node(BaseModel):
     id: Identifier
     title: ShortText
     summary: BodyText
+    # Containment and teachability are independent. None preserves legacy maps.
+    teaching_role: Literal["lesson", "container", "reference", "review"] | None = None
+    anchor: str = Field(default="", max_length=180)
+    teaching_reason: str = Field(default="", max_length=240)
+    outline_headings: list[ShortText] = Field(default_factory=list, max_length=12)
     level: NodeLevel = "leaf"
     parent_id: Identifier | None = None
     icon: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)] | None = None
@@ -465,6 +509,19 @@ class Edge(BaseModel):
     source: Identifier
     target: Identifier
     label: ShortText
+    relation: Literal["prerequisite", "application", "parallel", "sequence", "related"] | None = None
+
+    @field_validator("relation", mode="before")
+    @classmethod
+    def keep_unknown_relations_nonblocking(cls, value):
+        # A model may describe a comparison or derivation with a new verb.
+        # Keep its label and endpoints without turning it into a hard dependency.
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("关系类型必须为文本")
+        name = value.strip().casefold()
+        return name if name in ("prerequisite", "application", "parallel", "sequence", "related") else "related"
 
 
 class ExplorationMap(BaseModel):
@@ -475,16 +532,47 @@ class ExplorationMap(BaseModel):
     node_ids: list[Identifier] = Field(default_factory=list)
 
 
+# Visual budget only. Educational ancestry is always validated in full.
+MAX_SPATIAL_DEPTH = 12
+
+
 class ProjectDefinition(BaseModel):
+    lecture_order: dict[str, int] = Field(default_factory=dict)
+    reference_pages: list[SourceRef] = Field(default_factory=list)
+    generation_model: str | None = Field(default=None, max_length=120)
+    hierarchy_version: Literal[1, 2] = 1
+    map_fallback: Literal["depth", "capacity"] | None = None
     title: ShortText
     description: BodyText
     regions: Annotated[list[Region], Field(min_length=1, max_length=MAX_PROJECT_REGIONS)]
     edges: Annotated[list[Edge], Field(max_length=MAX_PROJECT_EDGES)] = Field(default_factory=list)
 
     exploration_map: ExplorationMap | None = None
+    atlas_world: dict | None = None
+    # Server-side provenance. The detailed audit is read on demand, never per frame.
+    outline_decisions: list[dict] = Field(default_factory=list)
 
     def _nodes_by_id(self) -> dict[str, Node]:
         return {node.id: node for region in self.regions for node in region.nodes}
+
+    def ancestor_index(self) -> dict[str, tuple[Node, ...]]:
+        """One index per traversal. The validated graph has no cycles."""
+        nodes = self._nodes_by_id()
+        paths = {}
+        for key in nodes:
+            pending = []
+            cursor = key
+            while cursor not in paths:
+                parent = nodes[cursor].parent_id
+                if parent is None:
+                    paths[cursor] = ()
+                    break
+                pending.append(cursor)
+                cursor = parent
+            for child in reversed(pending):
+                paths[child] = (*paths[cursor], nodes[cursor])
+                cursor = child
+        return paths
 
     def ancestors(self, node_id: str) -> list[Node]:
         """Return the ancestors from the root through the immediate parent."""
@@ -508,8 +596,7 @@ class ProjectDefinition(BaseModel):
         counts = Counter(node.level for node in self._nodes_by_id().values())
         return {level: counts[level] for level in NODE_LEVEL_ORDER}
 
-    @staticmethod
-    def _validate_hierarchy(nodes: dict[str, Node]) -> None:
+    def _validate_hierarchy(self, nodes: dict[str, Node]) -> None:
         parents = {node.id: node.parent_id for node in nodes.values() if node.parent_id is not None}
         for child_id, parent_id in parents.items():
             if parent_id == child_id:
@@ -531,6 +618,8 @@ class ProjectDefinition(BaseModel):
             checked.update(chain)
 
         for child_id, parent_id in parents.items():
+            if self.hierarchy_version == 2 and nodes[parent_id].level == nodes[child_id].level == "section":
+                continue
             if _NODE_LEVEL_RANK[nodes[parent_id].level] >= _NODE_LEVEL_RANK[nodes[child_id].level]:
                 raise ValueError(f"Parent {parent_id} must have a higher level than node {child_id}")
 
@@ -582,10 +671,14 @@ WorldDefinition = ProjectDefinition
 class SourcePage(BaseModel):
     number: PageNumber
     text: str
+    printed_number: int | None = None
     visual_only: bool = False
+    media: list[Literal["figure", "table", "formula", "unknown"]] = Field(default_factory=list)
 
 
 class CitationRef(BaseModel):
+    quote: str | None = None
+    lesson_page_id: Identifier | None = None
     material_id: Identifier
     filename: str
     format: Literal["example", "pdf", "pptx"]

@@ -1,0 +1,155 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: knowterra-config
+data:
+  KNOWTERRA_MODEL_URL: "https://REPLACE_MAAS_HOST/v1"
+  KNOWTERRA_MODEL_NAME: "REPLACE_MAIN_MODEL"
+  KNOWTERRA_FAST_MODEL_NAME: ""
+  KNOWTERRA_MODELS: ""
+  KNOWTERRA_MODEL_VISION: "0"
+  KNOWTERRA_SCRIPTED_LESSONS: "1"
+  KNOWTERRA_OBS_ENDPOINT: "https://obs.cn-southwest-2.myhuaweicloud.com"
+  KNOWTERRA_OBS_REGION: "cn-southwest-2"
+  KNOWTERRA_OBS_BUCKET: "REPLACE_PRIVATE_BUCKET"
+  KNOWTERRA_DB_PATH: "/app/.data/knowterra.sqlite3"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: knowterra
+spec:
+  # The application queue is process-local. Avoid overlapping queue consumers during rollout.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: knowterra
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: knowterra
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: default-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: app
+          image: "swr.cn-southwest-2.myhuaweicloud.com/replace-org/knowterra:replace-release"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8765
+          envFrom:
+            - configMapRef:
+                name: knowterra-config
+          env:
+            - name: KNOWTERRA_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: knowterra-secrets
+                  key: KNOWTERRA_DATABASE_URL
+            - name: KNOWTERRA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: knowterra-secrets
+                  key: KNOWTERRA_API_KEY
+            - name: KNOWTERRA_OBS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: knowterra-secrets
+                  key: KNOWTERRA_OBS_ACCESS_KEY
+            - name: KNOWTERRA_OBS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: knowterra-secrets
+                  key: KNOWTERRA_OBS_SECRET_KEY
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/status
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "384Mi"
+              ephemeral-storage: "128Mi"
+            limits:
+              cpu: "1"
+              memory: "768Mi"
+              ephemeral-storage: "1Gi"
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: scratch
+              mountPath: /app/.data
+            - name: rds-ca
+              mountPath: /etc/knowterra/rds-ca.pem
+              subPath: rds-ca.pem
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: scratch
+          emptyDir:
+            sizeLimit: 128Mi
+        - name: rds-ca
+          configMap:
+            name: knowterra-rds-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: knowterra
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: knowterra
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+# BEGIN SECRET TEMPLATE
+---
+# Generate this resource separately from an untracked environment file.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: knowterra-secrets
+type: Opaque
+stringData:
+  KNOWTERRA_DATABASE_URL: "REPLACE_RDS_URI"
+  KNOWTERRA_API_KEY: "REPLACE_MAAS_API_KEY"
+  KNOWTERRA_OBS_ACCESS_KEY: "REPLACE_OBS_ACCESS_KEY"
+  KNOWTERRA_OBS_SECRET_KEY: "REPLACE_OBS_SECRET_KEY"

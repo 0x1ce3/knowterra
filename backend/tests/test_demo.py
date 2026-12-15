@@ -86,6 +86,8 @@ class ModelStub(BaseHTTPRequestHandler):
                 fact["source"] = {**ref, "text_lines": fact.pop("text_lines")}
             if isinstance(entry, list):
                 content["facts"].append({"id": "figure", "kind": "figure", "detail": "原图中的孩子位置。",
+                                         "diagram": {"kind": "tree", "root": "A", "children": {"A": [None, None]},
+                                                     "points": {"A": [45, 30]}},
                                          "source": ref, "excerpt": " "})
         elif "重构为可以自学的理工科微课" in messages[0]["content"]:
             entry = messages[1]["content"]
@@ -352,7 +354,11 @@ class DemoTests(unittest.TestCase):
             self.assertFalse(result["progress"]["explored"])
             next_set = client.get(f"{practice}/1").json()
             self.assertNotEqual(first["questions"], next_set["questions"])
-            self.assertTrue(client.post(f"{practice}/1", json={"options": [1, 2, 0]}).json()["progress"]["mastered"])
+            mixed = client.post(f"{practice}/1", json={"options": [1, 2, 0]}).json()["progress"]
+            self.assertFalse(mixed["mastered"])
+            self.assertEqual(mixed["assessment"]["group_states"], ["review", "passed"])
+            self.assertIsNone(mixed["assessment"]["transfer"])
+            self.assertFalse(mixed["assessment"]["has_transfer"])
             self.assertEqual(client.get(f"{practice}/2").status_code, 404)
 
         with TestClient(create_app(Settings(database=self.database))) as client:
@@ -459,7 +465,7 @@ class DemoTests(unittest.TestCase):
                     input_modes = []
 
                     def timeout_multimodal_composition(config, messages):
-                        self.assertNotEqual(messages[0]["content"], lesson_generation.EXTRACTION)
+                        self.assertFalse(messages[0]["content"].startswith(lesson_generation.EXTRACTION))
                         if messages[0]["content"] == lesson_generation.INSTRUCTIONS:
                             has_image_payload = isinstance(messages[1]["content"], list)
                             input_modes.append(has_image_payload)
@@ -475,15 +481,17 @@ class DemoTests(unittest.TestCase):
                     self.assertEqual([page["stage"] for page in lesson["pages"]], ["why", "what", "interact", "warning"])
                     self.assertEqual(lesson["pages"][2]["blocks"][0]["challenge_node"], "A")
                     self.assertEqual(lesson["pages"][2]["images"][0]["source"]["page"], 2)
+                    self.assertEqual(lesson["pages"][2]["images"][0]["reading"]["points"]["A"], [45, 30])
                     self.assertNotIn("practice", lesson)
                     request = provider.requests[-1][2]
                     self.assertIsInstance(request["messages"][1]["content"], str)
                     extraction = next(
                         body for _, _, body in reversed(provider.requests)
-                        if body["messages"][0]["content"] == lesson_generation.EXTRACTION
+                        if body["messages"][0]["content"] == lesson_generation.EXTRACTION + lesson_generation.VISION_GUIDANCE
                     )
                     self.assertIn("先提取微课证据", extraction["messages"][0]["content"])
                     self.assertEqual(extraction["messages"][1]["content"][-1]["type"], "image_url")
+                    self.assertNotIn('"diagram"', request["messages"][1]["content"])
                     fact = json.loads(request["messages"][1]["content"])["已核对出处的证据"]["facts"][0]
                     self.assertEqual(fact["id"], "children")
                     self.assertGreater(len(fact["excerpt"]), 0)
@@ -545,7 +553,9 @@ class DemoTests(unittest.TestCase):
                 )
             self.assertIsNone(client.get(f"{practice}/practice/0").json()["result"])
             self.assertTrue(client.get(f"{practice}/practice/1").json()["result"][0]["correct"])
-            self.assertTrue(client.get(base).json()["progress"]["rebuild-tree"]["mastered"])
+            reopened = client.get(base).json()["progress"]["rebuild-tree"]
+            self.assertTrue(reopened["historical_mastered"])
+            self.assertFalse(reopened["mastered"])
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("UPDATE progress SET explored = 0, mastered = 0 WHERE node_id = 'rebuild-tree'")
             self.assertEqual(len(client.get(f"{practice}/practice/1").json()["questions"]), 3)

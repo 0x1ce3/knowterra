@@ -1,7 +1,8 @@
-"""Seed or clear a project's simulated classroom in the local SQLite database."""
+"""Seed or clear a project's simulated classroom in SQLite or PostgreSQL/GaussDB."""
 
 import argparse
 import json
+import os
 from pathlib import Path
 from random import Random
 import sys
@@ -13,7 +14,7 @@ from backend.knowterra.schema import Node, ProjectDefinition
 from backend.knowterra.store import Store
 
 
-DEMO_LEARNERS = "demo-stu-*"
+DEMO_LEARNERS_LIKE = "demo-stu-%"
 
 
 def demo_answers(node: Node, passed: bool, rng: Random) -> list[dict]:
@@ -44,14 +45,15 @@ def demo_answers(node: Node, passed: bool, rng: Random) -> list[dict]:
 
 def seed_demo_class(store: Store, project_id: str, count: int, *, reset: bool = False) -> None:
     with store.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
+        if store.backend == "sqlite":
+            db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT definition FROM projects WHERE id = ?", (project_id,)).fetchone()
         if row is None:
             raise ValueError(f"找不到项目 {project_id}")
-        db.execute("DELETE FROM learner_progress WHERE project_id = ? AND learner_id GLOB ?",
-                   (project_id, DEMO_LEARNERS))
-        db.execute("DELETE FROM lesson_attempts WHERE project_id = ? AND learner_id GLOB ?",
-                   (project_id, DEMO_LEARNERS))
+        db.execute("DELETE FROM learner_progress WHERE project_id = ? AND learner_id LIKE ?",
+                   (project_id, DEMO_LEARNERS_LIKE))
+        db.execute("DELETE FROM lesson_attempts WHERE project_id = ? AND learner_id LIKE ?",
+                   (project_id, DEMO_LEARNERS_LIKE))
         if reset:
             return
 
@@ -80,7 +82,7 @@ def seed_demo_class(store: Store, project_id: str, count: int, *, reset: bool = 
                 db.execute("""
                     INSERT INTO learner_progress (project_id, node_id, learner_id, explored, mastered, attempts, selected_option)
                     VALUES (?, ?, ?, 1, ?, ?, ?)
-                    """, (project_id, node.id, learner_id, mastered, attempts, last_option))
+                    """, (project_id, node.id, learner_id, int(mastered), attempts, last_option))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -89,13 +91,17 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--count", type=int, default=30)
     parser.add_argument("--reset", action="store_true")
     parser.add_argument("--db", type=Path, help="SQLite path (defaults to KNOWTERRA_DB_PATH)")
+    parser.add_argument("--database-url", help="PostgreSQL/GaussDB URL (defaults to KNOWTERRA_DATABASE_URL)")
     args = parser.parse_args(argv)
     if not args.reset and args.count < 1:
         parser.error("--count must be positive")
+    database_url = (args.database_url if args.database_url is not None
+                    else "" if args.db is not None
+                    else os.environ.get("KNOWTERRA_DATABASE_URL", "")).strip()
     database = args.db if args.db is not None else Settings.from_environment().database
-    if not database.is_file():
+    if not database_url and not database.is_file():
         parser.error(f"SQLite database does not exist: {database}")
-    store = Store(database)
+    store = Store(database, database_url=database_url)
     store.initialize()
     try:
         seed_demo_class(store, args.project, args.count, reset=args.reset)
