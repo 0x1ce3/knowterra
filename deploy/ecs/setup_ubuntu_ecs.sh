@@ -2,6 +2,12 @@
 set -euo pipefail
 umask 022
 
+# 可选：华为云 / 国内 ECS 上默认 PyPI 下载极慢（约 15 kB/s），可透传 PIP_INDEX_URL 使用镜像加速
+# （sudo 默认丢弃调用者环境变量，需用 -E 或 env 传递）：
+#   sudo -E PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple \
+#       bash deploy/ecs/setup_ubuntu_ecs.sh
+# 未设置时不写死任何镜像，沿用 pip.conf 与官方 PyPI，保持离线 / 自定义镜像环境兼容。
+
 app_dir=/opt/knowterra
 env_file=/etc/knowterra/knowterra.env
 swap_file=/swapfile-knowterra
@@ -29,7 +35,9 @@ exec 9>/run/lock/knowterra-setup.lock
 flock -n 9 || fail 'Another KnowTerra setup is in progress.'
 
 active_swap=$(swapon --show --bytes --noheadings --output SIZE | awk '{total += $1} END {printf "%.0f", total}')
-if (( active_swap < 2147483648 )); then
+# 2048 MiB swap 经 mkswap 后会带 4 KiB 头部，swapon --bytes 报告的可用量略小于 2147483648；
+# 阈值留出余量（2147000000），确保重复执行时不再进入本分支，实现幂等。
+if (( active_swap < 2147000000 )); then
     [[ ! -L $swap_file ]] || fail 'The KnowTerra swap path must not be a symlink.'
     if [[ ! -e $swap_file ]]; then
         available=$(df -PB1 / | awk 'NR == 2 {print $4}')
@@ -45,11 +53,15 @@ if (( active_swap < 2147483648 )); then
     [[ -f $swap_file && $(stat -c '%s' "$swap_file") -ge 2147483648 ]] ||
         fail 'Existing /swapfile-knowterra is invalid or smaller than 2 GiB.'
     chmod 600 "$swap_file"
-    if ! swapon --show --noheadings --output NAME | grep -Fxq "$swap_file"; then
+    # 用 awk 按字段精确比对已挂载 swap（自动忽略前后空白），避免 grep 整行匹配受空白 / 换行影响而误判未挂载，
+    # 从而重复 swapon 触发 "Device or resource busy"。
+    if ! swapon --show --noheadings --output NAME |
+            awk -v file="$swap_file" '$1 == file { found = 1 } END { exit !found }'
+    then
         swapon "$swap_file"
     fi
 fi
-if swapon --show --noheadings --output NAME | grep -Fxq "$swap_file" &&
+if swapon --show --noheadings --output NAME | awk -v file="$swap_file" '$1 == file { found = 1 } END { exit !found }' &&
    ! awk -v file="$swap_file" '$1 == file && $3 == "swap" { found = 1 } END { exit !found }' /etc/fstab; then
     printf '%s none swap sw 0 0\n' "$swap_file" >> /etc/fstab
 fi
@@ -68,7 +80,21 @@ if ! getent passwd knowterra >/dev/null; then
 fi
 install -d -m 0750 -o knowterra -g knowterra "$app_dir/.data"
 python3 -m venv "$app_dir/.venv"
-"$app_dir/.venv/bin/python" -m pip install --no-cache-dir --only-binary=:all: -r "$app_dir/backend/requirements.txt"
+# 仅在调用者已设置 PIP_INDEX_URL 时透传，支持国内 / 华为云内网 pip 镜像加速；
+# 未设置时沿用 pip.conf 与官方 PyPI，避免硬编码镜像破坏离线 / 自定义镜像环境。
+if [[ -n "${PIP_INDEX_URL:-}" ]]; then
+    pip_args=(install --no-cache-dir --only-binary=:all: \
+        --index-url "$PIP_INDEX_URL" \
+        -r "$app_dir/backend/requirements.txt")
+else
+    pip_args=(install --no-cache-dir --only-binary=:all: \
+        -r "$app_dir/backend/requirements.txt")
+fi
+"$app_dir/.venv/bin/python" -m pip "${pip_args[@]}"
+
+# Windows scp 上传的前端产物默认可能仅 root 可读；显式给 knowterra 系统用户补读 / 执行位，
+# 避免运行期访问首页时报 PermissionError: '/opt/knowterra/frontend/dist/index.html'。
+chmod -R a+rX "$app_dir/frontend/dist"
 
 cat > /etc/systemd/system/knowterra.service <<'UNIT'
 [Unit]

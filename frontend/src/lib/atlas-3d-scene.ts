@@ -208,6 +208,11 @@ const CLOUD_SEA_FRAG = /* glsl */ `
   uniform float uTime;
   uniform vec3 uCloudA;
   uniform vec3 uCloudB;
+  uniform float uScale;
+  uniform float uSpeed;
+  uniform float uOpacity;
+  uniform float uFadeStart;
+  uniform float uFadeEnd;
   varying vec3 vWorldPos;
 
   float hash2(vec2 p) {
@@ -225,28 +230,45 @@ const CLOUD_SEA_FRAG = /* glsl */ `
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
   }
 
-  float fbm2(vec2 p) {
+  float fbm4(vec2 p) {
     float v = 0.0;
-    float a = 0.56;
-    for (int i = 0; i < 2; i++) {
+    float a = 0.52;
+    for (int i = 0; i < 4; i++) {
       v += a * noise2(p);
-      p = p * 2.08 + vec2(1.7, 9.2);
-      a *= 0.45;
+      p = p * 2.04 + vec2(3.1, 7.4);
+      a *= 0.48;
     }
     return v;
+  }
+
+  float cloudHeight(vec2 p) {
+    vec2 warp = vec2(fbm4(p * 0.65 + vec2(1.3, 4.2)), fbm4(p * 0.65 + vec2(6.7, 2.1)));
+    return fbm4(p + warp * 0.85);
   }
 
   void main() {
     vec2 pos = vWorldPos.xz;
     float dist = length(pos);
-    // Feather completely to zero well inside the 220x220 plane -> ZERO seam from any angle
-    float radialFade = 1.0 - smoothstep(10.0, 42.0, dist);
-    if (radialFade <= 0.002) discard;
+    float radialFade = 1.0 - smoothstep(uFadeStart, uFadeEnd, dist);
+    if (radialFade <= 0.004) discard;
 
-    vec2 flow = pos * 0.056 + vec2(uTime * 0.014, -uTime * 0.009);
-    float clouds = smoothstep(0.24, 0.84, fbm2(flow));
-    vec3 col = mix(uCloudA, uCloudB, clouds * 0.42);
-    float alpha = clouds * 0.26 * radialFade * radialFade * radialFade;
+    vec2 flow = pos * uScale + vec2(uTime * uSpeed, -uTime * uSpeed * 0.62);
+    float h = cloudHeight(flow);
+    // Directional sunlight shading along sun direction (+x, -z) for billowy cumulus volume
+    float hSun = cloudHeight(flow + vec2(0.24, -0.32));
+    float lit = clamp((h - hSun) * 3.4 + 0.55, 0.0, 1.0);
+
+    float density = smoothstep(0.36, 0.78, h);
+    if (density <= 0.005) discard;
+
+    // Painterly Teyvat cloud shading: cool azure-lavender shadow -> warm sunlit champagne-cream crest
+    vec3 shadowCol = uCloudA;
+    vec3 midCol = mix(uCloudA, uCloudB, 0.55);
+    vec3 crestCol = mix(uCloudB, vec3(1.0, 0.97, 0.90), 0.38);
+    vec3 col = mix(shadowCol, midCol, smoothstep(0.15, 0.65, h));
+    col = mix(col, crestCol, lit * smoothstep(0.42, 0.86, h));
+
+    float alpha = density * uOpacity * radialFade * radialFade;
     gl_FragColor = vec4(col, alpha);
   }
 `
@@ -415,13 +437,29 @@ export class Atlas3DEngine {
 
   private nebulaMat: THREE.ShaderMaterial
   private cloudSeaMat: THREE.ShaderMaterial
+  private deepCloudMat: THREE.ShaderMaterial
   private sitesGroup = new THREE.Group()
   private edgesGroup = new THREE.Group()
   private stardustPoints: THREE.Points | null = null
   private deepStars: THREE.Points | null = null
-  private celestiaGroup: THREE.Group | null = null
-  private celestiaRings: THREE.Mesh[] = []
-  private celestiaShards: { mesh: THREE.Mesh; baseY: number; phase: number; speed: number }[] = []
+  private goldenMotes: THREE.Points | null = null
+  private goldenMoteBaseY: Float32Array | null = null
+  private goldenMotePhases: Float32Array | null = null
+  private flareStarsMat: THREE.PointsMaterial | null = null
+  private shootingStars: {
+    line: THREE.Line
+    mat: THREE.LineBasicMaterial
+    start: THREE.Vector3
+    dir: THREE.Vector3
+    length: number
+    age: number
+    duration: number
+    cooldown: number
+  }[] = []
+  private horizonCloudGroup: THREE.Group | null = null
+  private armillaryGroup: THREE.Group | null = null
+  private armillaryRings: { obj: THREE.Object3D; axis: 'y' | 'z'; speed: number }[] = []
+  private constellationGroup: THREE.Group | null = null
 
   private siteRecords = new Map<string, SiteObjectRecord>()
   private edgeRecords: EdgeObjectRecord[] = []
@@ -539,25 +577,51 @@ export class Atlas3DEngine {
     })
     this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(180, 48, 32), this.nebulaMat))
 
-    // 2. Smooth Radial-Faded Cloud Sea (ZERO horizon seam)
+    // Layer 4A: Dual-Layer Sunlit Volumetric Teyvat Cloud Sea (Upper Billows + Deep Parallax Deck)
     this.cloudSeaMat = new THREE.ShaderMaterial({
       vertexShader: CLOUD_SEA_VERT,
       fragmentShader: CLOUD_SEA_FRAG,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
       uniforms: {
         uTime: { value: 0 },
         uCloudA: { value: this.cloudACurrent.clone() },
         uCloudB: { value: this.cloudBCurrent.clone() },
+        uScale: { value: 0.068 },
+        uSpeed: { value: 0.024 },
+        uOpacity: { value: 0.62 },
+        uFadeStart: { value: 26.0 },
+        uFadeEnd: { value: 102.0 },
       },
     })
-    const cloudPlane = new THREE.Mesh(new THREE.PlaneGeometry(220, 220), this.cloudSeaMat)
+    const cloudPlane = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), this.cloudSeaMat)
     cloudPlane.rotation.x = -Math.PI / 2
-    cloudPlane.position.y = -4.2
+    cloudPlane.position.y = -4.6
     this.scene.add(cloudPlane)
 
+    this.deepCloudMat = new THREE.ShaderMaterial({
+      vertexShader: CLOUD_SEA_VERT,
+      fragmentShader: CLOUD_SEA_FRAG,
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uCloudA: { value: this.skyNadirCurrent.clone() },
+        uCloudB: { value: this.cloudACurrent.clone() },
+        uScale: { value: 0.036 },
+        uSpeed: { value: -0.011 },
+        uOpacity: { value: 0.54 },
+        uFadeStart: { value: 36.0 },
+        uFadeEnd: { value: 122.0 },
+      },
+    })
+    const deepCloudPlane = new THREE.Mesh(new THREE.PlaneGeometry(280, 280), this.deepCloudMat)
+    deepCloudPlane.rotation.x = -Math.PI / 2
+    deepCloudPlane.position.y = -9.4
+    this.scene.add(deepCloudPlane)
+
     this.buildCelestialLandmarks()
+    this.buildArmillaryAndConstellations()
     this.buildStarsAndDust()
     this.scene.add(this.edgesGroup)
     this.scene.add(this.sitesGroup)
@@ -570,162 +634,296 @@ export class Atlas3DEngine {
   }
 
   private buildCelestialLandmarks() {
-    // Layer 2: Distant Celestia Sky-Citadel (upper-left golden-hour anchor) + Pale Crescent Moon
-    const citadel = new THREE.Group()
-    citadel.position.set(-46, 8.5, -86)
-    citadel.scale.setScalar(1.18)
-
-    // Aerial-perspective sunlit silhouette materials (soft blue-lavender mist + warm ivory rim)
-    const rockMat = new THREE.MeshStandardMaterial({
-      color: 0x6f8fb5,
-      emissive: 0x3b5878,
-      emissiveIntensity: 0.42,
-      roughness: 0.84,
-      metalness: 0.08,
-      transparent: true,
-      opacity: 0.86,
-      flatShading: true,
-    })
-    const marbleMat = new THREE.MeshStandardMaterial({
-      color: 0xe8edf7,
-      emissive: 0xffe4b8,
-      emissiveIntensity: 0.28,
-      roughness: 0.62,
-      metalness: 0.14,
-      transparent: true,
-      opacity: 0.88,
-    })
-    const goldRingMat = new THREE.MeshBasicMaterial({
-      color: 0xffe2a8,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    })
-
-    // 1. Inverted tapered sky-island cliff base
-    const mainBase = new THREE.Mesh(new THREE.ConeGeometry(7.6, 11.5, 10), rockMat)
-    mainBase.rotation.x = Math.PI
-    mainBase.position.y = -5.6
-    citadel.add(mainBase)
-
-    const upperDeck = new THREE.Mesh(new THREE.CylinderGeometry(8.1, 7.2, 1.3, 12), marbleMat)
-    upperDeck.position.y = 0.6
-    citadel.add(upperDeck)
-
-    const innerTier = new THREE.Mesh(new THREE.CylinderGeometry(5.3, 6.2, 1.8, 12), marbleMat)
-    innerTier.position.y = 2.0
-    citadel.add(innerTier)
-
-    // 2. Central cathedral spire + flanking sanctuary towers
-    const spireBody = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 2.3, 9.5, 8), marbleMat)
-    spireBody.position.y = 7.4
-    citadel.add(spireBody)
-
-    const spireTip = new THREE.Mesh(new THREE.ConeGeometry(1.15, 5.2, 8), marbleMat)
-    spireTip.position.y = 14.7
-    citadel.add(spireTip)
-
-    const towerConfigs: [number, number, number, number][] = [
-      [-4.2, 1.4, 5.6, 0.72],
-      [4.0, -1.6, 6.4, 0.78],
-      [-2.1, -3.5, 4.4, 0.56],
-      [2.5, 3.2, 4.2, 0.54],
-    ]
-    for (const [tx, tz, th, tr] of towerConfigs) {
-      const tower = new THREE.Mesh(new THREE.CylinderGeometry(tr * 0.75, tr, th, 8), marbleMat)
-      tower.position.set(tx, 1.2 + th / 2, tz)
-      citadel.add(tower)
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(tr * 0.9, th * 0.42, 8), marbleMat)
-      cap.position.set(tx, 1.2 + th + th * 0.21, tz)
-      citadel.add(cap)
+    // Layer 2: Soft Painterly Horizon Cloud-Bank Ring + Opposite-Sky Pale Crescent Moon (zero crude low-poly cones)
+    const rng = mulberry32(0x9a3b17)
+    const bankGroup = new THREE.Group()
+    const cloudCount = 28
+    for (let i = 0; i < cloudCount; i++) {
+      const a = (i / cloudCount) * Math.PI * 2 + (rng() - 0.5) * 0.14
+      const dist = 54 + rng() * 28
+      const y = -4.5 + rng() * 7.5
+      // Warmer cream-gold near sun (+x, -z), cooler pearlescent blue-white on opposite side
+      const sunAlign = Math.max(0, Math.cos(a) * 0.56 - Math.sin(a) * 0.82)
+      const col = new THREE.Color(0xc8ddf2).lerp(new THREE.Color(0xffe7c2), 0.35 + sunAlign * 0.65)
+      const puff = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.cloudTex,
+          color: col,
+          transparent: true,
+          opacity: 0.24 + rng() * 0.16,
+          depthWrite: false,
+        }),
+      )
+      const w = 22 + rng() * 22
+      puff.position.set(Math.cos(a) * dist, y, Math.sin(a) * dist)
+      puff.scale.set(w, w * (0.34 + rng() * 0.14), 1)
+      bankGroup.add(puff)
     }
+    this.horizonCloudGroup = bankGroup
+    this.scene.add(bankGroup)
 
-    // 3. Delicate flying-buttress halo arches + slow-rotating celestial rings
-    const outerRing = new THREE.Mesh(new THREE.TorusGeometry(11.6, 0.14, 10, 72), goldRingMat)
-    outerRing.rotation.set(Math.PI * 0.42, 0.22, 0.18)
-    outerRing.position.y = 4.6
-    citadel.add(outerRing)
-    this.celestiaRings.push(outerRing)
-
-    const innerRing = new THREE.Mesh(new THREE.TorusGeometry(7.2, 0.11, 8, 56), goldRingMat.clone())
-    ;(innerRing.material as THREE.MeshBasicMaterial).opacity = 0.52
-    innerRing.rotation.set(Math.PI * 0.55, -0.35, -0.22)
-    innerRing.position.y = 9.2
-    citadel.add(innerRing)
-    this.celestiaRings.push(innerRing)
-
-    // 4. Satellite floating rock shards orbiting the citadel
-    const shardSpecs: [number, number, number, number][] = [
-      [-11.8, -1.2, 3.2, 1.5],
-      [11.4, 1.6, -2.5, 1.7],
-      [7.8, -4.6, 6.2, 1.15],
-      [-8.5, -5.8, -5.0, 1.25],
-    ]
-    shardSpecs.forEach(([sx, sy, sz, sc], idx) => {
-      const shard = new THREE.Mesh(new THREE.OctahedronGeometry(sc, 0), rockMat)
-      shard.scale.set(1.0, 1.45, 0.85)
-      shard.position.set(sx, sy, sz)
-      citadel.add(shard)
-      this.celestiaShards.push({ mesh: shard, baseY: sy, phase: idx * 1.6, speed: 0.45 + idx * 0.12 })
-    })
-
-    // 5. Soft backlit golden-hour aura + cloud collar around the island base
-    const auraSprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.haloTex,
-      color: 0xffe9bf,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }))
-    auraSprite.position.set(0, 5.5, -2.0)
-    auraSprite.scale.set(42, 34, 1)
-    citadel.add(auraSprite)
-
-    const collarCloud = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.cloudTex,
-      color: 0xf7e6cc,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-    }))
-    collarCloud.position.set(0, -4.2, 1.2)
-    collarCloud.scale.set(30, 10.5, 1)
-    citadel.add(collarCloud)
-
-    this.celestiaGroup = citadel
-    this.scene.add(citadel)
-
-    // Opposite-sky pale crescent moon (gives poetic focal point when orbiting 180°)
+    // Opposite-sky pale crescent moon (soft poetic anchor when orbiting 180°)
     const moonTex = createCrescentMoonTexture(256)
-    const moon = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: moonTex,
-      transparent: true,
-      opacity: 0.86,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }))
+    const moon = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: moonTex,
+        transparent: true,
+        opacity: 0.84,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    )
     moon.position.set(54, 24, 78)
     moon.scale.set(18, 18, 1)
     this.scene.add(moon)
   }
 
+  private buildArmillaryAndConstellations() {
+    // Layer 3: Grounded Gilded World Compass directly framing the continents (visible in default 48° view!)
+    const armillary = new THREE.Group()
+    armillary.position.y = -3.45
+
+    // 1. Concentric Champagne-Gold & Ivory-Cyan World Compass Rings (r = 16.5, 24.5, 34.0)
+    const compassGroup = new THREE.Group()
+    const ringSpecs: { r: number; tube: number; color: number; opacity: number }[] = [
+      { r: 16.5, tube: 0.06, color: 0xffe6b0, opacity: 0.34 },
+      { r: 17.6, tube: 0.032, color: 0xd8f0ff, opacity: 0.22 },
+      { r: 24.8, tube: 0.075, color: 0xffe4a8, opacity: 0.38 },
+      { r: 26.1, tube: 0.035, color: 0xfff2d2, opacity: 0.24 },
+      { r: 34.2, tube: 0.085, color: 0xffdea0, opacity: 0.30 },
+    ]
+    for (const rs of ringSpecs) {
+      const mesh = new THREE.Mesh(
+        new THREE.TorusGeometry(rs.r, rs.tube, 8, 128),
+        new THREE.MeshBasicMaterial({
+          color: rs.color,
+          transparent: true,
+          opacity: rs.opacity,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      )
+      mesh.rotation.x = Math.PI / 2
+      compassGroup.add(mesh)
+    }
+
+    // 72 crisp radial degree tick marks between r = 24.8 and 26.1 + 8 cardinal compass rose rays
+    const tickVerts: number[] = []
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2
+      const isCardinal = i % 9 === 0
+      const isMajor = i % 3 === 0
+      const r0 = isCardinal ? 16.5 : isMajor ? 24.2 : 24.8
+      const r1 = isCardinal ? 35.6 : isMajor ? 26.6 : 25.95
+      tickVerts.push(Math.cos(a) * r0, 0, Math.sin(a) * r0, Math.cos(a) * r1, 0, Math.sin(a) * r1)
+    }
+    const tickGeo = new THREE.BufferGeometry()
+    tickGeo.setAttribute('position', new THREE.Float32BufferAttribute(tickVerts, 3))
+    compassGroup.add(
+      new THREE.LineSegments(
+        tickGeo,
+        new THREE.LineBasicMaterial({
+          color: 0xffebc2,
+          transparent: true,
+          opacity: 0.32,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      ),
+    )
+
+    // Ultra-delicate jewelry-grade gilded compass pips (single InstancedMesh)
+    const diamondGeo = new THREE.OctahedronGeometry(0.18, 0)
+    const diamondMat = new THREE.MeshBasicMaterial({
+      color: 0xfff2cf,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+    const markers = new THREE.InstancedMesh(diamondGeo, diamondMat, 20)
+    const dummy = new THREE.Object3D()
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2
+      const r = i % 2 === 0 ? 25.45 : 17.05
+      dummy.position.set(Math.cos(a) * r, 0.04, Math.sin(a) * r)
+      dummy.rotation.set(0, -a, 0)
+      dummy.scale.set(i % 2 === 0 ? 2.0 : 1.3, 0.25, 0.55)
+      dummy.updateMatrix()
+      markers.setMatrixAt(i, dummy.matrix)
+    }
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2
+      dummy.position.set(Math.cos(a) * 34.2, 0.03, Math.sin(a) * 34.2)
+      dummy.rotation.set(0, -a, 0)
+      dummy.scale.set(0.85, 0.9, 0.55)
+      dummy.updateMatrix()
+      markers.setMatrixAt(8 + i, dummy.matrix)
+    }
+    markers.instanceMatrix.needsUpdate = true
+    compassGroup.add(markers)
+
+    armillary.add(compassGroup)
+    this.armillaryRings.push({ obj: compassGroup, axis: 'y', speed: 0.012 })
+
+    // 2. Tilted Outer Meridian Rings framing the mid-far horizon (r = 39 & 46)
+    const eclipticHolder = new THREE.Group()
+    eclipticHolder.rotation.set(0.32, 0.42, -0.16)
+    const eclipticRing = new THREE.Mesh(
+      new THREE.TorusGeometry(39, 0.065, 8, 128),
+      new THREE.MeshBasicMaterial({
+        color: 0xc2e9ff,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    )
+    eclipticHolder.add(eclipticRing)
+    armillary.add(eclipticHolder)
+    this.armillaryRings.push({ obj: eclipticRing, axis: 'z', speed: -0.01 })
+
+    const polarHolder = new THREE.Group()
+    polarHolder.rotation.set(0.82, -0.58, 0.24)
+    const polarRing = new THREE.Mesh(
+      new THREE.TorusGeometry(46, 0.055, 8, 128),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe0aa,
+        transparent: true,
+        opacity: 0.18,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    )
+    polarHolder.add(polarRing)
+    armillary.add(polarHolder)
+    this.armillaryRings.push({ obj: polarRing, axis: 'z', speed: 0.007 })
+
+    this.armillaryGroup = armillary
+    this.scene.add(armillary)
+
+    // 3. Faint Sky Constellation Patterns projected onto upper sky hemisphere (r = 112)
+    const constGroup = new THREE.Group()
+    type ConstellationDef = {
+      az: number
+      el: number
+      scale: number
+      stars: [number, number][]
+      links: [number, number][]
+    }
+    const patterns: ConstellationDef[] = [
+      {
+        az: -2.4, el: 0.24, scale: 0.11,
+        stars: [[0, 1], [0.7, 0.2], [0, -1], [-0.7, 0.2], [0, 0.15]],
+        links: [[0, 1], [1, 2], [2, 3], [3, 0], [0, 4], [4, 2]],
+      },
+      {
+        az: -0.95, el: 0.2, scale: 0.1,
+        stars: [[-0.8, 0.7], [-0.2, 0.2], [0.4, 0.6], [0.7, -0.3], [0.05, -0.8], [-0.55, -0.4]],
+        links: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 1]],
+      },
+      {
+        az: 0.28, el: 0.22, scale: 0.105,
+        stars: [[-1.1, 0.25], [-0.6, -0.25], [0, -0.45], [0.6, -0.22], [1.1, 0.3], [0, 0.35]],
+        links: [[0, 1], [1, 2], [2, 3], [3, 4], [1, 5], [5, 3]],
+      },
+      {
+        az: 1.52, el: 0.26, scale: 0.115,
+        stars: [[0, 1.0], [0, 0.1], [0, -0.9], [-1.0, 0.25], [1.0, 0.25], [0.45, -0.45]],
+        links: [[0, 1], [1, 2], [3, 1], [1, 4], [1, 5]],
+      },
+      {
+        az: 2.65, el: 0.22, scale: 0.105,
+        stars: [[0, 0.95], [0.65, 0.15], [0.25, -0.85], [-0.55, -0.45], [-0.7, 0.35]],
+        links: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0], [1, 3]],
+      },
+      {
+        az: -3.05, el: 0.3, scale: 0.095,
+        stars: [[0, 0.85], [0.55, 0.25], [0.45, -0.55], [-0.45, -0.55], [-0.55, 0.25]],
+        links: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 0]],
+      },
+    ]
+
+    const lineCoords: number[] = []
+    const starCoords: number[] = []
+    const R = 112
+    const up = new THREE.Vector3(0, 1, 0)
+
+    for (const p of patterns) {
+      const centerDir = new THREE.Vector3(
+        Math.cos(p.el) * Math.sin(p.az),
+        Math.sin(p.el),
+        Math.cos(p.el) * Math.cos(p.az),
+      ).normalize()
+      const right = new THREE.Vector3().crossVectors(up, centerDir).normalize()
+      const localUp = new THREE.Vector3().crossVectors(centerDir, right).normalize()
+
+      const pts = p.stars.map(([u, v]) => {
+        const dir = centerDir
+          .clone()
+          .addScaledVector(right, u * p.scale)
+          .addScaledVector(localUp, v * p.scale)
+          .normalize()
+        return dir.multiplyScalar(R)
+      })
+      for (const pt of pts) starCoords.push(pt.x, pt.y, pt.z)
+      for (const [a, b] of p.links) {
+        lineCoords.push(pts[a].x, pts[a].y, pts[a].z, pts[b].x, pts[b].y, pts[b].z)
+      }
+    }
+
+    const lineGeo = new THREE.BufferGeometry()
+    lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lineCoords, 3))
+    constGroup.add(
+      new THREE.LineSegments(
+        lineGeo,
+        new THREE.LineBasicMaterial({
+          color: 0xdcf0ff,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      ),
+    )
+
+    const ptGeo = new THREE.BufferGeometry()
+    ptGeo.setAttribute('position', new THREE.Float32BufferAttribute(starCoords, 3))
+    constGroup.add(
+      new THREE.Points(
+        ptGeo,
+        new THREE.PointsMaterial({
+          size: 2.5,
+          map: this.flareTex,
+          color: 0xfff5d6,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        }),
+      ),
+    )
+
+    this.constellationGroup = constGroup
+    this.scene.add(constGroup)
+  }
+
   private buildStarsAndDust() {
+    // Layer 5: Layered Twinkling Stars + Drifting Golden Sunlit Motes + Occasional Shooting Stars
     const rng = mulberry32(0x71c33)
-    const starCount = 2200
+    const starCount = 1600
     const starPos = new Float32Array(starCount * 3)
     const starCol = new Float32Array(starCount * 3)
-    const palette = [new THREE.Color(0xffffff), new THREE.Color(0xbae6fd), new THREE.Color(0xfef3c7), new THREE.Color(0xe9d5ff)]
+    const palette = [new THREE.Color(0xffffff), new THREE.Color(0xd0ecff), new THREE.Color(0xffefc2), new THREE.Color(0xf5e2ff)]
     for (let i = 0; i < starCount; i++) {
       const theta = rng() * 2 * Math.PI
       const phi = Math.acos(2 * rng() - 1)
-      const r = 68 + rng() * 78
+      const r = 74 + rng() * 76
       starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta)
       starPos[i * 3 + 1] = r * Math.cos(phi)
       starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta)
       const c = palette[Math.floor(rng() * palette.length)]
-      const b = 0.35 + rng() * 0.55
+      const b = 0.28 + rng() * 0.52
       starCol[i * 3] = c.r * b
       starCol[i * 3 + 1] = c.g * b
       starCol[i * 3 + 2] = c.b * b
@@ -736,32 +934,57 @@ export class Atlas3DEngine {
     this.deepStars = new THREE.Points(
       starGeo,
       new THREE.PointsMaterial({
-        size: 0.45,
+        size: 0.42,
         map: this.glowTex,
         vertexColors: true,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.68,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       }),
     )
     this.scene.add(this.deepStars)
 
-    const dustCount = 200
+    // 48 sparkling 4-point flare stars in the upper twilight dome
+    const flareCount = 48
+    const flarePos = new Float32Array(flareCount * 3)
+    for (let i = 0; i < flareCount; i++) {
+      const a = rng() * Math.PI * 2
+      const el = 0.08 + rng() * 0.72
+      const r = 95 + rng() * 35
+      flarePos[i * 3] = Math.cos(el) * Math.cos(a) * r
+      flarePos[i * 3 + 1] = Math.sin(el) * r
+      flarePos[i * 3 + 2] = Math.cos(el) * Math.sin(a) * r
+    }
+    const flareGeo = new THREE.BufferGeometry()
+    flareGeo.setAttribute('position', new THREE.BufferAttribute(flarePos, 3))
+    this.flareStarsMat = new THREE.PointsMaterial({
+      size: 2.0,
+      map: this.flareTex,
+      color: 0xfff5d8,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+    this.scene.add(new THREE.Points(flareGeo, this.flareStarsMat))
+
+    // Ambient cool stardust
+    const dustCount = 160
     const dustPos = new Float32Array(dustCount * 3)
     for (let i = 0; i < dustCount; i++) {
-      dustPos[i * 3] = (rng() - 0.5) * 48
-      dustPos[i * 3 + 1] = -3.2 + rng() * 10
-      dustPos[i * 3 + 2] = (rng() - 0.5) * 40
+      dustPos[i * 3] = (rng() - 0.5) * 52
+      dustPos[i * 3 + 1] = -3.4 + rng() * 11
+      dustPos[i * 3 + 2] = (rng() - 0.5) * 44
     }
     const dustGeo = new THREE.BufferGeometry()
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3))
     this.stardustPoints = new THREE.Points(
       dustGeo,
       new THREE.PointsMaterial({
-        size: 0.2,
+        size: 0.22,
         map: this.glowTex,
-        color: 0xcbe4ff,
+        color: 0xd8f0ff,
         transparent: true,
         opacity: 0.42,
         depthWrite: false,
@@ -769,6 +992,64 @@ export class Atlas3DEngine {
       }),
     )
     this.scene.add(this.stardustPoints)
+
+    // Warm sunlit golden motes (gently rising dandelion-like light particles across the world)
+    const moteCount = 120
+    const motePos = new Float32Array(moteCount * 3)
+    const moteBaseY = new Float32Array(moteCount)
+    const motePhases = new Float32Array(moteCount)
+    for (let i = 0; i < moteCount; i++) {
+      const a = rng() * Math.PI * 2
+      const r = 4 + rng() * 34
+      const y = -3.2 + rng() * 9.5
+      motePos[i * 3] = Math.cos(a) * r
+      motePos[i * 3 + 1] = y
+      motePos[i * 3 + 2] = Math.sin(a) * r
+      moteBaseY[i] = y
+      motePhases[i] = rng() * Math.PI * 2
+    }
+    const moteGeo = new THREE.BufferGeometry()
+    moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3))
+    this.goldenMoteBaseY = moteBaseY
+    this.goldenMotePhases = motePhases
+    this.goldenMotes = new THREE.Points(
+      moteGeo,
+      new THREE.PointsMaterial({
+        size: 0.36,
+        map: this.glowTex,
+        color: 0xffe8a8,
+        transparent: true,
+        opacity: 0.68,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    )
+    this.scene.add(this.goldenMotes)
+
+    // 2 occasional shooting stars streaking across the upper horizon
+    for (let i = 0; i < 2; i++) {
+      const geo = new THREE.BufferGeometry()
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3))
+      const mat = new THREE.LineBasicMaterial({
+        color: i === 0 ? 0xfff3cc : 0xd6f0ff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+      const line = new THREE.Line(geo, mat)
+      this.scene.add(line)
+      this.shootingStars.push({
+        line,
+        mat,
+        start: new THREE.Vector3(),
+        dir: new THREE.Vector3(1, -0.35, 0).normalize(),
+        length: 9,
+        age: 0,
+        duration: 1.15,
+        cooldown: 2.2 + i * 3.8,
+      })
+    }
   }
 
   public setWorld(
@@ -1346,19 +1627,66 @@ export class Atlas3DEngine {
     this.cloudSeaMat.uniforms.uCloudA.value.copy(this.cloudACurrent)
     this.cloudSeaMat.uniforms.uCloudB.value.copy(this.cloudBCurrent)
 
+    this.deepCloudMat.uniforms.uTime.value = this.reducedMotion ? 0 : t
+    this.deepCloudMat.uniforms.uCloudA.value.copy(this.skyNadirCurrent)
+    this.deepCloudMat.uniforms.uCloudB.value.copy(this.cloudACurrent)
+
     if (!this.reducedMotion) {
-      if (this.celestiaGroup) {
-        this.celestiaGroup.position.y = 8.5 + Math.sin(t * 0.28) * 0.55
+      if (this.horizonCloudGroup) this.horizonCloudGroup.rotation.y = t * 0.004
+      for (const r of this.armillaryRings) {
+        r.obj.rotation[r.axis] += dt * r.speed
       }
-      this.celestiaRings.forEach((ring, i) => {
-        ring.rotation.z += dt * (i === 0 ? 0.045 : -0.075)
-      })
-      for (const s of this.celestiaShards) {
-        s.mesh.position.y = s.baseY + Math.sin(t * s.speed + s.phase) * 0.45
-        s.mesh.rotation.y += dt * 0.14
-      }
+      if (this.constellationGroup) this.constellationGroup.rotation.y = t * 0.0025
       if (this.deepStars) this.deepStars.rotation.y = t * 0.004
       if (this.stardustPoints) this.stardustPoints.rotation.y = -t * 0.011
+      if (this.flareStarsMat) {
+        this.flareStarsMat.opacity = 0.46 + Math.sin(t * 1.45) * 0.18
+      }
+      if (this.goldenMotes && this.goldenMoteBaseY && this.goldenMotePhases) {
+        const posAttr = this.goldenMotes.geometry.getAttribute('position') as THREE.BufferAttribute
+        const arr = posAttr.array as Float32Array
+        for (let i = 0; i < this.goldenMoteBaseY.length; i++) {
+          const ph = this.goldenMotePhases[i]
+          const cycle = ((this.goldenMoteBaseY[i] + 3.2 + t * 0.34 + ph) % 9.8) - 3.2
+          arr[i * 3 + 1] = cycle
+        }
+        posAttr.needsUpdate = true
+        this.goldenMotes.rotation.y = t * 0.016
+      }
+      for (const ss of this.shootingStars) {
+        if (ss.cooldown > 0) {
+          ss.cooldown -= dt
+          ss.mat.opacity = 0
+          if (ss.cooldown <= 0) {
+            const az = Math.random() * Math.PI * 2
+            const r = 58 + Math.random() * 24
+            ss.start.set(Math.cos(az) * r, 10 + Math.random() * 14, Math.sin(az) * r)
+            ss.dir.set(-Math.sin(az) * 0.85, -0.32 - Math.random() * 0.22, Math.cos(az) * 0.85).normalize()
+            ss.age = 0
+            ss.duration = 0.95 + Math.random() * 0.45
+          }
+        } else {
+          ss.age += dt
+          const p = ss.age / ss.duration
+          if (p >= 1) {
+            ss.cooldown = 4.5 + Math.random() * 4.5
+            ss.mat.opacity = 0
+          } else {
+            const headDist = p * 34
+            const tailDist = Math.max(0, headDist - ss.length)
+            const posAttr = ss.line.geometry.getAttribute('position') as THREE.BufferAttribute
+            const arr = posAttr.array as Float32Array
+            arr[0] = ss.start.x + ss.dir.x * tailDist
+            arr[1] = ss.start.y + ss.dir.y * tailDist
+            arr[2] = ss.start.z + ss.dir.z * tailDist
+            arr[3] = ss.start.x + ss.dir.x * headDist
+            arr[4] = ss.start.y + ss.dir.y * headDist
+            arr[5] = ss.start.z + ss.dir.z * headDist
+            posAttr.needsUpdate = true
+            ss.mat.opacity = Math.sin(p * Math.PI) * 0.82
+          }
+        }
+      }
     }
 
     const width = this.container.clientWidth
