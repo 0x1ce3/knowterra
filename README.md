@@ -188,6 +188,16 @@ docker run --rm -p 8765:8765 --env-file .env knowterra:local
 
 ---
 
+## 开发团队
+
+由 KnowTerra 参赛团队维护：
+
+- [@Hachimi2333](https://github.com/Hachimi2333)
+- [@huoshan0112](https://github.com/huoshan0112)
+- [@LinXi-account233](https://github.com/LinXi-account233)
+
+---
+
 ## 许可证
 
 本项目基于 [MIT License](LICENSE) 开源。
