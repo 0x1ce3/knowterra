@@ -18,7 +18,7 @@ import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/com
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
-  api, errorText, type Citation, type KnowledgeNode, type MaterialDetail,
+  api, errorText, isStaticPreview, type Citation, type KnowledgeNode, type MaterialDetail,
   type MaterialSummary, type NodeProgress, type Project, type ProjectSummary,
   type PublishLessonResponse, type ReadingPageContext,
   type Region, type ServiceStatus,
@@ -536,7 +536,7 @@ function KnowTerraShell() {
             )}
             <div className="flex items-center gap-1.5">
               <Badge variant={service?.model_configured ? 'secondary' : 'outline'} className="hidden font-normal lg:inline-flex">
-                {service?.model_configured ? '已配置模型' : '本地'}
+                {service?.model_configured ? '已配置模型' : isStaticPreview ? '静态预览' : '本地'}
               </Badge>
 
               <Tooltip>

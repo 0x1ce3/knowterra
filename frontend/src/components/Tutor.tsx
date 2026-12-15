@@ -20,7 +20,7 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  api, errorText, sourceLabel,
+  api, errorText, isStaticPreview, sourceLabel,
   type ChatMessage, type ChatSessionSummary, type Project, type ReadingPageContext,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -395,7 +395,7 @@ export function Tutor({
               </div>
               {!canChat && (
                 <Button type="button" variant="outline" size="sm" onClick={onConfig}>
-                  去配置模型
+                  {isStaticPreview ? '静态预览说明' : '去配置模型'}
                 </Button>
               )}
             </div>

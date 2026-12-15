@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://0x1ce3.github.io/knowterra/"><img src="https://img.shields.io/badge/GitHub%20Pages-%E5%9C%A8%E7%BA%BF%E9%9D%99%E6%80%81%E9%A2%84%E8%A7%88-2563EB?style=flat-square&logo=githubpages&logoColor=white" alt="在线静态预览" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-111723?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22.12+" />
@@ -92,6 +93,21 @@ python scripts/start_dev.py --backend-only
 ```
 
 > 仅调试三维资产与材质时，可运行 `npm --prefix frontend run dev` 并访问 `http://127.0.0.1:5173/asset-lab.html`。
+
+### 4. 纯静态预览版（GitHub Pages / 无后端无数据库）
+
+在线预览地址：<https://0x1ce3.github.io/knowterra/>（推送 `main` 后由 `.github/workflows/pages.yml` 自动构建部署）。
+
+本地构建静态预览包：
+
+```powershell
+python scripts/export_static_preview.py
+$env:VITE_STATIC_PREVIEW="1"
+$env:VITE_BASE="/knowterra/"
+npm --prefix frontend run build
+```
+
+静态版内置三套示范课程（`3.3 二叉树的遍历`、`3.1 树与树的表示`、`[演示]数据结构`），进度与测验记录保存在浏览器 `localStorage` 中；课件上传生成与实时 AI 问答需部署完整后端。
 
 ---
 
