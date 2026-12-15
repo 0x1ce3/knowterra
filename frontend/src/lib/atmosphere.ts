@@ -227,25 +227,28 @@ export function atmosphere(
       varying vec2 v;
       void main(){
        float d=length(v);
+       // Perspective-correct interpolation can perturb constant float varyings by ~1e-6;
+       // round to integer before dispatching particle vs. cloud-bank shading/blending.
+       int kind=int(floor(style+.5));
        vec3 color=high;
        float opacity=exp(-12.*d*d)+.26*max(0.,1.-d);
-       if(style==1.){
+       if(kind==1){
          color=vec3(.75,.93,1.);
          opacity=1.-smoothstep(.18,.87,d);
-       }else if(style==2.){
+       }else if(kind==2){
          color=vec3(1.,.56,.12);
          opacity=exp(-6.*v.y*v.y)*(1.-smoothstep(.08,1.,abs(v.x)));
-       }else if(style==4.){
+       }else if(kind==4){
          color=drift==1.?high:vec3(1.,.71,.15);
          opacity=1.-smoothstep(.74,1.,abs(v.x)+v.y*v.y);
        }
-       if(style==5.){
+       if(kind==5){
          float fold=sin(6.*v.x+time*.39)+.43*sin(13.*v.x-1.7*v.y-time*.32);
          float y=v.y-.15*fold;
          float field=v.x*v.x+y*y*(1.25+.23*fold);
          color=mix(vec3(.13,.20,.44),vec3(.68,.89,1.),smoothstep(-.52,.75,y+.11*fold));
          opacity=(1.-smoothstep(.02,.97,field))*(1.-smoothstep(.78,1.,abs(v.y)));
-       }else if(style==6.){
+       }else if(kind==6){
          color=vec3(1.,.74,.17);
          vec2 wing=vec2(abs(v.x)-.44,v.y-.22);
          opacity=1.-smoothstep(.34,.51,length(vec2(wing.x,wing.y-.75*wing.x)));
@@ -253,7 +256,7 @@ export function atmosphere(
        gl_FragColor=vec4(color,glow*opacity);
        #include <colorspace_fragment>
        gl_FragColor.rgb*=gl_FragColor.a;
-       if(style!=5.) gl_FragColor.a=0.;
+       if(kind!=5) gl_FragColor.a=0.;
       }`,
     }),
   )

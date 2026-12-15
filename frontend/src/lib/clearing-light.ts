@@ -133,11 +133,12 @@ export function clearingLight(items: {site: Site; root: T.Object3D}[],
       varying vec4 v;
       uniform float time;
       void main(){
-        float k=v.x, seed=v.y, t=v.z, d=length(q);
+        int kind=int(floor(v.x+.5));
+        float seed=v.y, t=v.z, d=length(q);
         vec3 gold=vec3(1.,.74,.22), mint=vec3(.38,1.,.85);
-        vec3 color=seed==1.?mint:gold;
+        vec3 color=abs(seed-1.)<.5?mint:gold;
         float alpha=0.;
-        if(k==0.){
+        if(kind==0){
           float phase=time*.38+v.w*7.;
           float w=sin(q.x*9.+phase)+.52*sin(q.x*19.-phase);
           vec2 p=vec2(q.x,q.y-.09*w);
@@ -148,16 +149,16 @@ export function clearingLight(items: {site: Site; root: T.Object3D}[],
           color=mix(vec3(.23,.35,.58),vec3(.82,.94,1.),rim);
           color+=vec3(.12,.14,.16)*pow(.5+.5*sin(9.*p.y+1.3*w+phase),4.);
           alpha=haze*(.10+.87*clear)*seed*(1.-smoothstep(.0,.54,t));
-        }else if(k==1. || k==3.){
-          float radius=k==1.?.77:.24+.73*(1.-pow(1.-t,3.));
+        }else if(kind==1 || kind==3){
+          float radius=kind==1?.77:.24+.73*(1.-pow(1.-t,3.));
           float diff=abs(d-radius);
           float glint=1.-smoothstep(.008,.035,diff);
           float rays=.5+.5*cos(atan(q.y,q.x+.0001)*12.-time);
           alpha=glint+.55*(1.-smoothstep(.0,.18,diff))+
             (1.-smoothstep(.01,.06,abs(diff-.09)))*pow(rays,4.);
-          if(k==3.) alpha=(alpha+.62*(1.-smoothstep(.0,.28,diff)))*(1.-smoothstep(.2,.86,t));
+          if(kind==3) alpha=(alpha+.62*(1.-smoothstep(.0,.28,diff)))*(1.-smoothstep(.2,.86,t));
           color=mix(color,vec3(1.),.68*glint);
-        }else if(k==2.){
+        }else if(kind==2){
           color=v.w>.3?gold:mint;
           alpha=.72*(1.-smoothstep(.0,1.,d))+(1.-smoothstep(.16,.37,d));
           color=mix(color,vec3(1.),1.-smoothstep(.0,.26,d));
