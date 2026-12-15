@@ -1,16 +1,67 @@
-# KnowTerra 知洲
+<p align="center">
+  <img src="frontend/public/knowterra.svg" width="88" height="88" alt="KnowTerra 知洲 Logo" />
+</p>
 
-把课件整理成一张可缩放的知识白板。放大分区看带摘要和连线的卡片，在学习面板读讲解、操作实验、提交测验，或让 AI 导师结合卡片和来源回答问题。前端通用控件来自 shadcn/ui，组件配置位于 `frontend/components.json`。
+<h1 align="center">KnowTerra · 知洲</h1>
 
-## 本地启动
+<p align="center">
+  将 PDF / PPTX 课件转化为可探索的三维知识群岛、证据驱动微课与交互实验的学习空间
+</p>
 
-需要 Python 3.11 或更高版本和 Node.js 22.12 或更高版本。在仓库根目录运行初始化脚本创建 `.venv` 并安装前后端依赖：
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-111723?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22.12+" />
+  <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=111723" alt="React 19" />
+  <img src="https://img.shields.io/badge/Three.js-WebGL2-111723?style=flat-square&logo=threedotjs&logoColor=white" alt="Three.js WebGL2" />
+</p>
+
+---
+
+## 简介
+
+**KnowTerra（知洲）** 是一个面向高校与自主学习场景的生成式知识地图与微课学习平台。它从原始教学课件（`PDF` / `PPTX`）中抽取结构化知识图谱，将其组织为可缩放、可漫游的三维浮空知识群岛；学习者可以沿推荐路线探索每个知识点，在阅读舱中对照原课件出处阅读微课、操作可视化交互实验、完成测验与错题复盘，并随时向带来源引用的 AI 导师提问。
+
+---
+
+## 核心特性
+
+- **三维知识群岛（WebGL2 / Three.js）**：按章节与先修依赖生成多层级浮空大陆、岛内聚落与探索秘境，支持轨道漫游、路线引导、生态演进与探索/掌握进度可视化。
+- **课件解析与知识建图**：支持上传含可选中文本的 `PDF` 与 `PPTX`（单文件上限 12 MB、最多 120 页/张、10 万字符），自动提炼知识层级、先修关系与原页/原图索引。
+- **证据驱动微课与阅读舱**：基于原课件内容生成分节微课，内置规则校验、质量复核与出处溯源，支持直接跳转查看对应原页文本或渲染图。
+- **交互实验与测验闭环**：内置数据结构与二叉树遍历等可单步推演的交互实验，支持可点击预测关卡、随堂测验、错题回看与学习进度持久化。
+- **AI 导师问答**：对接 OpenAI 兼容对话接口（支持华为云 ModelArts MaaS、Ollama 等本地或云端服务），结合当前节点与原课件片段作答。
+- **教师工作台与发布管理**：支持教师审核微课草稿、发布定稿、审计知识覆盖与导出核验记录。
+- **本地离线 & 云端双模式**：默认零外部依赖，开箱使用 SQLite 与内置《数据结构》《二叉树的遍历》示例课程；生产环境可无缝切换至 PostgreSQL + 对象存储（OBS）。
+
+---
+
+## 技术栈
+
+| 层级 | 技术选型 |
+| --- | --- |
+| **前端** | React 19、TypeScript、Vite 7、Tailwind CSS v4、shadcn/ui、Three.js、React Flow、Recharts、KaTeX |
+| **后端** | Python 3.11+、FastAPI、Uvicorn、httpx、pypdf、pypdfium2、python-pptx、Pillow |
+| **数据与存储** | SQLite（默认本地 `.data/knowterra.sqlite3`）、PostgreSQL（`psycopg`）、对象存储（OBS） |
+| **容器与运维** | Docker 多阶段构建、Docker Compose、systemd / ECS 健康检查脚本 |
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- **Python** `>= 3.11`
+- **Node.js** `>= 22.12`（含 `npm`）
+
+### 1. 安装依赖（全部隔离在项目目录内）
 
 ```powershell
 python scripts/setup.py
 ```
 
-也可以手动安装依赖：
+该脚本会自动创建项目内虚拟环境 `.venv/`、安装后端依赖并执行 `npm --prefix frontend ci`。也可以手动安装：
 
 ```powershell
 python -m venv .venv
@@ -18,61 +69,99 @@ python -m venv .venv
 npm --prefix frontend ci
 ```
 
-运行开发启动脚本同时开启前后端开发服务器，浏览器打开 [http://127.0.0.1:5173](http://127.0.0.1:5173)。
+### 2. 离线体验（无需配置模型密钥）
 
 ```powershell
+python scripts/start_dev.py --offline
+```
+
+启动后浏览器访问 `http://127.0.0.1:5173/?project=binary-tree-traversal`，即可直接体验内置三维知识群岛、交互实验与测验，离线进度独立保存。
+
+### 3. 完整本地开发模式
+
+```powershell
+# 同时启动后端 (8765) 与前端 Vite 热更新 (5173)
 python scripts/start_dev.py
 ```
 
-也可以分别在两个终端启动后端和前端：
+或分别构建静态资源并由后端单端口提供服务（`http://127.0.0.1:8765`）：
 
 ```powershell
-.\.venv\Scripts\python -m uvicorn knowterra.main:app --app-dir backend --host 127.0.0.1 --port 8765 --reload --reload-dir backend
+npm --prefix frontend run build
+python scripts/start_dev.py --backend-only
 ```
 
-```powershell
-npm --prefix frontend run dev
-```
+> 仅调试三维资产与材质时，可运行 `npm --prefix frontend run dev` 并访问 `http://127.0.0.1:5173/asset-lab.html`。
 
-也可以先运行 `npm --prefix frontend run build`，再启动或重启后端，从 [http://127.0.0.1:8765](http://127.0.0.1:8765) 打开构建后的应用。
+---
 
-## 配置模型
+## 环境配置
 
-无需模型即可打开内置的《数据结构》示例，体验地图、交互步骤和测验。生成新地图和实时问答需要配置模型。可以运行可视化 TUI 配置工具填写 `.env`，也可以把仓库根目录中的 `.env.example` **复制**为 `.env` 手动编辑，完成后重启后端。
+内置示例课程无需配置模型即可运行；导入自定义课件建图、生成新微课与实时 AI 问答需要配置模型接口。
+
+可使用交互式 TUI 工具生成 `.env`，或直接复制 `.env.example` 为 `.env` 后编辑：
 
 ```powershell
 python scripts/configure_env.py
 ```
 
-| 配置 | 用途 |
-| --- | --- |
-| `KNOWTERRA_MODEL_URL` | OpenAI 兼容的基础地址（例如 `http://127.0.0.1:11434/v1`）或完整的 `/chat/completions` 地址。样例已填写华为云 MaaS 的接口地址。 |
-| `KNOWTERRA_MODEL_NAME` | 服务中已启用的对话模型名。 |
-| `KNOWTERRA_API_KEY` | 模型密钥。本地服务无需鉴权时可留空。 |
-| `KNOWTERRA_DB_PATH` | 可选，默认为 `.data/knowterra.sqlite3`。 |
+| 环境变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `KNOWTERRA_MODEL_URL` | 生成/问答必填 | OpenAI 兼容接口基础地址（如 `http://127.0.0.1:11434/v1`）或完整 `/chat/completions` 地址 |
+| `KNOWTERRA_MODEL_NAME` | 生成/问答必填 | 主对话/生成模型标识 |
+| `KNOWTERRA_API_KEY` | 视服务端要求 | 接口密钥；本地无鉴权模型服务可留空 |
+| `KNOWTERRA_FAST_MODEL_NAME` | 可选 | 轻量模型标识，用于测验核验与单题修复 |
+| `KNOWTERRA_MODEL_VISION` | 可选 | 设为 `true` 时启用图像输入（仅所选模型支持多模态时开启） |
+| `KNOWTERRA_DB_PATH` | 可选 | SQLite 数据库路径，默认 `.data/knowterra.sqlite3` |
+| `KNOWTERRA_DATABASE_URL` | 可选（云端） | PostgreSQL 连接串；配置后替代本地 SQLite |
+| `KNOWTERRA_OBS_*` | 可选（云端） | 华为云 OBS 对象存储配置，详见 [deploy/.env.production.example](deploy/.env.production.example) |
 
-使用远程模型时，生成和问答会把相关课件文字发送给所配置的服务。模型密钥由后端读取。默认 SQLite 文件保存已生成的地图、课件文字和学习状态。
+---
 
-## 演示与验收
+## 项目结构
 
-1. 在《数据结构》示例中放大「树与二叉树」区域，打开「中序遍历」卡片。在「动手实验」切换遍历顺序并拖动进度条，再对照「讲解」和「测验」。也可以从「卡片目录」搜索「广度优先搜索」「归并排序」或「栈」体验其他实验。
-2. 配置模型后，分别上传带可选中文字的 PDF 和含文本框的 PPTX。打开生成的节点，核对卡片和导师回答的来源页码或幻灯片编号。
-3. 重启应用，确认已生成的知识世界、测验结果和探索进度仍可读取。
+```text
+knowterra/
+├── backend/
+│   ├── knowterra/          # FastAPI 应用、课件解析、微课生成/校验流水线、存储层与内置课程
+│   ├── tests/              # 后端 unittest 测试套件
+│   └── requirements.txt    # 含 PostgreSQL 驱动的生产后端依赖
+├── frontend/
+│   ├── public/
+│   │   └── knowterra.svg   # 项目 SVG Logo / Favicon
+│   ├── src/
+│   │   ├── asset-lab/      # 三维岛屿、水晶、奇观模型与预览台
+│   │   ├── components/     # 大世界画布、阅读舱、交互实验、AI 导师、教师工作台、shadcn/ui 控件
+│   │   └── lib/            # WebGL 场景引擎、着色器、学习路线与 API 客户端
+│   └── tests/              # 前端 Node 单元测试
+├── scripts/                # 环境初始化、开发启动、配置 TUI、微课评测与云端健康检查脚本
+├── deploy/                 # ECS Docker Compose、CCE YAML 与生产运维模板
+├── docs/                   # 规划书、验收记录与运维手册
+├── Dockerfile              # 前后端一体化多阶段镜像构建
+└── requirements.txt        # 本地开发 Python 依赖
+```
 
-课件只解析文字。单个文件最大 12 MB，最多 120 页或张，文字上限 10 万字符。纯扫描课件会得到明确提示。大课件生成地图时按页截取供模型分析的文字，读取来源时仍可查看已提取的完整内容。
+---
 
-内置课程包含 16 张卡片和可直接操作的实验。新导入课件的卡片由模型按原文生成讲解，也可生成可点选的流程或对照图。
+## 测试与评测
+
+### 自动化测试与构建
 
 ```powershell
+# 后端单元测试
+$env:PYTHONPATH = "backend"
 .\.venv\Scripts\python -m unittest discover -s backend/tests
+
+# 前端单元测试
+node --test frontend/tests/*.test.mjs
+
+# 前端类型检查与生产构建
 npm --prefix frontend run build
 ```
 
-测试使用真实 PDF 和 PPTX 文件与本地模拟模型端点，覆盖协议调用、来源定位、测验校验和重启后的进度恢复。可用的真实模型另按上面的演示流程验证。
+### 微课生成回归评测
 
-## MaaS 微课回归评测
-
-将手工核对过的课件、必讲点和评审说明作为独立用例。现有两例分别测稳定归并和原图中的单侧孩子方向。评分清单在本地使用，传给 MaaS 的内容只有题材说明和课件资料。
+项目内置基于人工核对课件的微课回归评测脚本，评测结果默认输出至 `.data/maas-eval/`，不会影响业务数据：
 
 ```powershell
 python scripts/evaluate_maas.py run --case stable-merge
@@ -80,8 +169,25 @@ python scripts/evaluate_maas.py run --repeats 3
 python scripts/evaluate_maas.py verify <报告路径>
 ```
 
-每次调用生成报告和配套的 *.review.json*。默认保存在 *.data/maas-eval/*，不改工程或学习进度。自动检查包括必讲点线索、对应出处、原图、可点击预测和错题回看。文字匹配只用来查漏，答案、类比和解释是否正确仍由评审对照标准判断。
+---
 
-评审阅读报告的微课内容后，在同目录的复核表填写四个判断。分别核对事实与覆盖、原课件与补充材料的区别、题干是否泄露答案、学生能否按现有讲解完成迁移。默认每个用例三次都通过自动检查与人工复核，*verify* 才通过。运行绑定用例、模型、识图配置和提示词版本。更换配置后重新跑。两份合成课件是回归起点，结论只适用于受测用例。可用 *--cases* 指向另存的留出用例清单，图片与清单放在同一目录。
+## 容器与云端部署
 
-留出用例可以复用现有案例的 *id*、*title*、*summary*、*facts* 和 *review_notes* 格式，用 *source_file* 指向 PDF 或 PPTX，用 *source_pages* 列出要考查的原页。评测复用应用的课件提取和微课生成。要验收原图时，在 *required_images* 中填对应页码。当前原图生成使用应用的 PDF 渲染流程；对 PPTX 的图像覆盖，仍需单独验收上传链路。
+### Docker 构建与运行
+
+```bash
+docker build -t knowterra:local .
+docker run --rm -p 8765:8765 --env-file .env knowterra:local
+```
+
+容器内置 `/api/status` 健康检查。生产级 ECS / CCE 部署、环境变量模板与故障排查请参考：
+
+- [部署与运维手册](docs/知洲_华为云部署与运维手册.md)
+- [ECS Compose 模板](deploy/ecs/docker-compose.yml) 与 [故障排查指南](deploy/ecs/troubleshooting.md)
+- 云端健康检查脚本：`python scripts/cloud_healthcheck.py`
+
+---
+
+## 许可证
+
+本项目基于 [MIT License](LICENSE) 开源。

@@ -1,9 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="15" fill="#5948d5"/>
-  <g fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="26" y="13" width="12" height="12" rx="2"/>
-    <rect x="12" y="39" width="12" height="12" rx="2"/>
-    <rect x="40" y="39" width="12" height="12" rx="2"/>
-    <path d="M32 25v7m-14 7v-7h28v7"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <clipPath id="kt-isle-clip">
+      <circle cx="32" cy="32" r="15.2"/>
+    </clipPath>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="#111723"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15.25" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1.2"/>
+  <path d="M51.23 26.49 A20 20 0 1 1 42.6 15.04" stroke="#f4f2ec" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M47.9 14.8 Q48.7 19.1 53 19.9 Q48.7 20.7 47.9 25 Q47.1 20.7 42.8 19.9 Q47.1 19.1 47.9 14.8 Z" fill="#e5be67"/>
+  <g clip-path="url(#kt-isle-clip)">
+    <path d="M15.5 38 C20.5 37.8 23.2 24.2 28.4 21.8 C31.4 20.4 33.4 28.4 38.6 31.8 C42.2 34.2 45.2 36.6 48.8 38 Z" fill="#f4f2ec"/>
+    <path d="M28.6 22.8 C27.8 28.2 30.8 31.4 26.2 38.6" stroke="#111723" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M20.5 42.2 Q32 39.4 43.5 42.2" stroke="#e5be67" stroke-width="2.1" stroke-linecap="round"/>
   </g>
 </svg>
