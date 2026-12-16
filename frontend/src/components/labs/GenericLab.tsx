@@ -3,7 +3,8 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import type { LabBlock, LabFrame } from '@/lib/api'
+import type { LabBlock, LabFrame, LegacyLabBlock } from '@/lib/api'
+import { InteractionLab } from './InteractionLab'
 import { StepControls } from './StepControls'
 
 interface Point { x: number; y: number }
@@ -78,6 +79,13 @@ function LabBoard({ frame, positions, directed }: {
 }
 
 export function GenericLab({ lab }: { lab: LabBlock }) {
+  if ((lab?.view === 'chain-insert' || lab?.view === 'bfs') && !('version' in lab) && lab.frames?.length) {
+    return <FrameLab lab={lab} />
+  }
+  return <InteractionLab lab={lab} />
+}
+
+function FrameLab({ lab }: { lab: LegacyLabBlock }) {
   const { frames } = lab
   const [step, setStep] = useState(0)
   const [playing, setPlaying] = useState(false)

@@ -3,12 +3,16 @@ name: Lesson rule registry
 on:
   push:
     paths:
+      - 'frontend/src/lib/interaction.ts'
+      - 'frontend/tests/interaction.test.mjs'
       - 'backend/**'
       - 'scripts/**'
       - 'requirements.txt'
       - '.github/workflows/lesson-rules.yml'
   pull_request:
     paths:
+      - 'frontend/src/lib/interaction.ts'
+      - 'frontend/tests/interaction.test.mjs'
       - 'backend/**'
       - 'scripts/**'
       - 'requirements.txt'
@@ -36,3 +40,10 @@ jobs:
       - run: python -m unittest discover -s backend/tests -t backend/tests -p 'test_lesson_rules.py'
       - name: Replay offline teaching failures and paired controls
         run: python -m unittest backend.tests.test_teaching_numeric_probe backend.tests.test_teaching_replay
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check bounded interactions and shared reader verdicts
+        run: |
+          python -m unittest backend.tests.test_lab_math backend.tests.test_interaction
+          node --test frontend/tests/interaction.test.mjs

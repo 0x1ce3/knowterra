@@ -1,5 +1,7 @@
 import { accountRequest } from './identity.ts'
 import type { TraversalPhase } from './binary-traversal'
+import type { InteractionBlock } from './interaction'
+
 export type MaterialFormat = 'example' | 'pdf' | 'pptx'
 export type ProjectFormat = 'example' | 'custom'
 
@@ -71,13 +73,15 @@ export interface LabFrame {
   checkpoint: Prediction | null
 }
 
-export interface LabBlock {
+export interface LegacyLabBlock {
   type: 'lab'
   title: string
   view: 'chain-insert' | 'bfs'
   directed: boolean
   frames: LabFrame[]
 }
+
+export type LabBlock = LegacyLabBlock | InteractionBlock
 
 export type Block =
   | LabBlock
