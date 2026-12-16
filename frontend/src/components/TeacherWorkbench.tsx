@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import { KnowledgeAuditPanel } from './KnowledgeAuditPanel'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { needsSupplement, scoreLabel, teacherOverview } from '@/lib/teacher-quality'
 import {
   api, errorText, type KnowledgeNode, type LessonQualityResponse, type NodeHeatmapItem, type Project,
   type ProjectAnalytics, type PublishLessonResponse, type QualityDimension,
@@ -27,7 +28,6 @@ const rateChart = {
 }
 const qualityChart = { score: { label: '得分', color: '#4f46e5' } }
 const percent = (rate: number) => Math.round(rate * 100)
-const scoreText = (score: number | null) => score === null ? '—' : score + ' / 25'
 
 type View = 'heatmap' | 'signals' | 'quality' | 'audit'
 type Action = { nodeId: string; pageId?: string }
@@ -112,11 +112,15 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
       </TableHeader>
       <TableBody className="block sm:table-row-group">
         {rows.map(row => {
-          const available = generated.has(row.node_id)
+          const available = generated.has(row.node_id) && row.content_status !== 'missing'
           return <TableRow key={row.node_id} className="grid grid-cols-2 gap-x-2 py-1 sm:table-row">
             <TableCell className="col-span-2 min-w-0 whitespace-normal">
               <div className="font-medium wrap-anywhere">{row.title}</div>
-              <Badge variant="outline" className="mt-1">{levelLabels[row.level]}</Badge>
+              <div className="mt-1 flex flex-wrap gap-1">
+                <Badge variant="outline">{levelLabels[row.level]}</Badge>
+                {row.content_status === 'partial' && <Badge variant="outline" className="text-amber-800">正文待补</Badge>}
+                {row.practice_pending && <Badge variant="secondary">待组题</Badge>}
+              </div>
             </TableCell>
             <TableCell className="min-w-0"><span className="text-xs text-muted-foreground sm:hidden">探索率</span>
               <Rate label={row.title + '探索率'} rate={row.explored_rate} /></TableCell>
@@ -128,13 +132,14 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
               </div>}
             </TableCell>
             <TableCell><span className="text-xs text-muted-foreground sm:hidden">错题 </span>{row.wrong_count}</TableCell>
-            <TableCell><span className="text-xs text-muted-foreground sm:hidden">质量 </span>{scoreText(row.quality_total)}</TableCell>
+            <TableCell><span className="text-xs text-muted-foreground sm:hidden">质量 </span>
+              {scoreLabel(row.quality_status, row.quality_total)}</TableCell>
             <TableCell>{available ? <Publication reviewed={row.reviewed_by_teacher} /> :
-              <Badge variant="outline">待生成</Badge>}</TableCell>
+              <Badge variant="outline">{row.content_status === 'missing' ? '待生成' : '—'}</Badge>}</TableCell>
             <TableCell className="col-span-2 whitespace-normal">
               <div className="flex flex-wrap gap-1">
                 <Button variant="ghost" size="sm" disabled={!available} onClick={() => onInspect(row.node_id)}>质检</Button>
-                <Button variant="ghost" size="sm" disabled={!available || withheld.has(row.node_id) || row.reviewed_by_teacher || busy}
+                <Button variant="ghost" size="sm" disabled={!available || row.content_status !== 'ready' || withheld.has(row.node_id) || row.reviewed_by_teacher || busy}
                   onClick={() => onPublish(row.node_id)}>发布</Button>
                 <Button variant="outline" size="sm" disabled={!available} onClick={() => onOpen(row.node_id)}>查看微课</Button>
               </div>
@@ -147,24 +152,46 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
   </div>
 }
 
-function Signals({ data, onInspect, onOpen, generated }: {
+function Signals({ data, overview, onInspect, onOpen, generated, firstPending }: {
   data: ProjectAnalytics
-  onInspect: (nodeId: string, pageId: string) => void
+  overview: ReturnType<typeof teacherOverview>
+  firstPending: Map<string, string | undefined>
+  onInspect: (nodeId: string, pageId?: string) => void
   onOpen: OpenLesson
   generated: Set<string>
 }) {
+  const { lessonAlerts, pageAlerts, partial, missing, rows, counts } = overview
+  const statusByNode = new Map(rows.map(row => [row.node_id, row.quality_status]))
   return <div className="grid min-w-0 gap-3 md:grid-cols-2">
     <Card className="min-w-0 py-4"><CardContent className="space-y-3 px-4">
-      <h3 className="font-semibold">AI 微课低质量预警</h3>
-      {!data.low_quality_pages.length && <p className="text-sm text-muted-foreground">暂无预警。</p>}
-      {data.low_quality_pages.map(item => <article key={item.node_id + ':' + item.page_id}
+      <h3 className="font-semibold">正文待补 {partial.length} 节 · 待生成 {missing.length} 节</h3>
+      {[...partial, ...missing].map(row => <div key={row.node_id}
+        className="flex flex-wrap items-center gap-2 border-t pt-2 text-sm">
+        <span className="min-w-0 flex-1 wrap-anywhere">{row.title}</span>
+        {row.content_status === 'partial' && generated.has(row.node_id)
+          ? <Button variant="outline" size="sm" onClick={() => onOpen(row.node_id, firstPending.get(row.node_id))}>查看待补内容</Button>
+          : <Badge variant="outline">{row.content_status === 'partial' ? '正文待补' : '待生成'}</Badge>}
+      </div>)}
+      <h3 className="font-semibold">五维评分预警</h3>
+      {!pageAlerts.length && !lessonAlerts.length && <p className="text-sm text-muted-foreground">
+        {counts.scored ? '已评分部分暂无预警。' : '暂无完整评分。'}
+      </p>}
+      {lessonAlerts.map(item => <article key={item.node_id} className="space-y-1 border-t pt-2 text-sm wrap-anywhere">
+        <div className="flex flex-wrap items-center gap-2"><strong>{item.node_title}</strong>
+          <Badge variant="outline">{scoreLabel(statusByNode.get(item.node_id), item.quality_total)}</Badge></div>
+        <p className="text-xs text-muted-foreground">整节低分 · 未定位到具体页</p>
+        <p>{item.reason}</p>
+        <Button variant="outline" size="sm" disabled={!generated.has(item.node_id)}
+          onClick={() => onInspect(item.node_id)}>查看整节质检</Button>
+      </article>)}
+      {pageAlerts.map(item => <article key={item.node_id + ':' + item.page_id}
         className="space-y-1 border-t pt-2 text-sm wrap-anywhere">
         <div className="flex flex-wrap items-center gap-2"><strong>{item.node_title}</strong>
-          <Badge variant="outline">{scoreText(item.quality_total)}</Badge></div>
+          <Badge variant="outline">{scoreLabel(statusByNode.get(item.node_id), item.quality_total)}</Badge></div>
         <p className="text-xs text-muted-foreground">薄弱页 {item.page_id}</p>
         <p>{item.reason}</p>
         <Button variant="outline" size="sm" disabled={!generated.has(item.node_id)}
-          onClick={() => onInspect(item.node_id, item.page_id)}>去重写</Button>
+          onClick={() => onInspect(item.node_id, item.page_id)}>定位薄弱页</Button>
       </article>)}
     </CardContent></Card>
     <Card className="min-w-0 py-4"><CardContent className="space-y-3 px-4">
@@ -184,9 +211,11 @@ function Signals({ data, onInspect, onOpen, generated }: {
   </div>
 }
 
-function LessonInspection({ project, node, targetPage, busy, modelConfigured, onRegenerate, onPublish }: {
+function LessonInspection({ project, node, targetPage, busy, modelConfigured, onRegenerate, onPublish, summary, refresh }: {
   project: Project
   node: KnowledgeNode & { lesson: NonNullable<KnowledgeNode['lesson']> }
+  summary?: NodeHeatmapItem
+  refresh: () => void
   targetPage?: string
   busy: Action | null
   modelConfigured: boolean
@@ -211,6 +240,7 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
         setResponse(next)
         reads += 1
         if (next.quality === null && next.source === 'scripted' && next.status === 'ready'
+          && (!next.content_status || next.content_status === 'ready')
           && modelConfigured && reads < 10) timer = window.setTimeout(() => void fetchQuality(), 2500)
         else setPolling(false)
       } catch (cause) {
@@ -226,11 +256,20 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
     }
   }, [projectId, nodeId, modelConfigured])
 
+  // Opening a scripted lesson can complete an asynchronous score after analytics loaded.
+  useEffect(() => {
+    if (response?.quality_status && summary?.quality_status &&
+      (response.quality_status !== summary.quality_status || (response.quality?.total ?? null) !== summary.quality_total)) {
+      refresh()
+    }
+  }, [response, summary?.quality_status, summary?.quality_total, refresh])
+
   useEffect(() => {
     if (targetPage) selectedPage.current?.scrollIntoView({ block: 'nearest' })
   }, [targetPage])
 
-  const quality = response?.quality
+  const quality = response?.quality_status === 'stale' ? null : response?.quality
+  const partial = needsSupplement(lesson) || response?.content_status === 'partial'
   const flags = response?.review_flags ?? lesson.review_flags ?? []
   const withheld = lesson.generation_stats?.withheld_pages ?? 0
   const scoreData = quality ? (Object.keys(dimensions) as QualityDimension[]).map(key => ({
@@ -242,17 +281,20 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
       <Publication reviewed={Boolean(lesson.reviewed_by_teacher)} />
       {lesson.published_at && lesson.reviewed_by_teacher && <time dateTime={lesson.published_at}
         className="text-xs text-muted-foreground">发布于 {new Date(lesson.published_at).toLocaleString('zh-CN')}</time>}
-      {!withheld && lesson.publication_issue && <Badge variant="outline">待完善</Badge>}
+      {!withheld && partial && <Badge variant="outline">正文待补</Badge>}
       {withheld > 0 && <Badge variant="outline">{withheld} 页推理待核对</Badge>}
-      <Button size="sm" disabled={Boolean(lesson.publication_issue) || withheld > 0 || Boolean(busy) || Boolean(lesson.reviewed_by_teacher)} onClick={() => onPublish(nodeId)}>
+      {lesson.practice_pending && <Badge variant="secondary">待组题</Badge>}
+      <Button size="sm" disabled={partial || Boolean(busy) || Boolean(lesson.reviewed_by_teacher)} onClick={() => onPublish(nodeId)}>
         {busy?.nodeId === nodeId && !busy.pageId ? '发布中…' : '审核发布'}
       </Button>
     </div>
     <section aria-label="五维质量评分" className="space-y-2">
-      <h3 className="font-semibold">五维质量评分 {quality && <Badge variant="outline">{scoreText(quality.total)}</Badge>}</h3>
+      <h3 className="font-semibold">五维质量评分 {response && <Badge variant="outline">
+        {scoreLabel(response.quality_status, quality?.total ?? null)}
+      </Badge>}</h3>
       {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
         : !quality ? <p role="status" className="text-sm text-muted-foreground">
-            {polling ? '正在计算五维评分…' : '评分暂未就绪。'}
+            {polling ? '正在获取五维评分…' : partial ? '请先补全正文。' : '暂无可用的五维评分。'}
           </p> : <>
             <ChartContainer config={qualityChart} className="h-48 w-full min-w-0" aria-label="五维得分对比">
               <BarChart layout="vertical" data={scoreData} margin={{ right: 12 }} accessibilityLayer>
@@ -288,12 +330,13 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
             <p className="text-xs text-muted-foreground wrap-anywhere">{page.id}</p>
             {quality?.weak_pages.includes(page.id) && <Badge variant="outline">薄弱页</Badge>}
           </div>
-          <Button size="sm" variant="outline"
-            disabled={project.format !== 'custom' || !modelConfigured || Boolean(busy) || page.placeholder || page.degraded}
-            title={page.placeholder || page.degraded ? '请先在微课中重新生成完整版' : undefined}
+          {page.placeholder || page.degraded ? <Badge variant="outline" className="text-amber-800">
+            {page.placeholder ? '占位页待补' : '简化页待补'}
+          </Badge> : <Button size="sm" variant="outline"
+            disabled={project.format !== 'custom' || !modelConfigured || Boolean(busy)}
             onClick={() => onRegenerate(nodeId, page.id)}>
             {busy?.nodeId === nodeId && busy.pageId === page.id ? '重写中…' : '单页重写'}
-          </Button>
+          </Button>}
         </li>)}
       </ul>
       {project.format === 'custom' && !modelConfigured && <p className="text-xs text-muted-foreground">重写需要先配置模型。</p>}
@@ -306,6 +349,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
   const [selection, setSelection] = useState<Action | null>(null)
   const [analytics, setAnalytics] = useState<ProjectAnalytics | null>(null)
   const [revision, setRevision] = useState(0)
+  const [analysisRevision, refresh] = useReducer((version: number) => version + 1, 0)
   const [analyticsError, setAnalyticsError] = useState('')
   const [mutationError, setMutationError] = useState('')
   const [notice, setNotice] = useState('')
@@ -313,25 +357,36 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
   const inFlight = useRef(false)
   const { id: projectId } = project
 
-  const lessons = project.regions.flatMap(region => region.nodes).filter(
+  const nodes = project.regions.flatMap(region => region.nodes)
+  const lessons = nodes.filter(
     (node): node is KnowledgeNode & { lesson: NonNullable<KnowledgeNode['lesson']> } => Boolean(node.lesson),
   )
   const generated = new Set(lessons.map(node => node.id))
-  const withheld = new Set(lessons.filter(node => node.lesson.publication_issue || node.lesson.generation_stats?.withheld_pages).map(node => node.id))
+  const firstPending = new Map(lessons.map(node => [
+    node.id, node.lesson.pages.find(page => page.placeholder || page.degraded)?.id,
+  ]))
+  const withheld = new Set(lessons.filter(node => needsSupplement(node.lesson)).map(node => node.id))
   const selected = lessons.find(node => node.id === selection?.nodeId) ?? lessons[0]
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setAnalytics(null)
+      setAnalyticsError('')
+      return
+    }
     const controller = new AbortController()
     void api.projectAnalytics(projectId, controller.signal).then(next => {
       if (controller.signal.aborted) return
       setAnalytics(next)
       setAnalyticsError('')
     }).catch(cause => {
-      if (!controller.signal.aborted) setAnalyticsError(errorText(cause))
+      if (!controller.signal.aborted) {
+        setAnalytics(null)
+        setAnalyticsError(errorText(cause))
+      }
     })
     return () => controller.abort()
-  }, [open, projectId, revision])
+  }, [open, projectId, revision, analysisRevision])
 
   function inspect(nodeId: string, pageId?: string) {
     setSelection({ nodeId, pageId })
@@ -369,10 +424,10 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
     }
   }
 
-  const rows = analytics?.node_heatmap ?? []
+  const overview = analytics && teacherOverview(analytics, nodes)
+  const rows = overview?.rows ?? []
   const avgExplored = rows.length ? rows.reduce((sum, row) => sum + row.explored_rate, 0) / rows.length : 0
   const avgMastered = rows.length ? rows.reduce((sum, row) => sum + row.mastered_rate, 0) / rows.length : 0
-  const alertCount = analytics?.low_quality_pages.length ?? 0
 
   return <Sheet open={open} onOpenChange={onOpenChange}>
     <SheetContent aria-describedby={undefined} className="terra-sanctum w-full min-w-0 gap-0 overflow-hidden border-l border-slate-200/80 sm:max-w-4xl">
@@ -390,20 +445,27 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
             { label: '班级参与人数', value: analytics?.learner_count, sub: `已发布 ${rows.filter(r => r.reviewed_by_teacher).length} 节`, accent: 'border-l-indigo-600' },
             { label: '全班平均探索率', value: percent(avgExplored) + '%', sub: `共 ${rows.length} 个知识节点`, accent: 'border-l-blue-600' },
             { label: '全班平均掌握率', value: percent(avgMastered) + '%', sub: '含测验通过统计', accent: 'border-l-emerald-600' },
-            { label: '低质量预警页', value: alertCount, sub: alertCount > 0 ? '建议优先单页重写' : '质量达标', accent: 'border-l-amber-500' },
+            { label: '五维已评分', value: overview && rows.length ? overview.counts.scored + '/' + rows.length : '—',
+              sub: overview && '正文待补 ' + overview.partial.length + ' 节 · 待生成 ' + overview.missing.length + ' 节', accent: 'border-l-amber-500' },
           ].map(kpi => (
             <Card key={kpi.label} className={`min-w-0 gap-1 border-slate-200/80 border-l-4 bg-white px-3 py-2.5 shadow-xs ${kpi.accent}`}>
               <p className="text-xs font-medium text-muted-foreground wrap-anywhere">{kpi.label}</p>
               <p className="text-xl font-bold tracking-tight text-slate-900 tabular-nums">{analytics ? kpi.value : '—'}</p>
-              <p className="text-[11px] text-muted-foreground">{kpi.sub}</p>
+              <p className="text-[11px] text-muted-foreground">{analytics ? kpi.sub : analyticsError ? '数据不可用' : '加载中…'}</p>
             </Card>
           ))}
         </div>
+        {overview && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>未评分 {overview.counts.unscored} 节 · 评分过期 {overview.counts.stale} 节 · 评分不完整 {overview.counts.incomplete} 节</span>
+          <Button variant="outline" size="sm" className="sm:ml-auto" onClick={() => setTab('signals')}>
+            整节预警 {overview.lessonAlerts.length} 节 · 薄弱页 {overview.pageAlerts.length} 页
+          </Button>
+        </div>}
         {analytics?.learner_count === 0 && <p className="text-xs text-muted-foreground">
           暂无班级数据，可导入演示班级数据或等待学生作答。
         </p>}
         {analyticsError && <Alert variant="destructive"><AlertDescription>
-          {analyticsError} <Button size="sm" variant="outline" onClick={() => setRevision(current => current + 1)}>刷新分析</Button>
+          {analyticsError} <Button size="sm" variant="outline" onClick={refresh}>刷新分析</Button>
         </AlertDescription></Alert>}
         {mutationError && <Alert variant="destructive"><AlertDescription>{mutationError}</AlertDescription></Alert>}
         {notice && <p role="status" className="text-sm">{notice}</p>}
@@ -425,7 +487,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
               : !analyticsError && <p role="status" className="text-sm text-muted-foreground">正在加载班级学情…</p>}
           </TabsContent>
           <TabsContent value="signals" className="min-w-0">
-            {analytics ? <Signals data={analytics} generated={generated} onInspect={inspect} onOpen={onOpenLesson} />
+            {analytics && overview ? <Signals data={analytics} overview={overview} generated={generated} firstPending={firstPending} onInspect={inspect} onOpen={onOpenLesson} />
               : !analyticsError && <p role="status" className="text-sm text-muted-foreground">正在加载预警和错因…</p>}
           </TabsContent>
           <TabsContent value="quality" className="min-w-0 space-y-3">
@@ -438,6 +500,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
                 </SelectContent>
               </Select>
               <LessonInspection key={selected.id + ':' + revision} project={project} node={selected}
+                summary={analytics?.node_heatmap.find(row => row.node_id === selected.id)} refresh={refresh}
                 targetPage={selection?.nodeId === selected.id ? selection.pageId : undefined} busy={busy}
                 modelConfigured={modelConfigured} onRegenerate={(nodeId, pageId) => void mutate(nodeId, pageId)}
                 onPublish={nodeId => void mutate(nodeId)} />

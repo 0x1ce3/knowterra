@@ -201,7 +201,13 @@ export type LessonSource = 'scripted' | 'legacy' | 'builtin'
 export type QualityDimension = 'restate' | 'exemplify' | 'distinguish' | 'predict' | 'transfer'
 export type ReadingPageContext = Pick<LessonPage, 'id' | 'claim' | 'title'>
 
+export type ContentStatus = 'ready' | 'partial' | 'missing'
+export type QualityStatus = 'unscored' | 'stale' | 'incomplete' | 'scored'
+
 export interface NodeHeatmapItem {
+  content_status?: ContentStatus
+  quality_status?: QualityStatus
+  practice_pending?: boolean
   first_pass_count?: number
   corrected_count?: number
   transfer_count?: number
@@ -221,12 +227,15 @@ export interface NodeHeatmapItem {
   quality_total: number | null
 }
 
-export interface LowQualityPage {
+export interface LowQualityLesson {
   node_id: string
   node_title: string
-  page_id: string
   quality_total: number | null
   reason: string
+}
+
+export interface LowQualityPage extends LowQualityLesson {
+  page_id: string
 }
 
 export interface TopMisconception {
@@ -255,6 +264,7 @@ export interface ProjectAnalytics {
   learner_count: number
   node_heatmap: NodeHeatmapItem[]
   low_quality_pages: LowQualityPage[]
+  low_quality_lessons?: LowQualityLesson[]
   top_misconceptions: TopMisconception[]
 }
 
@@ -268,6 +278,8 @@ export type LessonQuality = Record<QualityDimension, number | null> & {
 
 export interface LessonQualityResponse {
   status: LessonStatus
+  content_status?: ContentStatus
+  quality_status?: QualityStatus
   source: LessonSource
   quality: LessonQuality | null
   review_flags: string[]
