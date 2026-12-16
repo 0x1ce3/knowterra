@@ -1,3 +1,4 @@
+import { canCreate, identity } from '@/lib/identity'
 import {
   CheckCircle2, ChevronRight, ChevronsUpDown, Circle,
   CircleHelp, FileText, FolderKanban, FolderPlus, Trash2,
@@ -82,7 +83,7 @@ export function AppSidebar({
                       {item.id === project.id && (
                         <CheckCircle2 className="size-3.5 text-primary" />
                       )}
-                      {item.format !== 'example' && (
+                      {item.format !== 'example' && (!identity().role || identity().role === 'owner') && (
                         <Button
                           type="button"
                           variant="ghost"
@@ -100,17 +101,17 @@ export function AppSidebar({
                     </div>
                   </DropdownMenuItem>
                 ))}
-                <DropdownMenuSeparator />
+                {canCreate() && <><DropdownMenuSeparator />
                 <DropdownMenuItem onClick={onOpenCreateProject} className="gap-2">
                   <FolderPlus className="size-4" />
                   <span>新建工程</span>
-                </DropdownMenuItem>
+                </DropdownMenuItem></>}
               </DropdownMenuContent>
             </DropdownMenu>
           </SidebarMenuItem>
         </SidebarMenu>
 
-        <Button
+        {canCreate() && <Button
           variant="outline"
           size="sm"
           className="w-full justify-start"
@@ -118,7 +119,7 @@ export function AppSidebar({
         >
           <FolderPlus className="size-3.5" />
           <span>新建工程</span>
-        </Button>
+        </Button>}
       </SidebarHeader>
 
       <SidebarContent>

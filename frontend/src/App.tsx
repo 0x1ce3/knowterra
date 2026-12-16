@@ -1,3 +1,5 @@
+import { ClassroomGate, AccountButton } from '@/components/ClassroomGate'
+import { canConfigure, identity, projectPreference } from '@/lib/identity'
 import { courseIndex } from '@/lib/study-route'
 import {
   AlertCircle, Backpack, ClipboardList, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
@@ -10,7 +12,7 @@ import {
 } from '@/components/ui/breadcrumb'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { Dialog } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogFooter, DialogTitle } from '@/components/ui/dialog'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
@@ -86,6 +88,7 @@ function KnowTerraShell() {
   const [returnIndex, setReturnIndex] = useState(0)
   const [initialPageId, setInitialPageId] = useState<string | null>(null)
   const [readingPage, setReadingPage] = useState<ReadingPageContext | null>(null)
+  const [deleting, setDeleting] = useState<string>()
   const [teacherOpen, setTeacherOpen] = useState(false)
   const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
   const [tutorPage, setTutorPage] = useState<{ page: ReadingPageContext | null; followReading: boolean } | null>(null)
@@ -123,7 +126,7 @@ function KnowTerraShell() {
     setTutorPage(null)
     setTutorNodeId(null)
     setTutorDraft(null)
-    localStorage.setItem('knowterra-project', next.id)
+    localStorage.setItem(projectPreference(), next.id)
     const url = new URL(window.location.href)
     if (url.searchParams.has('project') && url.searchParams.get('project') !== next.id) {
       url.searchParams.delete('worldSeed')
@@ -153,10 +156,11 @@ function KnowTerraShell() {
       const [status, projects] = await Promise.all([api.status(), api.projects()])
       setService(status)
       setList(projects)
-      const last = localStorage.getItem('knowterra-project') ?? localStorage.getItem('knowterra-world')
+      const last = localStorage.getItem(projectPreference()) ?? (identity().mode === 'local' ? localStorage.getItem('knowterra-world') : null)
       const requested = new URLSearchParams(window.location.search).get('project')
       const exists = (id?: string | null) => projects.find(item => item.id === id)?.id
-      const initial = exists(requested) ?? exists(last) ?? exists(status.atlas_example_id) ?? status.example_id
+      const initial = exists(requested) ?? exists(last) ?? exists(status.atlas_example_id) ?? exists(status.example_id) ?? projects[0]?.id
+      if (!initial) throw new Error('此账号尚未分配课程。')
       await loadProject(initial)
       if (requested && requested !== initial) setError('链接中的课程不存在，已打开可用课程。')
     } catch (cause) {
@@ -185,8 +189,9 @@ function KnowTerraShell() {
       const remaining = list.filter(item => item.id !== id)
       setList(remaining)
       if (project?.id === id) {
-        const fallback = remaining[0]?.id ?? service?.example_id
+        const fallback = remaining[0]?.id
         if (fallback) await loadProject(fallback)
+        else { setProject(null); setError('此账号尚未分配课程。') }
       }
     } catch (cause) {
       setError(errorText(cause))
@@ -338,7 +343,7 @@ function KnowTerraShell() {
         ...region, nodes: region.nodes.map(node => node.id === published.node_id && node.lesson
           ? { ...node, lesson: { ...node.lesson,
               reviewed_by_teacher: published.reviewed_by_teacher, published_at: published.published_at,
-              status: published.status,
+              status: published.status, delivery_key: published.delivery_key,
             } } : node),
       })),
     } : current)
@@ -369,7 +374,7 @@ function KnowTerraShell() {
               <AlertCircle className="size-4" />
               <AlertDescription>{error}</AlertDescription>
             </Alert>
-            <Button onClick={() => void boot()}>重试</Button>
+            <Button onClick={() => void boot()}>重试</Button> <AccountButton />
           </div>
         )}
       </main>
@@ -452,7 +457,7 @@ function KnowTerraShell() {
             activeRegionId={openEntry?.region.id ?? null}
             activeNodeId={openNodeId}
             onSelectProject={id => leaveBag(() => void loadProject(id))}
-            onDeleteProject={id => void handleDeleteProject(id)}
+            onDeleteProject={id => leaveBag(() => setDeleting(id), true)}
             onSelectNode={(node, region) => leaveBag(() => openNodeCard(node, region), node.id !== openNodeId)}
             onSelectMaterial={material => leaveBag(() => void openMaterial(material), true)}
             onOpenCreateProject={() => leaveBag(() => setOverlay('create'), true)}
@@ -539,21 +544,22 @@ function KnowTerraShell() {
                 {service?.model_configured ? '已配置模型' : '本地'}
               </Badge>
 
-              <Tooltip>
+              {canConfigure() && <Tooltip>
                 <TooltipTrigger asChild>
                   <Button variant="ghost" size="icon-sm" aria-label="模型配置" onClick={() => setOverlay('settings')}>
                     <Settings2 className="size-4" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>模型配置</TooltipContent>
-              </Tooltip>
+              </Tooltip>}
 
-              <Button variant="outline" size="sm" aria-label="教师工作台" title="教师工作台"
+              {identity().role !== 'student' && <Button variant="outline" size="sm" aria-label="教师工作台" title="教师工作台"
                 className="px-2 sm:px-3" onClick={() => setTeacherOpen(true)}>
                 <ClipboardList aria-hidden="true" />
                 <span className="hidden sm:inline">教师工作台</span>
-              </Button>
+              </Button>}
 
+              <AccountButton />
               <ThemeToggleButton />
 
             </div>
@@ -627,7 +633,7 @@ function KnowTerraShell() {
         </div>
       </main>
 
-      <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
+      {identity().role !== 'student' && <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
         modelConfigured={Boolean(service?.model_configured)} onLessonUpdated={mergeLesson} onPublished={mergePublication}
         onOpenLesson={(nodeId, pageId) => {
           const region = project.regions.find(item => item.nodes.some(node => node.id === nodeId))
@@ -635,8 +641,23 @@ function KnowTerraShell() {
           if (!region || !node?.lesson) return
           setTeacherOpen(false)
           openNodeCard(node, region, pageId)
-        }} />
+        }} />}
 
+      <Dialog open={Boolean(deleting)} onOpenChange={open => { if (!open) setDeleting(undefined) }}>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>删除「{list.find(item => item.id === deleting)?.title}」？</DialogTitle>
+          <Alert><AlertDescription>{identity().mode === 'local'
+            ? '课件、所有学习记录和已发布版本将一并删除，无法撤销。'
+            : '仅可删除没有学习记录、对话和发布版本的课程。'}</AlertDescription></Alert>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleting(undefined)}>取消</Button>
+            <Button variant="destructive" onClick={() => {
+              if (deleting) void handleDeleteProject(deleting)
+              setDeleting(undefined)
+            }}>确认删除</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={overlay !== null} onOpenChange={open => { if (!open) setOverlay(null) }}>
         {overlay === 'create' && (
           <CreateProjectDialog
@@ -645,7 +666,7 @@ function KnowTerraShell() {
             onConfig={() => setOverlay('settings')}
           />
         )}
-        {overlay === 'settings' && <SettingsDialog configured={Boolean(service?.model_configured)} />}
+        {overlay === 'settings' && canConfigure() && <SettingsDialog configured={Boolean(service?.model_configured)} />}
         {overlay === 'source' && <SourceDialog page={page} error={sourceError} />}
         {overlay === 'material' && <MaterialDialog material={materialDetail} error={materialError} />}
       </Dialog>
@@ -657,7 +678,7 @@ export function App() {
   return (
     <ThemeProvider>
       <TooltipProvider>
-        <KnowTerraShell />
+        <ClassroomGate><KnowTerraShell /></ClassroomGate>
       </TooltipProvider>
     </ThemeProvider>
   )

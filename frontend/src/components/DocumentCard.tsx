@@ -15,10 +15,13 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Separator } from '@/components/ui/separator'
 import {
-  api, errorText, sourceLabel,
+  api, ApiError, errorText, sourceLabel,
   type Block, type KnowledgeNode, type NodeProgress, type Project, type Region,
 } from '@/lib/api'
 import { regionTone } from '@/lib/region-colors'
+import { learnerScope } from '@/lib/identity'
+import { acknowledgeSubmission, learnerKey, prepareSubmission, readDraft, saveDraft } from '@/lib/practice-route'
+import { SubmissionHistory, VersionNotice, type StaleAnswers } from './SubmissionHistory'
 import { cn } from '@/lib/utils'
 import { InteractiveBlock } from './InteractiveBlocks'
 import { BuiltInLab, builtInLabs } from './labs/BuiltInLab'
@@ -86,7 +89,12 @@ export function DocumentSection({ block, onLine, codeText, firstLine, onPredicti
   )
 }
 
-export function DocumentCard({
+export function DocumentCard(props: DocumentCardProps) {
+  const { project, node } = props
+  return <NodeCard key={JSON.stringify([learnerScope(), project.id, node.id, node.quiz?.draft_key])} {...props} />
+}
+
+function NodeCard({
   project,
   region,
   regionIndex,
@@ -103,7 +111,12 @@ export function DocumentCard({
 
   const [tab, setTab] = useState('reading')
   const [labOpened, setLabOpened] = useState(false)
-  const [selection, setSelection] = useState<number | null>(saved?.selected_option ?? null)
+  const learner = learnerScope()
+  const [quiz, setQuiz] = useState(node.quiz)
+  const [stale, setStale] = useState<StaleAnswers | null>(null)
+  const [selection, setSelection] = useState<number | null>(() => quiz?.draft_key
+    ? readDraft(learnerKey(quiz.draft_key, learner), [quiz])?.choices[0] ?? null
+    : null)
   const [result, setResult] = useState<{ correct: boolean; explanation?: string } | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -116,18 +129,51 @@ export function DocumentCard({
       ? node.source_pages.map(page => ({ material_id: project.materials[0].id, page }))
       : []
 
+  async function refreshQuiz() {
+    setError('')
+    setBusy(true)
+    try {
+      const updated = await api.project(project.id)
+      const fresh = updated.regions.flatMap(region => region.nodes).find(item => item.id === node.id)?.quiz
+      if (!fresh?.draft_key) throw new Error('测验暂不可用。')
+      setQuiz(fresh)
+      setSelection(readDraft(learnerKey(fresh.draft_key, learner), [fresh])?.choices[0] ?? null)
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function finish(action: 'mark' | 'answer') {
-    if (inFlight.current || (action === 'answer' && selection === null)) return
+    if (inFlight.current) return
     inFlight.current = true
     setBusy(true)
     setError('')
     try {
-      const next = await api.progress(project.id, node.id, action, selection ?? undefined)
+      if (action === 'mark') {
+        const next = await api.progress(project.id, node.id, 'mark')
+        onProgress(project.id, node.id, next.progress)
+        return
+      }
+      if (!quiz || selection === null || result) return
+      const { draft_key, submission_id } = prepareSubmission(learner, quiz.draft_key, [quiz], { choices: [selection], retry: null })
+      const submission = { draft_key, submission_id }
+      const next = await api.progress(project.id, node.id, 'answer', selection, submission)
+      acknowledgeSubmission(learner, submission, [quiz])
+      setStale(null)
       onProgress(project.id, node.id, next.progress)
       if (typeof next.correct === 'boolean') {
         setResult({ correct: next.correct, explanation: next.explanation })
       }
     } catch (cause) {
+      if (action === 'answer' && quiz && selection !== null && cause instanceof ApiError && cause.status === 409) {
+        setStale({ questions: [quiz], choices: [selection] })
+        setSelection(null)
+        setQuiz(null)
+        await refreshQuiz()
+        return
+      }
       setError(errorText(cause))
     } finally {
       inFlight.current = false
@@ -179,6 +225,7 @@ export function DocumentCard({
 
           {!node.quiz && (
             <div className="space-y-4">
+              {Boolean(saved?.attempts) && <SubmissionHistory projectId={project.id} nodeId={node.id} />}
               <div className="flex justify-end">
                 <Button
                   type="button"
@@ -252,22 +299,26 @@ export function DocumentCard({
               <h2 className="text-lg font-semibold tracking-tight">测验</h2>
             </div>
 
-            <Card className="bg-muted/20 py-4 shadow-none">
+            <SubmissionHistory key={saved?.attempts} projectId={project.id} nodeId={node.id} />
+            {stale && <VersionNotice draft={stale} />}
+            {quiz && <Card className="bg-muted/20 py-4 shadow-none">
               <CardHeader className="pb-3">
-                <LessonText className="text-sm font-medium leading-relaxed text-foreground" text={node.quiz.question} />
+                <LessonText className="text-sm font-medium leading-relaxed text-foreground" text={quiz.question} />
               </CardHeader>
               <CardContent className="space-y-4">
                 <RadioGroup
                   value={selection !== null ? String(selection) : ''}
                   onValueChange={val => {
-                    if (busy || saved?.mastered) return
+                    if (busy || result?.correct) return
                     setSelection(Number(val))
                     setResult(null)
+                    setError('')
+                    if (quiz.draft_key) saveDraft(learnerKey(quiz.draft_key, learner), { choices: [Number(val)], retry: null })
                   }}
-                  disabled={busy || saved?.mastered}
+                  disabled={busy || result?.correct}
                   className="gap-2.5"
                 >
-                  {node.quiz.options.map((option, index) => {
+                  {quiz.options.map((option, index) => {
                     const optionId = `quiz-${node.id}-${index}`
                     const isSelected = selection === index
                     return (
@@ -276,7 +327,7 @@ export function DocumentCard({
                         htmlFor={optionId}
                         className={cn(
                           'flex items-center gap-3 rounded-lg border bg-card px-3.5 py-3 text-sm font-normal transition-colors',
-                          !(busy || saved?.mastered) && 'cursor-pointer hover:bg-accent/50',
+                          !(busy || result?.correct) && 'cursor-pointer hover:bg-accent/50',
                           isSelected && 'border-primary bg-accent/60'
                         )}
                       >
@@ -305,18 +356,11 @@ export function DocumentCard({
                   </Alert>
                 )}
 
-                {!result && saved?.mastered && (
-                  <Alert>
-                    <CheckCircle2 className="size-4" />
-                    <AlertTitle>已掌握</AlertTitle>
-                  </Alert>
-                )}
-
-                {!saved?.mastered && (
+                {!result?.correct && (
                   <div className="flex justify-end">
                     <Button
                       type="button"
-                      disabled={busy || selection === null}
+                      disabled={busy || selection === null || Boolean(result)}
                       onClick={() => void finish('answer')}
                     >
                       提交
@@ -324,12 +368,14 @@ export function DocumentCard({
                   </div>
                 )}
               </CardContent>
-            </Card>
+            </Card>}
 
             {error && (
               <Alert variant="destructive">
                 <AlertCircle className="size-4" />
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription>{error}
+                  {!quiz && <Button variant="outline" disabled={busy} size="sm" onClick={() => void refreshQuiz()}>重新载入</Button>}
+                </AlertDescription>
               </Alert>
             )}
           </TabsContent>

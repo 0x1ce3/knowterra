@@ -1,7 +1,9 @@
 import { ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { continuation } from '@/lib/study-route'
-import { corrections, feedbackDetails, practiceStart, readDraft, saveDraft } from '@/lib/practice-route'
+import { acknowledgeSubmission, corrections, feedbackDetails, learnerKey, legacyChoices, practiceStart, prepareSubmission, readDraft, saveDraft } from '@/lib/practice-route'
+import { identity, learnerScope } from '@/lib/identity'
+import { SubmissionHistory, VersionNotice, type StaleAnswers } from './SubmissionHistory'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -16,7 +18,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { api, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type LessonPageKind, type NodeProgress, type Project, type ReadingPageContext } from '@/lib/api'
+import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type LessonPageKind, type NodeProgress, type Project, type ReadingPageContext } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { DocumentSection } from './DocumentCard'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
@@ -186,17 +188,29 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
   )
 }
 
+function generationFailure(cause: unknown): LessonJob {
+  return { state: 'failed', error: errorText(cause),
+    awaiting_review: cause instanceof ApiError && cause.code === 'awaiting_review' }
+}
+
+function AwaitingReview({ message, onRefresh }: { message: string; onRefresh: () => void }) {
+  return <Alert><AlertDescription className="flex flex-wrap items-center gap-3">
+    {message}
+    <Button size="sm" variant="outline" onClick={onRefresh}>刷新发布状态</Button>
+  </AlertDescription></Alert>
+}
+
 function ExperimentGeneration({ projectId, nodeId, onReady }: {
   projectId: string; nodeId: string; onReady: (project: Project, nodeId: string) => void
 }) {
   const [job, setJob] = useState<LessonJob>({ state: 'idle', error: null })
-  const [attempt, setAttempt] = useState(0)
+  const [attempt, setAttempt] = useState({ generate: false })
 
   useEffect(() => {
     const controller = new AbortController()
     let timer: number | undefined
     function fail(cause: unknown) {
-      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
+      if (!controller.signal.aborted) setJob(generationFailure(cause))
     }
     function update(next: LessonJob) {
       if (controller.signal.aborted) return
@@ -208,7 +222,7 @@ function ExperimentGeneration({ projectId, nodeId, onReady }: {
         }, 1500)
       }
     }
-    const request = attempt > 0
+    const request = attempt.generate
       ? api.requestExperiment(projectId, nodeId, true)
       : api.experimentJob(projectId, nodeId, controller.signal)
     void request.then(update).catch(fail)
@@ -218,6 +232,12 @@ function ExperimentGeneration({ projectId, nodeId, onReady }: {
     }
   }, [projectId, nodeId, onReady, attempt])
 
+  if (job.state === 'failed' && (job.awaiting_review || job.error?.includes('待教师审核'))) {
+    return <AwaitingReview message={job.error || '等待教师审核。'} onRefresh={() => {
+      setJob({ state: 'queued', error: null })
+      setAttempt({ generate: false })
+    }} />
+  }
   if (job.state === 'ready') return null
   if (job.state === 'queued' || job.state === 'running') {
     return <p role="status" className="text-sm text-muted-foreground">
@@ -230,7 +250,7 @@ function ExperimentGeneration({ projectId, nodeId, onReady }: {
     </Alert>}
     <Button variant="outline" size="sm" onClick={() => {
       setJob({ state: 'queued', error: null })
-      setAttempt(previous => previous + 1)
+      setAttempt({ generate: true })
     }}>{job.state === 'failed' ? '重试可执行实验' : '生成可执行实验'}</Button>
   </div>
 }
@@ -239,7 +259,7 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
   projectId: string; nodeId: string; onReady: (count: number) => void
 }) {
   const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
-  const [retry, setRetry] = useState(0)
+  const [attempt, setAttempt] = useState<{ action: 'load' | 'retry' | 'refresh' }>({ action: 'load' })
 
   useEffect(() => {
     const controller = new AbortController()
@@ -255,21 +275,31 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
       }
     }
     function fail(cause: unknown) {
-      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
+      if (!controller.signal.aborted) setJob(generationFailure(cause))
     }
-    void api.requestPractice(projectId, nodeId, retry > 0).then(next => update(next, true)).catch(fail)
+    const request = attempt.action === 'refresh'
+      ? api.practiceJob(projectId, nodeId, controller.signal)
+      : api.requestPractice(projectId, nodeId, attempt.action === 'retry')
+    void request.then(next => update(next, true)).catch(fail)
     return () => {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [projectId, nodeId, retry, onReady])
+  }, [projectId, nodeId, attempt, onReady])
+
+  if (job.state === 'failed' && (job.awaiting_review || job.error?.includes('待教师审核'))) {
+    return <AwaitingReview message={job.error || '等待教师审核。'} onRefresh={() => {
+      setJob({ state: 'queued', error: null })
+      setAttempt({ action: 'refresh' })
+    }} />
+  }
 
   if (job.state === 'failed') {
     return <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center gap-3">
       {job.error || '测验暂时无法生成。'}
       <Button variant="outline" size="sm" onClick={() => {
         setJob({ state: 'queued', error: null })
-        setRetry(attempt => attempt + 1)
+        setAttempt({ action: 'retry' })
       }}>重试测验</Button>
     </AlertDescription></Alert>
   }
@@ -300,6 +330,9 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   const [data, setData] = useState<Awaited<ReturnType<typeof api.practice>> | null>(null)
   const [choices, setChoices] = useState<number[]>([])
   const [retryOnly, setRetryOnly] = useState<number[] | null>(null)
+  const [stale, setStale] = useState<StaleAnswers | null>(null)
+  const [legacy, setLegacy] = useState<StaleAnswers | null>(null)
+  const learner = learnerScope()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const submitPending = useRef(false)
@@ -307,26 +340,33 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   useEffect(() => {
     let active = true
     setData(null)
+    setLegacy(null)
     setRetryOnly(null)
     setError('')
     api.practice(projectId, nodeId, set).then(next => {
       if (!active) return
-      const draft = readDraft(next.draft_key, next.questions)
+      if (!next.draft_key) throw new Error('缺少题目版本，请重新载入。')
+      const oldChoices = legacyChoices(learner, next.legacy_draft_key, next.questions)
+      if (oldChoices) setLegacy({ questions: next.questions, choices: oldChoices })
+      const draft = readDraft(learnerKey(next.draft_key, learner), next.questions)
       setData(draft ? { ...next, result: null } : next)
       setRetryOnly(draft?.retry ?? null)
       setChoices(draft?.choices ?? next.result?.map(item => item.selected_option) ?? next.questions.map(() => -1))
     }).catch(cause => { if (active) setError(errorText(cause)) })
     return () => { active = false }
-  }, [projectId, nodeId, set, reload])
+  }, [projectId, nodeId, set, reload, learner])
 
-  useEffect(() => {
-    if (data && !data.result && (retryOnly || choices.some(v => v >= 0))) {
-      saveDraft(data.draft_key, { choices, retry: retryOnly })
-    }
-  }, [data, choices, retryOnly])
+  function edit(next: number[], retry: number[] | null) {
+    if (!data || submitPending.current) return
+    setChoices(next)
+    setRetryOnly(retry)
+    setError('')
+    saveDraft(learnerKey(data.draft_key, learner), { choices: next, retry })
+  }
 
   function changeSet(next: number) {
     if (next === set || busy) return
+    setStale(null)
     setData(null)
     setSet(next)
     moveTo()
@@ -338,8 +378,10 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
     setBusy(true)
     setError('')
     try {
-      const response = await api.submitPractice(projectId, nodeId, set, choices, [...visited])
-      saveDraft(data.draft_key, null)
+      const submission = prepareSubmission(learner, data.draft_key, data.questions, { choices, retry: retryOnly }, visited)
+      const response = await api.submitPractice(projectId, nodeId, set, choices, submission)
+      acknowledgeSubmission(learner, submission, data.questions)
+      setStale(null)
       setRetryOnly(null)
       setData({ ...data, result: response.result })
       onProgress(projectId, nodeId, response.progress)
@@ -347,6 +389,13 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
       const wrong = response.result.findIndex(item => !item.correct)
       moveTo(wrong < 0 ? undefined : wrong)
     } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) {
+        setStale({ questions: data.questions, choices })
+        setData(null)
+        setReload(n => n + 1)
+        moveTo()
+        return
+      }
       setError(errorText(cause))
     } finally {
       submitPending.current = false
@@ -387,6 +436,9 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
           {missed.map(i => <Button size="sm" variant="outline" key={i} onClick={() => moveTo(i)}>错题 {i+1}</Button>)}
         </nav>}
       </header>
+      <SubmissionHistory key={assessment?.attempted + '-' + Boolean(data?.result)} projectId={projectId} nodeId={nodeId} />
+      {stale && <VersionNotice draft={stale} />}
+      {legacy && <VersionNotice draft={legacy} legacy />}
       {error && <Alert variant="destructive"><AlertDescription>{error}
         {!data && <Button variant="outline" size="sm" onClick={() => setReload(n => n + 1)}>重新载入</Button>}
       </AlertDescription></Alert>}
@@ -403,7 +455,7 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
                 <LessonText id={`prompt-${index}`} className="font-medium" text={`${index + 1}. ${item.question}`} />
                 <RadioGroup aria-labelledby={`prompt-${index}`} disabled={busy || Boolean(data.result)}
                   value={choices[index] >= 0 ? String(choices[index]) : ''}
-                  onValueChange={value => setChoices(previous => previous.map((choice, i) => i === index ? Number(value) : choice))}>
+                  onValueChange={value => edit(choices.map((choice, i) => i === index ? Number(value) : choice), retryOnly)}>
                   {item.options.map((option, optionIndex) => {
                     const isSelected = choices[index] === optionIndex
                     const isCorrect = result?.answer_index === optionIndex
@@ -451,15 +503,14 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
           <div className="flex flex-wrap items-center gap-2">
             {missed.length > 0 && <Button onClick={() => {
               const retry = corrections(data.result!)
-              setRetryOnly(retry.indices)
-              setChoices(retry.choices)
+              edit(retry.choices, retry.indices)
               setData({ ...data, result: null })
               moveTo()
             }}>重练错题</Button>}
             {next !== undefined && next >= 0 && <Button variant={missed.length ? 'outline' : 'default'}
               onClick={() => changeSet(next)}>前往第 {next+1} 组</Button>}
             <Button variant="outline" onClick={() => {
-              setChoices(data.questions.map(() => -1))
+              edit(data.questions.map(() => -1), null)
               setData({ ...data, result: null })
               moveTo()
             }}>重做本组</Button>
@@ -484,7 +535,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
   onReadingPageChange?: (page: ReadingPageContext | null) => void
 }) {
   // Explicit jumps and the existing wrong-answer review take precedence.
-  const bookmark = 'atlas:page:' + JSON.stringify([project.id, node.id])
+  const bookmark = learnerKey('atlas:page:' + JSON.stringify([project.id, node.id]), learnerScope())
   const [index, setIndex] = useState(() => {
     if (initialPageId) return reviewIndex(lesson.pages, initialPageId)
     if (preview) return 0
@@ -648,6 +699,11 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
           <ReadingRoute pages={lesson.pages} node={node} goal={lesson.goal} status={preview ? undefined : status}
             index={safeIndex} visited={visited} onSelect={goTo} visible={activeTab === 'reading'} />
           <div className="flex min-w-0 flex-col gap-5 px-4 py-5 @lg/reader:p-7 @[80rem]/reader:px-10">
+            {!preview && identity().role === 'student' && <Badge variant="outline" className="self-start">
+              {lesson.reviewed_by_teacher
+                ? practiceCount ? '教师已发布 · 含练习' : '教师已发布 · 仅正文'
+                : lesson.source === 'scripted' ? '自动生成 · 未经教师审核' : '未经教师审核'}
+            </Badge>}
             {review?.state === 'review' && review.page === page.id && !page.placeholder && (
               <Alert className="border-amber-200 bg-amber-50 text-amber-950">
                 <AlertDescription className="space-y-2 text-amber-950">
@@ -692,6 +748,8 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
               </div>
             </Card>}
             {!closePage && canMarkExplored && <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>}
+            {!hasPractice && !preview && Boolean(project.progress[node.id]?.attempts) &&
+              <SubmissionHistory projectId={project.id} nodeId={node.id} />}
             {markError && <Alert variant="destructive"><AlertDescription>{markError}</AlertDescription></Alert>}
             <nav className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-4" aria-label="讲解分页">
               {(!closePage || preview || nextNode) && <Button variant="ghost" size="sm" onClick={onClose}>
@@ -733,6 +791,8 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
 
         {hasPractice && <TabsContent value="practice" forceMount hidden={activeTab !== 'practice'} className="mx-auto w-full min-w-0 max-w-3xl p-4 sm:p-7">
           {!practiceOpened && practiceCount === 0 && <p role="status" className="text-sm text-muted-foreground">练习题生成中…</p>}
+          {practiceOpened && practiceCount === 0 && Boolean(project.progress[node.id]?.attempts) &&
+            <SubmissionHistory projectId={project.id} nodeId={node.id} />}
           {practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
             onReady={setGeneratedPracticeCount} />}
           {practiceOpened && practiceCount > 0 && <PracticeReader projectId={project.id} nodeId={node.id} count={practiceCount} onProgress={onProgress}
