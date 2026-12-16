@@ -31,7 +31,9 @@ from .lesson_generation import EvidencePlan, TeachingConflict, generate_lesson, 
 from .lesson_queue import LessonQueue
 from .lesson_practice import feedback_for
 from .model import ROOT, ModelError, Settings, generate_project, source_window, tutor_answer
-from .lesson_status import content_status, effective_status, protected_lesson, publication_issue, quality_status
+from .lesson_status import (
+    PRACTICE_INCOMPLETE, content_status, effective_status, practice_only, protected_lesson, publication_issue, quality_status,
+)
 from .quality import has_current_score, regenerate_page, repair_degraded_pages, score_lesson
 from .schema import (
     MAX_PROJECT_REGIONS,
@@ -275,6 +277,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 }
                 if node_model.lesson:
                     node["lesson"]["status"] = effective_status(node_model.lesson)
+                    node["lesson"]["practice_only"] = practice_only(node_model.lesson)
                     node["lesson"]["publication_issue"] = publication_issue(node_model.lesson)
                     node["lesson"]["practice_count"] = len(node["lesson"].pop("practice"))
                     if not has_current_score(node_model.lesson):
@@ -579,7 +582,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # A previously assembled draft can have a W1 fallback page even when
         # the stored status says ready. It has no missing-page checkpoint.
         repair = bool(node.lesson and node.lesson.status == LessonStatus.ready)
-        if node.lesson and not repair and not settings.scripted_lessons and chapter_id is None:
+        quiz_only = practice_only(node.lesson)
+        if node.lesson and not (repair or quiz_only) and not settings.scripted_lessons and chapter_id is None:
             raise HTTPException(409, "补齐缺页需要启用脚本生成，原稿已保留。")
         ancestors = definition.ancestors(node_id)
         scope = chapter_id or next((item.id for item in reversed(ancestors) if item.level == "chapter"), region.id)
@@ -596,7 +600,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             node.source_refs = [SourceRef(material_id=materials[0].id, page=page) for page in node.source_pages]
         with ExitStack() as stack:
             generation_settings = project_settings(definition)
-            if settings.vision and row["format"] == "custom":
+            if not quiz_only and settings.vision and row["format"] == "custom":
                 pages_by_material = {
                     material.id: {ref.page for ref in node.source_refs if ref.material_id == material.id}
                     for material in materials if material.format == "pdf"
@@ -617,7 +621,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     raise HTTPException(424, f"缺少「{material.filename}」第 {pages} 页的原图。{detail}")
             neighbors = related_titles(definition, node_id)
             try:
-                if repair:
+                if quiz_only:
+                    # Older inline assembly failures stored all pages, but no practice job.
+                    # Reuse the normal independent quiz checks without touching the script.
+                    report_phase("composition")
+                    lesson = generate_lesson_practice(generation_settings, node.lesson.model_copy(deep=True),
+                                                      node.lesson.goal or node.summary)
+                    if (not lesson.practice or lesson.pages != node.lesson.pages
+                            or lesson.first_practice_revision != node.lesson.first_practice_revision):
+                        raise HTTPException(409, "补题结果无效，原课已保留。")
+                    lesson.review_flags = [f for f in lesson.review_flags
+                                           if f != PRACTICE_INCOMPLETE and not f.startswith("练习失败原因：")]
+                    lesson.status = LessonStatus.ready
+                    lesson.quality = None
+                elif repair:
                     report_phase("composition")
                     lesson = repair_degraded_pages(generation_settings, project_id, node, materials, neighbors)
                 else:
@@ -648,7 +665,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(error.status, str(error)) from error
             except ModelError as error:
                 raise HTTPException(error.status, str(error)) from error
-        if operation and not repair:
+        if operation and not (repair or quiz_only):
             for page in lesson.pages:
                 page.blocks = [block for block in page.blocks if not isinstance(block, (PredictionBlock, BinaryTraversalBlock))]
             lab = next((page for page in lesson.pages if page.stage == "interact" and not page.placeholder), None)
@@ -691,7 +708,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 updated = ProjectDefinition.model_validate(updated.model_dump())
             except ValueError as error:
                 raise HTTPException(502, "微课未通过工程校验，请重试。") from error
-            generation = (node_id, lesson) if settings.scripted_lessons and not repair else None
+            generation = (node_id, lesson) if settings.scripted_lessons and not (repair or quiz_only) else None
             if store.update_definition(project_id, latest["definition"], updated, generation=generation):
                 return lesson
         raise HTTPException(409, "工程正在被修改，请重试。")
@@ -1028,6 +1045,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "quality_total": quality.total if quality else None,
                 "quality_status": assessment_status, "content_status": content_status(node),
                 "practice_pending": bool(lesson and lesson.practice_pending),
+                "practice_only": practice_only(lesson),
             })
             if not quality:
                 continue

@@ -232,6 +232,7 @@ function NodeDocumentViewer({
   const generationLabel = reconnecting ? '本地服务暂时断开，正在恢复连接。'
     : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
     : job.state === 'queued' ? '本节已优先排队。'
+    : node.lesson?.practice_only && job.phase === 'composition' ? '正在生成并核验测验。'
     : node.lesson && job.phase === 'composition' ? '正在补全讲解并核对课件。'
     : job.phase === 'composition' && totalPages > 0 && readyPages < totalPages
       ? `正在写第 ${readyPages + 1} / ${totalPages} 页`

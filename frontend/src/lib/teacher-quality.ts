@@ -29,6 +29,7 @@ export function teacherOverview(analytics: ProjectAnalytics, nodes: KnowledgeNod
     counts[quality]++
     return {
       ...row, content_status: content, quality_status: quality,
+      practice_only: row.practice_only ?? lesson?.practice_only ?? false,
       practice_pending: row.practice_pending ?? lesson?.practice_pending ?? false,
     } satisfies NodeHeatmapItem
   })
@@ -36,5 +37,8 @@ export function teacherOverview(analytics: ProjectAnalytics, nodes: KnowledgeNod
   const missing = rows.filter(row => row.content_status === 'missing')
   const lessonAlerts = analytics.low_quality_lessons ?? []
   const pageAlerts = analytics.low_quality_pages
-  return { rows, counts, partial, missing, lessonAlerts, pageAlerts }
+  const quizOnly = partial.filter(row => row.practice_only).length
+  const pendingLabel = [`正文待补 ${partial.length - quizOnly} 节`, quizOnly && `仅补测验 ${quizOnly} 节`,
+    `待生成 ${missing.length} 节`].filter(Boolean).join(' · ')
+  return { rows, counts, partial, missing, pendingLabel, lessonAlerts, pageAlerts }
 }

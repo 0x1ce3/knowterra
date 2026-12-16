@@ -72,6 +72,15 @@ class LessonBacklogTests(TestCase):
         self.assertEqual(data["projects"][0]["review_order"], [dict(node_id="missing", action="核查缺课")])
         self.assertFalse(data["projects"][1]["review_order"])
 
+    def test_legacy_practice_failure_is_neither_a_page_issue_nor_deferred_practice(self):
+        self.save(node("quiz", lesson=lesson(source="scripted", status="partial",
+                                              review_flags=["练习生成未完成，已保留全部讲解。"])))
+        data = audit(self.db)
+        self.assertEqual(data["totals"]["practice_only"], 1)
+        self.assertEqual(data["totals"]["affected_pages"], 0)
+        self.assertEqual(data["totals"]["practice_pending"], 0)
+        self.assertEqual(data["projects"][0]["review_order"][0]["action"], "仅补测验")
+
     def test_failed_job_reasons_are_redacted_and_separate_from_page_issues(self):
         self.save(node("a", lesson=lesson(practice_pending=True)), node("b"),
                   jobs=[("a#practice", "secret1 组装校验失败", 422), ("b", "鉴权失败 secret2", 502),

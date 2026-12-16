@@ -171,6 +171,7 @@ export interface KnowledgeNode {
     generation_stats?: { withheld_pages?: number }
     publication_issue?: string | null
     practice_pending?: boolean
+    practice_only?: boolean
     goal?: string | null
     status?: LessonStatus
     source?: LessonSource
@@ -208,6 +209,7 @@ export interface NodeHeatmapItem {
   content_status?: ContentStatus
   quality_status?: QualityStatus
   practice_pending?: boolean
+  practice_only?: boolean
   first_pass_count?: number
   corrected_count?: number
   transfer_count?: number

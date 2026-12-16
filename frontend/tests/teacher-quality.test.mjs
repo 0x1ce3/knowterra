@@ -65,3 +65,11 @@ test('older projects retain readable static blocks and detect partial pages even
   assert.equal(summary.rows.at(-1).practice_pending, true)
   assert.equal(summary.rows[0].content_status, 'ready')
 })
+
+test('inline assessment failure is separate from both missing pages and deferred practice', () => {
+  const mixed = teacherOverview(report([{ ...ready, content_status: 'partial', practice_only: true },
+    { ...ready, content_status: 'partial' }, { ...ready, practice_pending: true }]), [])
+  assert.equal(mixed.pendingLabel, '正文待补 1 节 · 仅补测验 1 节 · 待生成 0 节')
+  assert.equal(mixed.partial.length, 2)
+  assert.equal(mixed.rows[2].practice_only, false)
+})

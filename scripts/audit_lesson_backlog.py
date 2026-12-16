@@ -11,20 +11,21 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from knowterra.lesson_status import content_status, protected_lesson, quality_status
+from knowterra.lesson_status import content_status, practice_only, protected_lesson, quality_status
 from knowterra.schema import ProjectDefinition
 from knowterra.study_route import teaching_nodes
 from knowterra.teaching import can_teach
 
 
 # Order is for a human reviewing one project, not a replacement generation queue.
-PRIORITIES = ("核对推理", "补开场", "核查缺课", "补占位", "核对降级", "核查整节")
+PRIORITIES = ("核对推理", "补开场", "核查缺课", "补占位", "核对降级", "仅补测验", "核查整节")
 COUNTS = {
-    "nodes": "节点", "teachable": "可学", "ready": "正文就绪", "partial": "待补",
+    "nodes": "节点", "teachable": "可学", "ready": "就绪", "partial": "待补",
     "missing": "缺课", "legacy": "旧块", "reference": "资料", "container": "目录",
     "review": "归属待核", "placeholder_pages": "占位页", "hook_placeholders": "占位开场",
     "degraded_pages": "降级页", "withheld_pages": "推理待核记录", "affected_pages": "去重问题页",
     "practice_pending": "待组题", "pending_with_error": "其中组题失败", "failed_jobs": "全部失败任务",
+    "practice_only": "待补中仅缺测验",
 }
 
 
@@ -82,6 +83,7 @@ def _inspect(project, failures):
         counts["legacy"] += int(legacy)
         if not can_teach(node):
             continue
+        counts["practice_only"] += int(practice_only(lesson))
         counts["practice_pending"] += int(pending)
         counts["pending_with_error"] += int(pending and node.id in practice_errors)
         counts["withheld_pages"] += withheld
@@ -115,7 +117,7 @@ def _inspect(project, failures):
         elif withheld and not any("withheld" in page["flags"] for page in row["pages"]):
             plan.append(dict(node_id=node.id, action="核对推理"))
         elif state == "partial" and not row["pages"]:
-            plan.append(dict(node_id=node.id, action="核查整节"))
+            plan.append(dict(node_id=node.id, action="仅补测验" if practice_only(lesson) else "核查整节"))
     plan.sort(key=lambda item: PRIORITIES.index(item["action"]))
     return dict(counts=counts, nodes=nodes, failed_jobs=failures, review_order=plan)
 
@@ -157,7 +159,7 @@ def markdown(data):
     lines = [
         "# 知洲 · 旧课补全预览", "",
         "只读本地快照，未调用模型、入队或改课。按课程列出建议核对顺序，同优先级按学习路线排序。已审核或发布的课只在副本核查。", "",
-        "旧块计入正文就绪。资料、目录和归属待核不计入可学。待组题单列，失败任务仅含库中仍保留的错误，缺表显示 —。", "",
+        "旧块计入就绪。待补含旧版组题失败的微课，标为仅补测验。资料、目录和归属待核不计入可学。待组题单列，失败任务仅含库中仍保留的错误，缺表显示 —。", "",
         "占位和降级可重叠，问题页按工程、节点、页 ID 去重。推理待核记录取生成统计，可能涉及已合并的草稿，不能与问题页相加。", "",
     ]
     for keys in (list(COUNTS)[:9], list(COUNTS)[9:]):

@@ -629,11 +629,11 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
       {(lesson.status === 'partial' || lesson.status === 'failed') && (
         <Alert variant={lesson.status === 'failed' ? 'destructive' : 'default'}>
           <AlertDescription className="flex flex-wrap items-center gap-2">
-            {lesson.status === 'partial' ? '本节部分内容待完善，其余讲解可正常阅读。' : '本节微课未能生成。'}
+            {lesson.practice_only ? '测验组装未通过，原讲解可正常阅读。' : lesson.status === 'partial' ? '本节部分内容待完善，其余讲解可正常阅读。' : '本节微课未能生成。'}
             {lesson.status === 'partial' && pendingPages.length > 0 &&
               <span>待补页码 {pendingPages.join('、')}</span>}
             {onRetry && !lesson.published_at && !lesson.reviewed_by_teacher && <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>
-              {lesson.status === 'partial' ? '补全待完善页' : '重试生成'}
+              {lesson.practice_only ? '仅补测验' : lesson.status === 'partial' ? '补全待完善页' : '重试生成'}
             </Button>}
           </AlertDescription>
         </Alert>

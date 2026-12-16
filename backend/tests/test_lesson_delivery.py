@@ -11,8 +11,9 @@ from fastapi.testclient import TestClient
 
 from knowterra.lesson_generation import generate_lesson
 from knowterra.main import create_app
-from knowterra.model import Settings
-from knowterra.schema import LessonQuality, ProjectDefinition, QUALITY_DIMENSIONS
+from knowterra.model import ModelError, Settings
+from knowterra.lesson_status import PRACTICE_INCOMPLETE, practice_only
+from knowterra.schema import LessonQuality, LessonQuestion, LessonStatus, ProjectDefinition, QUALITY_DIMENSIONS
 from knowterra.store import Store
 from test_maas_routing_and_cache import _make_mock_responder, _sample_material, _sample_node
 
@@ -153,4 +154,42 @@ class LessonDeliveryTests(TestCase):
             self.assertEqual(job["state"], "failed")
             self.audit.assert_called_once()
         self.assertEqual(self.stored(), old)
+        self.full.assert_not_called()
+
+    def test_inline_quiz_retry_is_atomic_and_never_rewrites_pages(self):
+        self.lesson.status = LessonStatus.partial
+        self.lesson.practice_pending = False
+        self.lesson.review_flags = [PRACTICE_INCOMPLETE, "练习失败原因：迁移测验未通过组装校验。"]
+        self.assertFalse(practice_only(self.lesson))  # A degraded page still needs attention.
+        self.target.degraded = False
+        self.target.review_flags = []
+        self.assertTrue(practice_only(self.lesson))
+        self.start()
+        old = self.stored()
+        self.assertTrue(self.client.get(self.project + "/analytics").json()["node_heatmap"][0]["practice_only"])
+        self.assertIn("测验", self.client.post(self.base + "/lesson/publish").json()["detail"])
+        changed = old.model_copy(deep=True)
+        changed.practice = [[LessonQuestion(
+            question="窗口为 4 且门限为 4，按本例再经过一轮无丢包传输后窗口是多少？",
+            options=["5", "8"], answer_index=0, explanation="窗口等于门限，按本例改为每轮加一。",
+            feedback=["正确，已经进入拥塞避免阶段。", "这里已达到门限，不能继续翻倍。"],
+            review_page=self.target.id,
+        )]]
+        invalid = changed.model_copy(deep=True)
+        invalid.pages[0].title = "这不应写入"
+        with patch("knowterra.main.generate_lesson_practice", side_effect=[
+                ModelError("核题失败"), invalid, changed]) as provider:
+            for code in (502, 409, 200):
+                self.assertEqual(self.client.post(self.base + "/lesson").status_code, code)
+                if code != 200:
+                    self.assertEqual(self.stored(), old)
+            self.assertEqual(self.client.post(self.base + "/lesson").status_code, 200)
+            self.assertEqual(provider.call_count, 3)
+        new = self.stored()
+        self.assertEqual(new.status, "ready")
+        self.assertEqual(new.pages, old.pages)
+        self.assertEqual(new.first_practice_revision, old.first_practice_revision)
+        self.assertEqual(new.practice, changed.practice)
+        self.assertNotIn(PRACTICE_INCOMPLETE, new.review_flags)
+        self.writer.assert_not_called()
         self.full.assert_not_called()

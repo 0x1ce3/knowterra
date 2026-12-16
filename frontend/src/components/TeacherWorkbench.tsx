@@ -118,7 +118,7 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
               <div className="font-medium wrap-anywhere">{row.title}</div>
               <div className="mt-1 flex flex-wrap gap-1">
                 <Badge variant="outline">{levelLabels[row.level]}</Badge>
-                {row.content_status === 'partial' && <Badge variant="outline" className="text-amber-800">正文待补</Badge>}
+                {row.content_status === 'partial' && <Badge variant="outline" className="text-amber-800">{row.practice_only ? '仅补测验' : '正文待补'}</Badge>}
                 {row.practice_pending && <Badge variant="secondary">待组题</Badge>}
               </div>
             </TableCell>
@@ -164,12 +164,12 @@ function Signals({ data, overview, onInspect, onOpen, generated, firstPending }:
   const statusByNode = new Map(rows.map(row => [row.node_id, row.quality_status]))
   return <div className="grid min-w-0 gap-3 md:grid-cols-2">
     <Card className="min-w-0 py-4"><CardContent className="space-y-3 px-4">
-      <h3 className="font-semibold">正文待补 {partial.length} 节 · 待生成 {missing.length} 节</h3>
+      <h3 className="font-semibold">{overview.pendingLabel}</h3>
       {[...partial, ...missing].map(row => <div key={row.node_id}
         className="flex flex-wrap items-center gap-2 border-t pt-2 text-sm">
         <span className="min-w-0 flex-1 wrap-anywhere">{row.title}</span>
         {row.content_status === 'partial' && generated.has(row.node_id)
-          ? <Button variant="outline" size="sm" onClick={() => onOpen(row.node_id, firstPending.get(row.node_id))}>查看待补内容</Button>
+          ? <Button variant="outline" size="sm" onClick={() => onOpen(row.node_id, firstPending.get(row.node_id))}>{row.practice_only ? '查看待补测验' : '查看待补内容'}</Button>
           : <Badge variant="outline">{row.content_status === 'partial' ? '正文待补' : '待生成'}</Badge>}
       </div>)}
       <h3 className="font-semibold">五维评分预警</h3>
@@ -281,7 +281,7 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
       <Publication reviewed={Boolean(lesson.reviewed_by_teacher)} />
       {lesson.published_at && lesson.reviewed_by_teacher && <time dateTime={lesson.published_at}
         className="text-xs text-muted-foreground">发布于 {new Date(lesson.published_at).toLocaleString('zh-CN')}</time>}
-      {!withheld && partial && <Badge variant="outline">正文待补</Badge>}
+      {!withheld && partial && <Badge variant="outline">{lesson.practice_only ? '仅补测验' : '正文待补'}</Badge>}
       {withheld > 0 && <Badge variant="outline">{withheld} 页推理待核对</Badge>}
       {lesson.practice_pending && <Badge variant="secondary">待组题</Badge>}
       <Button size="sm" disabled={partial || Boolean(busy) || Boolean(lesson.reviewed_by_teacher)} onClick={() => onPublish(nodeId)}>
@@ -294,7 +294,7 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
       </Badge>}</h3>
       {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
         : !quality ? <p role="status" className="text-sm text-muted-foreground">
-            {polling ? '正在获取五维评分…' : partial ? '请先补全正文。' : '暂无可用的五维评分。'}
+            {polling ? '正在获取五维评分…' : lesson.practice_only ? '请先补全测验。' : partial ? '请先补全正文。' : '暂无可用的五维评分。'}
           </p> : <>
             <ChartContainer config={qualityChart} className="h-48 w-full min-w-0" aria-label="五维得分对比">
               <BarChart layout="vertical" data={scoreData} margin={{ right: 12 }} accessibilityLayer>
@@ -446,7 +446,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
             { label: '全班平均探索率', value: percent(avgExplored) + '%', sub: `共 ${rows.length} 个知识节点`, accent: 'border-l-blue-600' },
             { label: '全班平均掌握率', value: percent(avgMastered) + '%', sub: '含测验通过统计', accent: 'border-l-emerald-600' },
             { label: '五维已评分', value: overview && rows.length ? overview.counts.scored + '/' + rows.length : '—',
-              sub: overview && '正文待补 ' + overview.partial.length + ' 节 · 待生成 ' + overview.missing.length + ' 节', accent: 'border-l-amber-500' },
+              sub: overview?.pendingLabel, accent: 'border-l-amber-500' },
           ].map(kpi => (
             <Card key={kpi.label} className={`min-w-0 gap-1 border-slate-200/80 border-l-4 bg-white px-3 py-2.5 shadow-xs ${kpi.accent}`}>
               <p className="text-xs font-medium text-muted-foreground wrap-anywhere">{kpi.label}</p>

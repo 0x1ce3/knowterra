@@ -213,7 +213,7 @@ class TeacherWorkbenchTests(unittest.TestCase):
             "node_id": "tcp", "title": "拥塞控制", "level": "leaf",
             "explored_count": 2, "mastered_count": 1, "explored_rate": 0.5, "mastered_rate": 0.25,
             "avg_attempts": 1.0, "wrong_count": 10, "quality_total": 20,
-            "content_status": "ready", "quality_status": "scored", "practice_pending": False,
+            "content_status": "ready", "quality_status": "scored", "practice_pending": False, "practice_only": False,
             "reviewed_by_teacher": True, "published_at": published["published_at"],
         })
         self.assertEqual(data["node_heatmap"][-1]["avg_attempts"], 0.0)
