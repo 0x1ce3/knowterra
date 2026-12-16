@@ -102,7 +102,8 @@ function NodeDocumentViewer({
     : requested || (project.format === 'custom' && node.blocks.length === 0))
   const preparing = shouldPrepare && job.state !== 'failed'
   const previewPages = job.state === 'running' ? job.preview_pages ?? [] : []
-  const preview = previewPages.length > 0
+  // A retry keeps the saved reading position and pages until the server accepts the repair.
+  const preview = !node.lesson && previewPages.length > 0
   const lesson = preview ? { pages: previewPages, practice_count: 0 } : node.lesson
   const hasContent = Boolean(lesson)
   const handleReadingPage = useCallback((page: ReadingPageContext | null) => {
@@ -154,6 +155,10 @@ function NodeDocumentViewer({
         connectionFailures = 0
         setReconnecting(false)
         if (next.state === 'ready' && next.project) {
+          if (next.error && node.lesson) {
+            setJob({ state: 'failed', error: next.error })
+            return
+          }
           setJob(next)
           setRegenerating(false)
           onLessonCreated(next.project, node.id)
@@ -227,6 +232,7 @@ function NodeDocumentViewer({
   const generationLabel = reconnecting ? '本地服务暂时断开，正在恢复连接。'
     : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
     : job.state === 'queued' ? '本节已优先排队。'
+    : node.lesson && job.phase === 'composition' ? '正在补全讲解并核对课件。'
     : job.phase === 'composition' && totalPages > 0 && readyPages < totalPages
       ? `正在写第 ${readyPages + 1} / ${totalPages} 页`
       : generationStatus[job.phase ?? 'composition']

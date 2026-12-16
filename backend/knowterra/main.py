@@ -31,7 +31,8 @@ from .lesson_generation import EvidencePlan, TeachingConflict, generate_lesson, 
 from .lesson_queue import LessonQueue
 from .lesson_practice import feedback_for
 from .model import ROOT, ModelError, Settings, generate_project, source_window, tutor_answer
-from .quality import has_current_score, regenerate_page, score_lesson
+from .lesson_status import content_status, effective_status, protected_lesson, publication_issue, quality_status
+from .quality import has_current_score, regenerate_page, repair_degraded_pages, score_lesson
 from .schema import (
     MAX_PROJECT_REGIONS,
     BinaryTraversalBlock,
@@ -225,13 +226,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Only explicit import overrides are pinned. Existing projects follow the service default.
         return replace(settings, model=definition.generation_model) if definition.generation_model else settings
 
-    def publication_issue(lesson):
-        if lesson.generation_stats.withheld_pages:
-            return "本节仍有正文推理待核对，请先重新生成。"
-        if lesson.status != LessonStatus.ready or any(page.placeholder or page.degraded for page in lesson.pages):
-            return "本节尚未完整生成，请先补全讲解。"
-        return None
-
     def project_payload(row, learner_id: str = "default"):
         definition = definition_of(row)
         materials = store.list_materials(row["id"])
@@ -280,6 +274,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "revision": sha256(json.dumps(binding, ensure_ascii=False).encode()).hexdigest(),
                 }
                 if node_model.lesson:
+                    node["lesson"]["status"] = effective_status(node_model.lesson)
                     node["lesson"]["publication_issue"] = publication_issue(node_model.lesson)
                     node["lesson"]["practice_count"] = len(node["lesson"].pop("practice"))
                     if not has_current_score(node_model.lesson):
@@ -579,9 +574,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = get_project_row(project_id)
         definition = definition_of(row)
         node, region = get_node(definition, node_id)
-        if is_ready(node) or (node.lesson and (node.lesson.published_at or node.lesson.reviewed_by_teacher
-                                            or (not settings.scripted_lessons and chapter_id is None))):
+        if is_ready(node) or protected_lesson(node.lesson):
             return
+        # A previously assembled draft can have a W1 fallback page even when
+        # the stored status says ready. It has no missing-page checkpoint.
+        repair = bool(node.lesson and node.lesson.status == LessonStatus.ready)
+        if node.lesson and not repair and not settings.scripted_lessons and chapter_id is None:
+            raise HTTPException(409, "补齐缺页需要启用脚本生成，原稿已保留。")
         ancestors = definition.ancestors(node_id)
         scope = chapter_id or next((item.id for item in reversed(ancestors) if item.level == "chapter"), region.id)
         try:
@@ -618,19 +617,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     raise HTTPException(424, f"缺少「{material.filename}」第 {pages} 页的原图。{detail}")
             neighbors = related_titles(definition, node_id)
             try:
-                lesson = generate_lesson(
-                    generation_settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
-                    separate_practice=operation is not None or settings.scripted_lessons,
-                    on_page_ready=report_page, chapter_context={"chapter_glossary": glossary} if glossary else None,
-                    hierarchy_context={
-                        "level": node.level,
-                        "ancestors": [ancestor.title for ancestor in ancestors],
-                        "direct_children": [child.title for child in definition.direct_children(node_id)],
-                    },
-                    neighbor_claims={candidate.id: candidate.lesson.goal for group in definition.regions
-                                     for candidate in group.nodes if candidate.id in neighbors
-                                     and candidate.lesson and candidate.lesson.goal},
-                )
+                if repair:
+                    report_phase("composition")
+                    lesson = repair_degraded_pages(generation_settings, project_id, node, materials, neighbors)
+                else:
+                    lesson = generate_lesson(
+                        generation_settings, project_id, node, materials, neighbors, evidence_store=store, report_phase=report_phase,
+                        separate_practice=operation is not None or settings.scripted_lessons,
+                        on_page_ready=report_page,
+                        chapter_context={"chapter_glossary": glossary} if glossary else None,
+                        hierarchy_context={
+                            "level": node.level,
+                            "ancestors": [ancestor.title for ancestor in ancestors],
+                            "direct_children": [child.title for child in definition.direct_children(node_id)],
+                        },
+                        neighbor_claims={candidate.id: candidate.lesson.goal for group in definition.regions
+                                         for candidate in group.nodes if candidate.id in neighbors
+                                         and candidate.lesson and candidate.lesson.goal},
+                    )
             except TeachingConflict as error:
                 # A rejected plan has no safe preview. Persist the stop across prefetch/restart.
                 latest = get_project_row(project_id)
@@ -644,7 +648,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(error.status, str(error)) from error
             except ModelError as error:
                 raise HTTPException(error.status, str(error)) from error
-        if operation:
+        if operation and not repair:
             for page in lesson.pages:
                 page.blocks = [block for block in page.blocks if not isinstance(block, (PredictionBlock, BinaryTraversalBlock))]
             lab = next((page for page in lesson.pages if page.stage == "interact" and not page.placeholder), None)
@@ -658,27 +662,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             current_lesson = target.lesson.model_dump_json() if target.lesson else None
             if current_lesson != previous_lesson or (node.title, node.summary, node.anchor) != (target.title, target.summary, target.anchor) or (
                     target.source_refs and node.source_refs != target.source_refs):
-                return
-            if target.lesson and target.lesson.generation_stats.withheld_pages:
+                if previous_lesson is None:
+                    return
+                raise HTTPException(409, "补页期间原稿已更新，请刷新后重试。")
+            if target.lesson and (target.lesson.generation_stats.withheld_pages
+                                  or any(p.degraded or p.placeholder for p in target.lesson.pages)):
                 # A legacy or invalidated checkpoint may have forced a fresh script.
                 # Never replace healthy or teacher-edited pages with that new draft.
                 proposed = {page.id: page for page in lesson.pages}
-                if any(proposed.get(page.id) != page for page in target.lesson.pages if not page.placeholder):
+                if any(proposed.get(page.id) != page for page in target.lesson.pages
+                       if not page.placeholder and not page.degraded):
                     store.record_generation(project_id, node_id, lesson)
                     raise HTTPException(409, "原讲解已变化，未覆盖已通过的页面。")
-            if target.lesson and lesson.status == LessonStatus.partial:
-                previous_pages = sum(not page.placeholder for page in target.lesson.pages)
-                candidate_pages = sum(not page.placeholder for page in lesson.pages)
-                if target.lesson.published_at or target.lesson.reviewed_by_teacher or candidate_pages <= previous_pages:
+            if target.lesson and target.lesson.practice and (
+                target.lesson.practice != lesson.practice
+                or target.lesson.first_practice_revision != lesson.first_practice_revision
+            ):
+                raise HTTPException(409, "补页会更换原测验，未覆盖已学版本。")
+            if target.lesson and effective_status(lesson) != LessonStatus.ready:
+                previous_pages = sum(not page.placeholder and not page.degraded for page in target.lesson.pages)
+                candidate_pages = sum(not page.placeholder and not page.degraded for page in lesson.pages)
+                if candidate_pages <= previous_pages:
                     store.record_generation(project_id, node_id, lesson)
-                    return
+                    raise HTTPException(409, "本次未新增通过核验的页面，已保留原稿。")
             target.source_refs = node.source_refs
             target.lesson = lesson
             try:
                 updated = ProjectDefinition.model_validate(updated.model_dump())
             except ValueError as error:
                 raise HTTPException(502, "微课未通过工程校验，请重试。") from error
-            generation = (node_id, lesson) if settings.scripted_lessons else None
+            generation = (node_id, lesson) if settings.scripted_lessons and not repair else None
             if store.update_definition(project_id, latest["definition"], updated, generation=generation):
                 return lesson
         raise HTTPException(409, "工程正在被修改，请重试。")
@@ -766,7 +779,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
         if (node.lesson is None or node.lesson.source != "scripted" or not settings.scripted_lessons
-                or has_current_score(node.lesson) or node.lesson.status != LessonStatus.ready):
+                or has_current_score(node.lesson) or effective_status(node.lesson) != LessonStatus.ready):
             return
         original = node.lesson.model_dump_json()
         try:
@@ -831,8 +844,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             job.outcome = "preserved"
             return
         job.cache_hit = completed.generation_stats.cache_hit
-        job.outcome = "degraded" if completed.generation_stats.degraded_pages else completed.status.value
-        if settings.scripted_lessons:
+        job.outcome = "degraded" if any(p.degraded for p in completed.pages) else effective_status(completed).value
+        if settings.scripted_lessons and effective_status(completed) == LessonStatus.ready:
             schedule_quality(project_id, node_id)
 
     lesson_queue = LessonQueue(prepare_queued_lesson, store)
@@ -885,12 +898,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/projects/{project_id}/chapters/{chapter_id}/orchestrate", status_code=202)
     async def orchestrate_chapter(project_id: str, chapter_id: str):
         nodes = resolve_chapter(project_id, chapter_id)
-        skipped = [node.id for node in nodes if is_ready(node)]
-        pending = [(project_id, node.id) for node in nodes if not is_ready(node)]
+        skipped = [node.id for node in nodes if content_status(node) == "ready"]
+        protected = [n.id for n in nodes if n.id not in skipped and protected_lesson(n.lesson)]
+        pending = [(project_id, n.id) for n in nodes if n.id not in skipped and n.id not in protected]
         if pending and not settings.configured:
             raise HTTPException(503, "请先配置模型，再生成微课。")
         queued = lesson_queue.enqueue_chapter(pending, chapter_id) if pending else []
         return {"chapter_id": chapter_id, "ordered_nodes": [node.id for node in nodes],
+                **({"skipped_protected": protected} if protected else {}),
                 "skipped_ready": skipped, "queued_nodes": [node_id for _, node_id in queued]}
 
     @app.get("/api/projects/{project_id}/chapters/{chapter_id}/orchestrate")
@@ -900,7 +915,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         statuses = []
         for node in nodes:
             job = lesson_queue.jobs.get((project_id, node.id))
-            if is_ready(node):
+            if content_status(node) == "ready":
                 state = "ready"
             elif job and job.state in {"queued", "running", "failed"}:
                 state = job.state
@@ -908,7 +923,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 state = "pending"
             summary[state] += 1
             statuses.append({"node_id": node.id, "title": node.title, "state": state,
-                             "lesson_status": node.lesson.status if node.lesson else None,
+                             "lesson_status": effective_status(node.lesson) if node.lesson else None,
+                             "content_status": content_status(node),
                              "error": job.error if job and state == "failed" else None})
         return {"chapter_id": chapter_id, "nodes": statuses, "summary": summary,
                 "chapter_glossary": chapter_glossary(nodes),
@@ -921,9 +937,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return experiment_job(project_id, node_id, request=True, retry=retry, learner_id=learner_id)
         row = get_project_row(project_id)
         node, _ = get_node(definition_of(row), node_id)
-        partial = node.lesson is not None and node.lesson.status != LessonStatus.ready
-        if node.lesson and (not retry or not partial or node.lesson.published_at or node.lesson.reviewed_by_teacher):
-            return {"state": "ready", "error": None, "lesson_status": node.lesson.status}
+        partial = node.lesson is not None and effective_status(node.lesson) != LessonStatus.ready
+        if node.lesson and (not retry or not partial or protected_lesson(node.lesson)):
+            return {"state": "ready", "error": None, "lesson_status": effective_status(node.lesson)}
         if not settings.configured:
             raise HTTPException(503, "请先配置模型，再生成微课。")
         return lesson_queue.request((project_id, node_id), retry=retry, partial=partial).payload()
@@ -945,7 +961,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         node, _ = get_node(definition_of(row), node_id)
         if node.lesson:
             return {"state": "ready", "error": job.error if job and job.state == "failed" else None,
-                    "lesson_status": node.lesson.status, "project": project_payload(row, learner_id)}
+                    "lesson_status": effective_status(node.lesson), "project": project_payload(row, learner_id)}
         return job.payload() if job else {"state": "idle", "error": None}
 
     def experiment_job(project_id: str, node_id: str, *, request: bool = False, retry: bool = False,
@@ -983,12 +999,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         by_node = defaultdict(list)
         for (key, _), (summary, _) in store.assessments(project_id, {k: n.lesson for k, n in nodes.items()}).items():
             by_node[key].append(summary)
-        heatmap, low_quality_pages = [], []
+        heatmap, low_quality_pages, low_quality_lessons = [], [], []
         for node in nodes.values():
             progress = progress_by_node.get(node.id, {})
             explored, mastered = progress.get("explored", 0), progress.get("mastered", 0)
             lesson = node.lesson
-            quality = lesson.quality if lesson else None
+            assessment_status = quality_status(lesson)
+            quality = lesson.quality if assessment_status in {"scored", "incomplete"} else None
             assessment = {}
             if tracks_transfer(lesson):
                 summaries = by_node[node.id]
@@ -1009,6 +1026,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "reviewed_by_teacher": lesson.reviewed_by_teacher if lesson else False,
                 "published_at": lesson.published_at if lesson else None,
                 "quality_total": quality.total if quality else None,
+                "quality_status": assessment_status, "content_status": content_status(node),
+                "practice_pending": bool(lesson and lesson.practice_pending),
             })
             if not quality:
                 continue
@@ -1016,7 +1035,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             listed = [page for page in lesson.pages if page.id in weak_pages]
             if not listed and quality.total is not None and quality.total < 20:
                 # The score flags the lesson as a whole when no valid page was identified.
-                listed = lesson.pages
+                low_quality_lessons.append({
+                    "node_id": node.id, "node_title": node.title,
+                    "quality_total": quality.total, "reason": quality.reason,
+                })
             low_quality_pages.extend({
                 "node_id": node.id, "node_title": node.title, "page_id": page.id,
                 "quality_total": quality.total, "reason": quality.reason,
@@ -1025,6 +1047,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "project_id": project_id, "learner_count": learner_count, "node_heatmap": heatmap,
             "low_quality_pages": low_quality_pages,
+            "low_quality_lessons": sorted(low_quality_lessons, key=lambda item: item["quality_total"]),
             "top_misconceptions": [
                 {**mistake, "node_title": nodes[mistake["node_id"]].title}
                 for mistake in mistakes if mistake["node_id"] in nodes
@@ -1055,11 +1078,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         node, _ = get_node(definition_of(row), node_id)
         if node.lesson is None:
             raise HTTPException(404, "这个节点还没有生成讲解。")
-        if (not has_current_score(node.lesson) and node.lesson.status == LessonStatus.ready and settings.configured
+        assessment_status = quality_status(node.lesson)
+        if (assessment_status in {"unscored", "stale"} and is_ready(node) and settings.configured
                 and settings.scripted_lessons and node.lesson.source == "scripted"):
             schedule_quality(project_id, node_id)
-        return {"status": node.lesson.status, "source": node.lesson.source,
-                "quality": node.lesson.quality if has_current_score(node.lesson) else None,
+        return {"status": effective_status(node.lesson), "source": node.lesson.source,
+                "content_status": content_status(node), "quality_status": assessment_status,
+                "quality": node.lesson.quality if assessment_status in {"scored", "incomplete"} else None,
                 "review_flags": node.lesson.review_flags}
 
     @app.post("/api/projects/{project_id}/nodes/{node_id}/lesson/pages/{page_id}/regenerate")

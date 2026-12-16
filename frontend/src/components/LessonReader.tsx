@@ -608,6 +608,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
     requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }))
   }
 
+  const pendingPages = lesson.pages.flatMap((item, i) => item.degraded || item.placeholder ? [i + 1] : [])
   const hasNext = safeIndex + 1 < lesson.pages.length
   const closePage = page && !page.placeholder && resolvePageKind(page) === 'close'
   const nextNode = closePage ? continuation(project,node.id,page.next_node_id) : undefined
@@ -629,8 +630,10 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
         <Alert variant={lesson.status === 'failed' ? 'destructive' : 'default'}>
           <AlertDescription className="flex flex-wrap items-center gap-2">
             {lesson.status === 'partial' ? '本节部分内容待完善，其余讲解可正常阅读。' : '本节微课未能生成。'}
-            {onRetry && <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>
-              {lesson.status === 'partial' ? '重新生成完整版' : '重试生成'}
+            {lesson.status === 'partial' && pendingPages.length > 0 &&
+              <span>待补页码 {pendingPages.join('、')}</span>}
+            {onRetry && !lesson.published_at && !lesson.reviewed_by_teacher && <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>
+              {lesson.status === 'partial' ? '补全待完善页' : '重试生成'}
             </Button>}
           </AlertDescription>
         </Alert>
