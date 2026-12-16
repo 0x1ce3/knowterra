@@ -16,6 +16,8 @@ from .traversal_course import (
 )
 from .tree_course import TREE_ID, TREE_MATERIAL_ID, TREE_PAGES, tree_project
 from .atlas_recipes import project_world
+from .publication import delivery_definition, initialize_publications, save_publication
+from .submissions import group_version, initialize_submissions, locked_project, receipt_for, write_receipt
 from .schema import CitationRef, Lesson, ProjectDefinition, SourcePage
 
 
@@ -146,15 +148,44 @@ class _PostgresConnection:
                 self.execute(statement)
 
 
-def _decode_attempt(raw: str):
-    try:
-        result = json.loads(raw)
-    except (TypeError, ValueError):
-        return 0, []
-    if isinstance(result, dict):
-        answers = result.get("answers")
-        return result.get("revision") or 0, answers if isinstance(answers, list) else []
-    return 0, result if isinstance(result, list) else []
+def _attempts(db, project_id, *, learner_id=None, node_id=None, set_index=None, newest_first=True):
+    """Read existing rows without changing their bytes or guessing original questions."""
+    filters = [("project_id", project_id), ("learner_id", learner_id), ("node_id", node_id), ("set_index", set_index)]
+    where = " AND ".join(f"a.{column}=?" for column, value in filters if value is not None)
+    rows = db.execute(
+        f"""SELECT a.node_id, a.learner_id, a.set_index, a.result, b.version AS baseline
+            FROM lesson_attempts a LEFT JOIN legacy_practice_versions b
+            ON b.project_id=a.project_id AND b.node_id=a.node_id AND b.set_index=a.set_index
+            WHERE {where} ORDER BY a.rowid {"DESC" if newest_first else "ASC"}""",
+        tuple(value for _, value in filters if value is not None),
+    )
+    for row in rows:
+        try:
+            data = json.loads(row["result"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, list):
+            data = {"answers": data}
+        if isinstance(data, dict) and isinstance(data.get("answers"), list):
+            yield {
+                "node_id": row["node_id"], "learner_id": row["learner_id"], "set_index": row["set_index"],
+                "revision": data.get("revision") or 0, "answers": data["answers"],
+                "version": data.get("version") or row["baseline"], "submission_id": data.get("submission_id"),
+            }
+
+
+def _matches_group(attempt, lesson, cache):
+    index = attempt["set_index"]
+    if not lesson or not 0 <= index < len(lesson.practice):
+        return False
+    if attempt["revision"] != (lesson.first_practice_revision if index == 0 else 0):
+        return False
+    if not attempt["version"]:
+        return True  # Legacy fixture or external import with revision only.
+    key = attempt["node_id"], index
+    if key not in cache:
+        cache[key] = group_version(lesson, index)
+    return attempt["version"] == cache[key]
 
 
 def tracks_transfer(lesson):
@@ -196,23 +227,14 @@ def _assessment(lesson, groups):
 def _assessments(db, project_id, lessons, learner_id=None):
     if not lessons:
         return {}
-    where = "project_id = ?"
-    args = [project_id]
-    if learner_id is not None:
-        where += " AND learner_id = ?"
-        args.append(learner_id)
-    if len(lessons) == 1:
-        where += " AND node_id = ?"
-        args.append(next(iter(lessons)))
-    histories = {}
-    for row in db.execute(f"SELECT node_id, learner_id, set_index, result FROM lesson_attempts WHERE {where} ORDER BY rowid", tuple(args)):
+    node_id = next(iter(lessons)) if len(lessons) == 1 else None
+    histories, versions = {}, {}
+    for row in _attempts(db, project_id, node_id=node_id, learner_id=learner_id, newest_first=False):
         node, learner, index = row["node_id"], row["learner_id"], row["set_index"]
         lesson = lessons.get(node)
-        if not lesson or not 0 <= index < len(lesson.practice):
+        if not _matches_group(row, lesson, versions):
             continue
-        revision, answers = _decode_attempt(row["result"])
-        if revision != (lesson.first_practice_revision if index == 0 else 0):
-            continue
+        answers = row["answers"]
         if len(answers) != len(lesson.practice[index]) or not all(
                 isinstance(a, dict) and isinstance(a.get("correct"), bool) for a in answers):
             continue
@@ -416,6 +438,8 @@ class Store:
                 db.execute("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS learner_id TEXT NOT NULL DEFAULT 'default'")
             db.execute("""CREATE INDEX IF NOT EXISTS lesson_attempts_by_learner
                           ON lesson_attempts(project_id, learner_id, node_id, set_index)""")
+            initialize_publications(db)
+            initialize_submissions(db)
             example = _builtin_project(example_project())
             seeded = self._insert_project(
                 db,
@@ -642,9 +666,22 @@ class Store:
             result = db.execute("DELETE FROM projects WHERE id = ? AND format != 'example'", (project_id,))
             return result.rowcount == 1
 
-    def list_projects(self):
+    def delete_empty_class_project(self, project_id: str) -> bool:
+        # Serialize against submissions and class activity. Do not cancel jobs or
+        # touch assets until we know there are no dependent learning records.
         with self.connection() as db:
-            rows = db.execute("""
+            locked_project(db, project_id, self.backend)
+            for table in ("progress", "learner_progress", "lesson_attempts", "submission_receipts",
+                          "chat_sessions", "lesson_publications"):
+                if db.execute(f"SELECT 1 FROM {table} WHERE project_id=? LIMIT 1", (project_id,)).fetchone():
+                    return False
+            return db.execute("DELETE FROM projects WHERE id=? AND format != 'example'", (project_id,)).rowcount == 1
+
+    def list_projects(self, learner_id: str = "default"):
+        table, _, learner = self._progress_partition(learner_id)
+        scope = " AND pr.learner_id = ?" if learner else ""
+        with self.connection() as db:
+            rows = db.execute(f"""
                 SELECT
                     p.id,
                     p.title,
@@ -652,10 +689,10 @@ class Store:
                     p.created_at,
                     p.definition,
                     (SELECT COUNT(*) FROM materials m WHERE m.project_id = p.id) AS material_count,
-                    (SELECT COUNT(*) FROM progress pr WHERE pr.project_id = p.id AND pr.explored = 1) AS explored_count
+                    (SELECT COUNT(*) FROM {table} pr WHERE pr.project_id = p.id AND pr.explored = 1{scope}) AS explored_count
                 FROM projects p
                 ORDER BY p.format = 'example', p.created_at DESC, p.rowid DESC
-            """).fetchall()
+            """, learner).fetchall()
             summaries = []
             for row in rows:
                 data = json.loads(row["definition"])
@@ -665,7 +702,7 @@ class Store:
                 explored = row["explored_count"]
                 if explored and any(n.get("teaching_role") for region in data["regions"] for n in region["nodes"]):
                     explored = sum(r["node_id"] in targets for r in db.execute(
-                        "SELECT node_id FROM progress WHERE project_id=? AND explored=1", (row["id"],)))
+                        f"SELECT node_id FROM {table} pr WHERE project_id=? AND explored=1{scope}", (row["id"], *learner)))
                 summaries.append({
                     "id": row["id"],
                     "title": row["title"],
@@ -681,9 +718,15 @@ class Store:
         with self.connection() as db:
             return db.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
 
+    def has_release(self, project_id: str, node_id: str) -> bool:
+        with self.connection() as db:
+            return db.execute("SELECT 1 FROM lesson_publications WHERE project_id=? AND node_id=? LIMIT 1",
+                              (project_id, node_id)).fetchone() is not None
+
     def update_definition(
         self, project_id: str, previous: str, updated: ProjectDefinition, *,
         generation: tuple[str, Lesson] | None = None,
+        publication: tuple[str, str, int | None] | None = None,
     ):
         prior = json.loads(previous).get("atlas_world")
         updated = updated.model_copy(update={"atlas_world": project_world(updated, project_id, prior or {})})
@@ -692,6 +735,8 @@ class Store:
                 "UPDATE projects SET definition = ? WHERE id = ? AND definition = ?",
                 (updated.model_dump_json(), project_id, previous),
             ).rowcount)
+            if changed and publication:
+                save_publication(db, project_id, updated, *publication)
             if changed and generation:
                 self._record_generation(db, project_id, *generation)
                 node_id, lesson = generation
@@ -798,32 +843,13 @@ class Store:
         ).fetchone()
         return self.progress_record(row)
 
-    @staticmethod
-    def _pg_attempts(db, project_id, *, learner_id=None, node_id=None, set_index=None):
-        criteria = [("project_id", project_id), ("learner_id", learner_id), ("node_id", node_id), ("set_index", set_index)]
-        where = " AND ".join(f"{column} = ?" for column, value in criteria if value is not None)
-        rows = db.execute(
-            f"SELECT node_id, set_index, result FROM lesson_attempts WHERE {where} ORDER BY rowid DESC",
-            tuple(value for _, value in criteria if value is not None),
-        )
-        for row in rows:
-            revision, answers = _decode_attempt(row["result"])
-            yield row["node_id"], row["set_index"], revision, answers
-
-    def _pg_recent_attempt(self, project_id, node_id, learner_id, revision, *, set_index=None):
-        with self.connection() as db:
-            for _, group, observed, answers in self._pg_attempts(
-                db, project_id, learner_id=learner_id, node_id=node_id, set_index=set_index,
-            ):
-                expected = revision if set_index is not None or group == 0 else 0
-                if observed == expected:
-                    return answers
-        return None
-
-    def _pg_class_mistakes(self, db, project_id):
+    def _class_mistakes(self, db, project_id, members=None):
         wrong_counts = Counter()
         hints = Counter()
-        for node, _, _, answers in self._pg_attempts(db, project_id):
+        for row in _attempts(db, project_id):
+            if members is not None and row["learner_id"] not in members:
+                continue
+            node, answers = row["node_id"], row["answers"]
             for _, answer in _wrong_options(answers):
                 wrong_counts[node] += 1
                 hint = _mistake_text(answer.get("hint")) or _mistake_text(answer.get("explanation"))
@@ -840,9 +866,8 @@ class Store:
     def wrong_answer_counts(self, project_id: str, learner_id: str = "default") -> dict[str, int]:
         with self.connection() as db:
             if self.backend == "postgresql":
-                return dict(Counter(node for node, _, _, answers in self._pg_attempts(
-                    db, project_id, learner_id=learner_id,
-                ) for _ in _wrong_options(answers)))
+                return dict(Counter(row["node_id"] for row in _attempts(db, project_id, learner_id=learner_id)
+                                    for _ in _wrong_options(row["answers"])))
             rows = db.execute(
                 "SELECT attempt.node_id, count(*) AS count " + _WRONG_ANSWERS
                 + " AND attempt.learner_id = ? GROUP BY attempt.node_id",
@@ -852,54 +877,41 @@ class Store:
 
     def recent_wrong_answers(self, project_id: str, node_id: str, limit: int = 5, learner_id: str = "default") -> list[dict]:
         with self.connection() as db:
-            if self.backend == "postgresql":
-                results = (
-                    {"set_index": group, "revision": revision, "question_index": index, "result": answer}
-                    for _, group, revision, answers in self._pg_attempts(
-                        db, project_id, learner_id=learner_id, node_id=node_id,
-                    ) for index, answer in reversed(list(_wrong_options(answers)))
-                )
-                return list(results if limit < 0 else islice(results, limit))
-            rows = db.execute(
-                """SELECT attempt.set_index, coalesce(json_extract(attempt.result, '$.revision'), 0) AS revision,
-                          answer.key AS question_index, answer.value AS result """ + _WRONG_ANSWERS
-                + " AND attempt.node_id = ? AND attempt.learner_id = ?"
-                  " ORDER BY attempt.rowid DESC, answer.key DESC LIMIT ?",
-                (project_id, node_id, learner_id, limit),
-            ).fetchall()
-        return [{"set_index": row["set_index"], "revision": row["revision"], "question_index": row["question_index"],
-                 "result": json.loads(row["result"])} for row in rows]
+            results = (
+                {"set_index": row["set_index"], "revision": row["revision"], "version": row["version"],
+                 "question_index": index, "result": answer}
+                for row in _attempts(db, project_id, learner_id=learner_id, node_id=node_id)
+                for index, answer in reversed(list(_wrong_options(row["answers"])))
+            )
+            return list(results if limit < 0 else islice(results, limit))
 
-    def lesson_attempt(self, project_id, node_id, set_index, revision=0, learner_id: str = "default"):
-        if self.backend == "postgresql":
-            return self._pg_recent_attempt(project_id, node_id, learner_id, revision, set_index=set_index)
+    def lesson_attempt(self, project_id, node_id, set_index, revision=0, learner_id: str = "default", *, lesson=None):
+        return self.latest_lesson_attempt(project_id, node_id, revision, learner_id, lesson=lesson, set_index=set_index)
+
+    def latest_lesson_attempt(self, project_id, node_id, first_revision=0, learner_id: str = "default", *,
+                              lesson=None, set_index=None):
         with self.connection() as db:
-            row = db.execute(
-                """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND set_index = ?
-                   AND learner_id = ? AND coalesce(json_extract(result, '$.revision'), 0) = ?
-                   ORDER BY rowid DESC LIMIT 1""",
-                (project_id, node_id, set_index, learner_id, revision),
-            ).fetchone()
-            return self._lesson_result(row)
+            versions = {}
+            for row in _attempts(db, project_id, learner_id=learner_id, node_id=node_id, set_index=set_index):
+                if lesson is not None:
+                    if _matches_group(row, lesson, versions):
+                        return row["answers"]
+                elif row["revision"] == (first_revision if set_index is not None or row["set_index"] == 0 else 0):
+                    return row["answers"]
+        return None
 
-    def latest_lesson_attempt(self, project_id, node_id, first_revision=0, learner_id: str = "default"):
-        if self.backend == "postgresql":
-            return self._pg_recent_attempt(project_id, node_id, learner_id, first_revision)
+    def submission_history(self, project_id, node_id, learner_id):
         with self.connection() as db:
-            row = db.execute(
-                """SELECT result FROM lesson_attempts WHERE project_id = ? AND node_id = ? AND learner_id = ?
-                   AND coalesce(json_extract(result, '$.revision'), 0) =
-                       CASE WHEN set_index = 0 THEN ? ELSE 0 END ORDER BY rowid DESC LIMIT 1""",
-                (project_id, node_id, learner_id, first_revision),
-            ).fetchone()
-            return self._lesson_result(row)
-
-    @staticmethod
-    def _lesson_result(row):
-        if not row:
-            return None
-        data = json.loads(row["result"])
-        return data["answers"] if isinstance(data, dict) else data
+            rows = db.execute("""SELECT snapshot FROM submission_receipts
+                                WHERE project_id=? AND learner_id=? AND node_id=?
+                                ORDER BY submitted_at DESC, submission_id DESC""", (project_id, learner_id, node_id))
+            history = [json.loads(row["snapshot"]) for row in rows]
+            for row in _attempts(db, project_id, learner_id=learner_id, node_id=node_id):
+                if not row["submission_id"]:
+                    history.append({"submission_id": None, "submitted_at": None, "published_at": None,
+                                    "draft_key": None, "set_index": row["set_index"], "revision": row["revision"],
+                                    "original_available": False, "questions": None, "result": row["answers"]})
+            return history
 
     def assessments(self, project_id, lessons, learner_id=None):
         tracked = {node: lesson for node, lesson in lessons.items() if tracks_transfer(lesson)}
@@ -908,25 +920,71 @@ class Store:
         with self.connection() as db:
             return _assessments(db, project_id, tracked, learner_id)
 
+    def submit_answer(self, project_id, node_id, learner_id, index, request, grade):
+        # Linearize retries against submissions, edits and publication. Never call a
+        # model here. A lost response may be replayed even after a later publication.
+        with self.connection() as db:
+            project = locked_project(db, project_id, self.backend)
+            identity, digest, replay = receipt_for(db, project_id, learner_id, node_id, index, request)
+            if replay is not None:
+                return replay
+            lesson, questions, key, answers = grade(delivery_definition(db, project))
+            if index is None:
+                # Reserve -1 for a standalone quiz. It contributes to error counts
+                # without ever matching a numbered practice group.
+                db.execute("""INSERT INTO lesson_attempts (project_id, node_id, set_index, result, learner_id)
+                              VALUES (?, ?, -1, ?, ?)""", (project_id, node_id, json.dumps({
+                                  "submission_id": identity[2], "version": key, "answers": answers,
+                              }, ensure_ascii=False), learner_id))
+                correct = answers[0]["correct"]
+                state = self._write_progress(db, project_id, node_id, "answer", correct, request.option, learner_id)
+                response = {"progress": state, "correct": correct,
+                            "explanation": questions[0].explanation if correct else ""}
+            else:
+                revision = lesson.first_practice_revision if index == 0 else 0
+                state = self._save_lesson_attempt(db, project_id, node_id, index, answers, revision,
+                                                  learner_id, lesson, identity[2])
+                response = {"result": answers, "progress": state}
+            write_receipt(db, identity, digest, node_id, index, lesson, questions, key, answers, response)
+            return response
+
     def save_lesson_attempt(self, project_id, node_id, set_index, result, revision=0, learner_id: str = "default",
                             *, lesson=None):
         with self.connection() as db:
-            db.execute(
-                """INSERT INTO lesson_attempts (project_id, node_id, set_index, result, learner_id)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (project_id, node_id, set_index, json.dumps({"revision": revision, "answers": result}, ensure_ascii=False),
-                 learner_id),
-            )
-            correct = all(item["correct"] for item in result)
-            if not tracks_transfer(lesson):
-                return self._write_progress(db, project_id, node_id, "answer", correct, learner_id=learner_id)
-            evidence, _ = _assessments(db, project_id, {node_id: lesson}, learner_id)[node_id, learner_id]
-            state = self._write_progress(db, project_id, node_id, "answer", evidence["mastered"],
-                                         learner_id=learner_id, explored_group=correct)
-            return {**state, "historical_mastered": state["mastered"], "mastered": evidence["mastered"],
-                    "assessment": evidence}
+            return self._save_lesson_attempt(db, project_id, node_id, set_index, result, revision, learner_id, lesson)
 
-    def class_analytics(self, project_id: str):
+    def _save_lesson_attempt(self, db, project_id, node_id, set_index, result, revision, learner_id, lesson,
+                             submission_id=None):
+        record = {"revision": revision, "answers": result}
+        if lesson:
+            record["version"] = group_version(lesson, set_index)
+        if submission_id:
+            record["submission_id"] = submission_id
+        db.execute(
+            """INSERT INTO lesson_attempts (project_id, node_id, set_index, result, learner_id)
+               VALUES (?, ?, ?, ?, ?)""",
+            (project_id, node_id, set_index, json.dumps(record, ensure_ascii=False), learner_id),
+        )
+        correct = all(item["correct"] for item in result)
+        if not tracks_transfer(lesson):
+            return self._write_progress(db, project_id, node_id, "answer", correct, learner_id=learner_id)
+        evidence, _ = _assessments(db, project_id, {node_id: lesson}, learner_id)[node_id, learner_id]
+        state = self._write_progress(db, project_id, node_id, "answer", evidence["mastered"],
+                                     learner_id=learner_id, explored_group=correct)
+        return {**state, "historical_mastered": state["mastered"], "mastered": evidence["mastered"],
+                "assessment": evidence}
+
+    def class_analytics(self, project_id: str, members: set[str] | None = None):
+        # Keep the old all-records view in local mode. In class, exclude demo,
+        # default, former students and staff without modifying their histories.
+        if members is not None and not members:
+            return 0, {}, {}, []
+        params = {"project": project_id}
+        scope = ""
+        if members is not None:
+            ids = {f"member{i}": name for i, name in enumerate(sorted(members))}
+            params.update(ids)
+            scope = " WHERE learner_id IN (" + ", ".join(":" + k for k in ids) + ")"
         with self.connection() as db:
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" if self.backend == "postgresql" else "BEGIN")
             learner_count = db.execute("""
@@ -935,7 +993,7 @@ class Store:
                     UNION SELECT learner_id FROM learner_progress WHERE project_id = :project
                     UNION SELECT learner_id FROM lesson_attempts WHERE project_id = :project
                 ) AS learners
-                """, {"project": project_id}).fetchone()["learner_count"]
+                """ + scope, params).fetchone()["learner_count"]
             progress = {
                 row["node_id"]: dict(row) for row in db.execute("""
                     WITH activity AS (
@@ -952,14 +1010,14 @@ class Store:
                         -- Use the larger count per learner because both sources track the same submissions.
                         SELECT node_id, max(CASE WHEN explored != 0 THEN 1 ELSE 0 END) AS explored,
                                max(CASE WHEN mastered != 0 THEN 1 ELSE 0 END) AS mastered,
-                               max(attempts) AS attempts FROM activity GROUP BY node_id, learner_id
+                               max(attempts) AS attempts FROM activity """ + scope + """ GROUP BY node_id, learner_id
                     )
                     SELECT node_id, sum(explored) AS explored, sum(mastered) AS mastered,
                            CAST(sum(attempts) AS BIGINT) AS attempts FROM per_learner GROUP BY node_id
-                    """, {"project": project_id})
+                    """, params)
             }
-            if self.backend == "postgresql":
-                wrong_counts, misconceptions = self._pg_class_mistakes(db, project_id)
+            if self.backend == "postgresql" or members is not None:
+                wrong_counts, misconceptions = self._class_mistakes(db, project_id, members)
                 return learner_count, progress, wrong_counts, misconceptions
             wrong_counts = {}
             misconceptions = []
