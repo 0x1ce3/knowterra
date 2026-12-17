@@ -108,7 +108,7 @@ class ScriptedLessonTests(unittest.TestCase):
         self.assertTrue(any("demo-3：演示页第一块" in flag for flag in lesson.review_flags))
         self.assertEqual(lesson.practice[0][0].feedback, ["左引用可以定位左侧孩子。", "右引用会走向另一侧。"])
 
-    def test_over_budget_or_uncovered_script_is_rejected_before_writing_pages(self):
+    def test_additional_beats_are_valid_but_missing_facts_still_block(self):
         facts = {
             item["id"]: (self.node.source_refs[index], item["detail"])
             for index, item in enumerate(self.evidence["facts"])
@@ -119,14 +119,18 @@ class ScriptedLessonTests(unittest.TestCase):
         missing = deepcopy(self.script)
         missing["beats"][2] = self.beat("demo", self.src, ["rule"])
         with patch("backend.knowterra.lesson_script.complete",
-                   side_effect=[json.dumps(oversized), json.dumps(missing), json.dumps(missing)]) as request:
+                   return_value=json.dumps(oversized)) as request:
+            result = generate_script(self.settings, self.node, self.materials, {}, facts=facts)
+        request.assert_called_once()
+        self.assertEqual(len(result.beats), len(oversized["beats"]))
+        with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(missing)) as request:
             with self.assertRaises(ModelError) as error:
                 generate_script(self.settings, self.node, self.materials, {}, facts=facts)
         self.assertEqual(request.call_count, 3)
-        self.assertIn("4–5 拍", request.call_args.args[1][-2]["content"])
+        self.assertIn("脚本遗漏事实", request.call_args.args[1][-2]["content"])
         self.assertIn("脚本遗漏事实：code", str(error.exception.__cause__))
 
-    def test_leaf_extra_formal_beat_merges_without_losing_facts_or_origins(self):
+    def test_distinct_formal_beats_keep_their_facts_and_origins(self):
         refs = [self.node.source_refs[0], self.node.source_refs[1]]
         facts = {"rule": (refs[0], "不同指针有不同含义。"), "code": (refs[1], "按引用定位。")}
         draft = {**self.script, "beats": [
@@ -140,9 +144,9 @@ class ScriptedLessonTests(unittest.TestCase):
         with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as provider:
             script = generate_script(self.settings, self.node, self.materials, {}, facts=facts, require_counter=True)
         provider.assert_called_once()
-        self.assertEqual([beat.action for beat in script.beats], ["hook", "formal", "demo", "counter", "close"])
-        self.assertEqual(set(script.beats[1].fact_ids), set(facts))
-        self.assertEqual(script.beats[1].source_refs, refs)
+        self.assertEqual([beat.action for beat in script.beats], ["hook", "formal", "formal", "demo", "counter", "close"])
+        self.assertEqual([b.fact_ids for b in script.beats[1:3]], [["rule"], ["code"]])
+        self.assertEqual([b.source_refs for b in script.beats[1:3]], [[refs[0]], [refs[1]]])
 
     def test_sibling_diagram_repairs_false_fact_without_dropping_id(self):
         false = {"id": "fact-6", "kind": "boundary", "source": {"material_id": "tree-representation-slides", "page": 16},
@@ -171,7 +175,7 @@ class ScriptedLessonTests(unittest.TestCase):
                             protected_fact_ids=frozenset({"duplicate"}))
         self.assertIn("冗余声明无效", str(err.exception.__cause__))
 
-    def test_three_adjacent_formal_beats_are_normalized_before_schema_limits(self):
+    def test_same_title_with_different_fact_ids_retains_all_three_formal_beats(self):
         ref = self.node.source_refs[0]
         facts = {f"rule-{i}": (ref, "位置关系。") for i in range(3)}
         draft = {**self.script, "beats": [
@@ -184,5 +188,5 @@ class ScriptedLessonTests(unittest.TestCase):
         with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as provider:
             script = generate_script(self.settings, self.node, self.materials, {}, facts=facts, require_counter=True)
         provider.assert_called_once()
-        self.assertEqual(len(script.beats), 5)
-        self.assertEqual(set(script.beats[1].fact_ids), set(facts))
+        self.assertEqual(len(script.beats), 7)
+        self.assertEqual([beat.fact_ids for beat in script.beats[1:4]], [[key] for key in facts])

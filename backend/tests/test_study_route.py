@@ -67,6 +67,22 @@ class RouteTests(TestCase):
             self.assertFalse(gate.verify_application(pages, SOURCES, "求和"))
             self.assertEqual(call.call_count,1)
 
+    def test_distinct_derivations_get_independent_checks_and_continuations_share_one(self):
+        cfg = Settings(url="https://api.modelarts-maas.com/openai/v1", model="openpangu-2.1-pro")
+        gate = Verification(cfg, GenerationStats(verification_calls=2), [])
+        value = json.loads(answer())
+        value["checks"] = [dict(case="从三开始向前移动", result="前进两个位置得到五", supported=True)]
+        sources = {key: "题设" * 950 + source for key, source in SOURCES.items()}
+        with patch("knowterra.lesson_verification.conditions", return_value=["待核对"]), \
+                patch("knowterra.lesson_verification.complete", side_effect=[json.dumps(value), "{}"]) as call:
+            first = screen(paragraph("三加二得到五。"), pid="formal-3")
+            second = screen(paragraph("先定位起点。"), pid="formal-4")
+            end = screen(paragraph("再增加两步。"), pid="formal-4-continued")
+            self.assertTrue(gate.verify_application([first], sources, "求和"))
+            self.assertFalse(gate.verify_application([second, end], sources, "求和"))
+            self.assertFalse(gate.verify_application([end], sources, "求和"))
+            self.assertEqual(call.call_count, 2)
+
     def test_definition_repair_does_not_exhaust_demo_or_transfer(self):
         gate = Verification(Settings(url="https://api.modelarts-maas.com/openai/v1", model="openpangu-2.1-pro"), GenerationStats(verification_calls=2), [])
         demo = [screen(paragraph("只有分母相同才相等。"),kind="demo")]

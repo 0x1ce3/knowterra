@@ -152,12 +152,12 @@ def render_rule_table(rules):
         lines.append(f"| {entry['id']} | {entry['site']} | {entry['grade']} | {entry['condition']} | "
                      f"{chars or '0'} | {entry['budget_basis']} | {entry['anchor']} |")
     lines.extend(["", "## 独立预算核对", "",
-                  "按每种页型汇总生效规则的独立正文配额。计入引言、块标题、题干与选项；共用正文和互斥兜底仅在归属规则计一次。建议配额用于诊断，样本实际占用仍以渲染正文计。",
-                  "", "| 页型 | 建议值合计 | 上限 | 占用率 | 贡献规则及超预算组合 |",
+                  "按页型汇总引言、块标题、题干与选项。共用正文和互斥兜底只计一次。单屏建议值只用于提示阅读密度。讲解、推导与反馈应保留完整，必要时分屏或滚动阅读。",
+                  "", "| 页型 | 建议值合计 | 单屏参考字数 | 占用率 | 贡献规则及超预算组合 |",
                   "|---|---:|---:|---:|---|"])
     for page, total, limit, active in budget_rows(rules, PAGE_BODY_LIMITS):
         parts = " + ".join(f"{rule_id} {chars}" for rule_id, chars in active.items())
-        status = (f"超出 {total-limit} 字；{parts}。优先缩减重复，仍超额时拆页或调整上限。"
+        status = (f"超出 {total-limit} 字；{parts}。按教学动作分屏，保留完整上下文。"
                   if total > limit else f"{parts}；余量 {limit-total} 字")
         lines.append(f"| {page} | {total} | {limit} | {total / limit:.1%} | {status} |")
     return "\n".join(lines) + "\n"

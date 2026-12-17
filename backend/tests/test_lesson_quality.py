@@ -196,8 +196,7 @@ class LessonQualityTests(unittest.TestCase):
     def test_long_lesson_and_intuition_symbols_are_advisory_only(self):
         intuition = page("intuition", [text("场景", r"用 k=2 继续。 $2i$")], introduction="从一组具体输入开始。")
         long_page = page("demo", [text("例子定位", "甲" * 800)], introduction="乙" * 850)
-        with self.assertRaisesRegex(ValueError, "超过 240 字"):
-            self.check_page(long_page)
+        self.assertIn("超过 240 字", " ".join(self.check_page(long_page)))
         with self.assertLogs("backend.knowterra.lesson_quality", level="INFO") as logs:
             log_page_advisories([intuition, long_page])
         self.assertIn("超过 520：是", logs.output[0])
@@ -227,8 +226,7 @@ class LessonQualityTests(unittest.TestCase):
         self.assertGreaterEqual(len(hook.introduction), 80)
         self.assertEqual(self.check_page(hook), [])
         demo = page("demo", [text("例子定位", "先把结点的编号写在纸上，每次定位时保留图的原顺序。" * 20)])
-        with self.assertRaisesRegex(ValueError, "超过 240 字"):
-            self.check_page(demo)
+        self.assertIn("超过 240 字", " ".join(self.check_page(demo)))
         self.assertIn("少于建议的 35 字", " ".join(self.check_page(page("hook", [text("情境补充")], introduction="你在找什么？"))))
         self.assertIn("至少保留一个", " ".join(self.check_page(page("demo", []))))
 class Step2ALegalSampleTests(unittest.TestCase):
@@ -272,13 +270,26 @@ class Step2ALegalSampleTests(unittest.TestCase):
     def test_short_page_retry_does_not_ask_for_more_steps(self):
         for kind in ("hook", "close"):
             valid = page(kind, [text("核对条件"), text("看下一步")])
-            invalid = page(kind, [text(str(i), "用一个具体例子说明。" * 20) for i in range(5)])
+            invalid = valid.model_copy(update={"introduction": " "})
             result, _, stats, prompts = self.generate(kind, valid, invalid)
             self.assertEqual(stats.page_retries, 1)
             self.assertEqual(result.blocks, valid.blocks)
             self.assertIn(lesson_generation._SHORT_PAGE_RULES[kind], prompts[0][0])
             self.assertIn(lesson_generation._SHORT_PAGE_RULES[kind], prompts[-1][-1])
             self.assertNotIn(lesson_generation._STEP_COUNT_RULE, prompts[-1][-1])
+
+    def test_long_complete_pages_are_kept_including_a_single_long_sentence(self):
+        condition = "，".join(f"第{i}格的编号为{i}" for i in range(1, 221)) + "，最后检查有没有跳号。"
+        self.assertGreater(len(condition), 1800)
+        for kind in ("hook", "formal", "close"):
+            with self.subTest(kind=kind):
+                claimed = "编号连续的前提是" + condition
+                original = page(kind, [text("编号核对", condition)], claimed)
+                result, flags, stats, prompts = self.generate(kind, original)
+                self.assertEqual((stats.page_retries, len(prompts)), (0, 1))
+                self.assertEqual((result.claim, result.blocks[0].text), (claimed, condition))
+                self.assertIn("Q25", " ".join(flags))
+                self.assertIn("超过建议预算的三倍", " ".join(flags))
 
     def test_legal_hook_text_block_after_wrong_block_type(self):
         valid = page("hook", [text("试着在格子里定位", "桌上摆着三个盒子，若标记被擦掉，则先根据盒子的位置判断哪一个曾放在第一格。")])

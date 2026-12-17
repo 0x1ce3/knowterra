@@ -72,16 +72,7 @@ def _fact_blocks(summary: str, excerpts: Iterable[str]) -> list[dict]:
         body = "\n".join(groups[label])
         if not body:
             continue
-        if len(body) <= 1800:
-            blocks.append(dict(type="text", title=label, text=body))
-            continue
-        # An unusually large source stays accessible through its original reference.
-        chunks = [body[i:i + 1700].strip() for i in range(0, min(len(body), 13600), 1700)]
-        if len(body) > 13600:
-            chunks[-1] += "\n其余原文见本页的课件出处。"
-        blocks.append(dict(type="steps", title=label, steps=[
-            {"title": label, "text": item} for item in chunks
-        ]))
+        blocks.append(dict(type="text", title=label, text=body))
     return blocks
 
 
@@ -160,7 +151,7 @@ def placeholder_page(
         introduction = f"回看{location}，指出下面的结论在哪些条件下可以使用。本页部分内容待完善。"
         main = next((line for excerpt in evidence for line in excerpt.splitlines()
                      if re.search(r"按.+(?:存储|编号|访问|遍历)|指向|仅当|当且仅当", line) and len(line) <= 100),
-                    source_text[:250]).strip("；;。")
+                    source_text).strip("；;。")
         conclusion = (
             f"结论：{main}。应用到新题时，先把题目的已知条件与课件逐项对照，"
             "再决定能用哪条规则；必要条件缺失时，先解释缺了什么，别直接沿用原例题的结果。"
@@ -172,21 +163,13 @@ def placeholder_page(
         blocks = _fact_blocks("" if evidence else summary, evidence)
         readable = next((block for block in blocks if block["type"] == "text"), None)
         if readable is None:
-            blocks = [dict(type="text", title=label, text=source_text[:1800]), *blocks[:3]]
+            blocks = [dict(type="text", title=label, text=source_text), *blocks]
     page = LessonPage(
         id=f"{kind}-{number}", stage=PAGE_STAGES[kind], kind=kind, title=labels[kind],
         introduction=introduction, sources=refs, blocks=blocks, degraded=True, placeholder=True,
         review_flags=[("由事实直接拼装" if from_facts else "使用可核对的原文或节点摘要"), f"W1 L3：{reason}"],
     )
-    from .lesson_quality import PAGE_BODY_LIMITS, page_body_size
-    limit = PAGE_BODY_LIMITS.get(kind)
-    if limit and page_body_size(page) > limit:
-        # A placeholder quotes a short verified passage and leaves the full source in the page links.
-        if kind != "hook":
-            page.blocks = [_BLOCKS.validate_python(dict(type="text", title="课件复习",
-                        text=source_text[:max(45, limit - len(page.introduction) - 12)]))]
-        else:
-            page.introduction = page.introduction[:30]
+    page = split_text_blocks(page)
     validate_recovery_page(page)
     return page
 
@@ -200,7 +183,7 @@ def unavailable_lesson(
              for index, kind in enumerate(("hook", "formal", "close"), 1)]
     for index, page in enumerate(pages):
         validate_recovery_page(page, pages[:index])
-    return Lesson(pages=pages, goal=node.summary[:160], status=LessonStatus.partial,
+    return Lesson(pages=pages, goal=node.summary, status=LessonStatus.partial,
                   review_flags=[f"这一节部分内容待完善：{reason}"])
 
 
@@ -289,7 +272,7 @@ def recover_page(
             page = require_page_content(prepare(draft))
             page = split_text_blocks(page)
             if budget is not None and page_body_size(page) > budget:
-                continue
+                local_changes.append("保留完整讲解，可滚动阅读")
             page.degraded = True
             validate(page)
         except ValueError:
@@ -311,7 +294,12 @@ def split_text_blocks(page: LessonPage) -> LessonPage:
         if not isinstance(block, TextBlock) or body_chars(block.text) <= 240:
             blocks.append(block)
             continue
-        sentences = re.split(r"(?<=[。！？；.!?;])|(?<=\n)", block.text)
+        # Never cut a formula, code sample or ASCII drawing into independent
+        # paragraphs. Keep periods inside decimals, file names and abbreviations.
+        if any(marker in block.text for marker in ("`", "$", "\\", "\n")):
+            blocks.append(block)
+            continue
+        sentences = re.split(r"(?<=[。！？；])|(?<=[!?;])(?=\s)", block.text)
         chunk = ""
         for sentence in sentences:
             if chunk.strip() and body_chars(chunk + sentence) > 240:
@@ -397,8 +385,14 @@ def split_page(page: LessonPage, limit: int) -> list[LessonPage]:
 def _even_chunks(items: list, size: int) -> list[list]:
     """Split into the fewest chunks of at most ``size`` items, balanced and never shorter than two."""
     count = max(1, -(-len(items) // size))
-    per = max(2, -(-len(items) // count))
-    return [items[start:start + per] for start in range(0, len(items), per)]
+    per, remainder = divmod(len(items), count)
+    parts = []
+    start = 0
+    for i in range(count):
+        end = start + per + int(i < remainder)
+        parts.append(items[start:end])
+        start = end
+    return parts
 
 
 def split_steps_blocks(blocks: list[dict], flags: list[str]) -> list[dict]:

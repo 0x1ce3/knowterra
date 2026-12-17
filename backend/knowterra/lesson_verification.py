@@ -1,4 +1,4 @@
-"""One verification budget per lesson, shared by every screen including continuations."""
+"""Shared repair budget plus independent claim checks per teaching action."""
 from __future__ import annotations
 
 import json
@@ -174,7 +174,7 @@ class Verification:
         self.settings = replace(route_settings(settings, "strong"), review_timeout=18)
         self.stats = stats
         self.flags = flags
-        self.reserves: set[str] = set()
+        self.reserves: set[tuple[str, str]] = set()
 
     def _judge(self, page, field, quote, sources, *, repair_allowed):
         if not self.settings.configured or self.stats.verification_calls >= MAX_CALLS or not sources:
@@ -288,7 +288,7 @@ class Verification:
     def verify_application(self, screens, snippets, goal):
         """Review the entire worked example once, including any continuation before first display."""
         refs = dict.fromkeys((r.material_id, r.page) for screen in screens for r in screen.sources)
-        material = [snippets.get(key, "")[:1800] for key in refs]
+        material = [snippets.get(key, "") for key in refs]
         application = screens[0].kind == "transfer"
         claims = conditions(screens) if not application and supports_maas_lesson_streaming(self.settings) else []
         # Only search the current node's allowed excerpts, never the project at large.
@@ -344,10 +344,11 @@ class Verification:
                  "独立审校一项迁移任务。先还原题设、所有约束及边界分量，再逐项复算。"
                  "独立检验最小反例，核查每个中间等式、量纲、定义域、奇点、正则性和推理方向。检查对象是否真的满足前提、是否漏掉边界或特殊情形、推导能否得出答案。只复述规则而未完成任务也不通过。若原文有定理，允许用新数据直接应用；法向某些分量为零可略去零项，等价的独立算式能交叉核对。只依据实质漏洞拒绝。")
         reason = "原文缺失、已有待核页或复核预算不足"
-        # A definition rewrite must not consume the example's only review.
-        # One extra call per distinct downstream purpose, never one per screen.
-        purpose = screens[0].kind
-        reserve = application or (claims and purpose in {"demo", "counter", "close"})
+        # Repeated derivations need separate checks. A continuation is part
+        # of the same review, and retries cannot replenish its reserve.
+        kind = screens[0].kind
+        purpose = (kind, screens[0].id.removesuffix("-continued"))
+        reserve = application or (claims and kind in {"formal", "demo", "counter", "close"})
         shared = self.stats.verification_calls < MAX_CALLS
         unproven = unsupported_converse(claims, "".join(material))
         if unproven:

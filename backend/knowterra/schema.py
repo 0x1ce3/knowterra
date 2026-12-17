@@ -19,12 +19,10 @@ NodeLevel = Literal["domain", "chapter", "section", "leaf"]
 NODE_LEVEL_ORDER: tuple[NodeLevel, ...] = ("domain", "chapter", "section", "leaf")
 _NODE_LEVEL_RANK = {level: rank for rank, level in enumerate(NODE_LEVEL_ORDER)}
 _LESSON_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(LessonPageKind))}
-_LESSON_PAGE_LIMITS: dict[NodeLevel, tuple[int, int]] = {
-    "domain": (3, 6),
-    "chapter": (4, 6),
-    "section": (6, 8),
-    "leaf": (3, 6),
-}
+# Level determines the minimum scaffolding. Screens and teaching actions
+# are independent of the number of kinds in LessonPageKind.
+_LESSON_PAGE_MINIMUMS: dict[NodeLevel, int] = {"domain": 3, "chapter": 4, "section": 6, "leaf": 3}
+TeachingText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 def continuation_page_id(page_id: str) -> str:
@@ -34,19 +32,19 @@ def continuation_page_id(page_id: str) -> str:
 class TextBlock(BaseModel):
     type: Literal["text"]
     title: ShortText
-    text: BodyText
+    text: TeachingText
 
 
 class FormulaBlock(BaseModel):
     type: Literal["formula"]
     title: ShortText
-    latex: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=360)]
-    text: BodyText
+    latex: TeachingText
+    text: TeachingText
 
 
 class Step(BaseModel):
     title: ShortText
-    text: BodyText
+    text: TeachingText
 
 
 class StepsBlock(BaseModel):
@@ -87,10 +85,10 @@ class TreeRepresentationBlock(BaseModel):
 
 
 class Quiz(BaseModel):
-    question: BodyText
+    question: TeachingText
     options: Annotated[list[ShortText], Field(min_length=2, max_length=5)]
     answer_index: Annotated[int, Field(ge=0)]
-    explanation: BodyText
+    explanation: TeachingText
 
     @model_validator(mode="after")
     def valid_answer(self):
@@ -171,7 +169,7 @@ class SourceRef(BaseModel):
 
 class ImageNote(BaseModel):
     label: ShortText
-    detail: BodyText
+    detail: TeachingText
     x: Annotated[float, Field(ge=0, le=100)]
     y: Annotated[float, Field(ge=0, le=100)]
 
@@ -192,19 +190,19 @@ class DiagramReading(BaseModel):
 
 class LessonImage(BaseModel):
     source: SourceRef
-    caption: BodyText
+    caption: TeachingText
     notes: list[ImageNote] = Field(default_factory=list)
     reading: DiagramReading | None = None
 
 
 class CodeNote(BaseModel):
     line: Annotated[int, Field(ge=1)]
-    detail: BodyText
+    detail: TeachingText
 
 
 class LessonCode(BaseModel):
     source: SourceRef
-    text: BodyText
+    text: TeachingText
     first_line: Annotated[int, Field(ge=1)] | None = None
     notes: list[CodeNote] = Field(default_factory=list)
 
@@ -229,10 +227,10 @@ class BinarySearchTrace(BaseModel):
 class LessonPage(BaseModel):
     id: Identifier
     title: ShortText
-    introduction: BodyText
+    introduction: TeachingText
     stage: Literal["why", "what", "how", "interact", "warning"] | None = None  # deprecated
     kind: LessonPageKind | None = None
-    claim: ShortText | None = None
+    claim: TeachingText | None = None
     sources: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
     next_node_id: Identifier | None = None
     images: list[LessonImage] = Field(default_factory=list)
@@ -274,10 +272,10 @@ PracticeSkill = Literal["概念辨析", "基础运算", "过程预测", "错误�
 
 class LessonQuestion(Quiz):
     review_page: Identifier
-    feedback: list[BodyText | None] = Field(default_factory=list)
+    feedback: list[TeachingText | None] = Field(default_factory=list)
     skill: PracticeSkill | None = None
-    evidence: BodyText | None = None
-    option_basis: list[BodyText] = Field(default_factory=list, max_length=5)
+    evidence: TeachingText | None = None
+    option_basis: list[TeachingText] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def valid_feedback(self):
@@ -314,7 +312,7 @@ class GenerationStats(BaseModel):
     # Null when no split happened; aggregation must skip null instead of averaging in zero.
     body_chars_before: int | None = Field(default=None, ge=0)
     body_chars_after: int | None = Field(default=None, ge=0)
-    # Screens accepted above 1.6x the suggested budget because the lesson page cap left no split room.
+    # Screens accepted above 1.6x the suggested budget when a safe local split was unavailable.
     oversized_pages: int = Field(default=0, ge=0)
     strong_model_calls: int = Field(default=0, ge=0)
     fast_model_calls: int = Field(default=0, ge=0)
@@ -372,12 +370,12 @@ class LessonQuality(BaseModel):
 class Lesson(BaseModel):
     # Commit recovery data with the matching project revision. Never expose it in payloads.
     _pending_checkpoint: tuple[str, str] | None = PrivateAttr(default=None)
-    pages: Annotated[list[LessonPage], Field(min_length=1, max_length=12)]
+    pages: Annotated[list[LessonPage], Field(min_length=1)]
     status: LessonStatus = LessonStatus.ready
     source: LessonSource = "legacy"
     generation_stats: GenerationStats = Field(default_factory=GenerationStats)
     quality: LessonQuality | None = None
-    goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
+    goal: TeachingText | None = None
     first_practice_revision: Annotated[int, Field(ge=0)] = 0
     practice_pending: bool = False
     reading_prerequisites: list[ShortText] = Field(default_factory=list, max_length=16)
@@ -405,10 +403,9 @@ class Lesson(BaseModel):
             )
             if page.kind is not None and not continuation:
                 beats.append(page.kind)
-        for kind, count in Counter(beats).items():
-            maximum = 2 if kind in {"formal", "demo"} else 1
-            if count > maximum:
-                raise ValueError(f"认知页型 {kind} 最多出现 {maximum} 次。")
+        for kind in ("hook", "close"):
+            if beats.count(kind) > 1:
+                raise ValueError(f"认知页型 {kind} 最多出现 1 次。")
         return self
 
     @model_validator(mode="after")
@@ -426,7 +423,7 @@ class Lesson(BaseModel):
 
 class LessonAnswers(BaseModel):
     options: Annotated[list[Annotated[int, Field(ge=0, le=4)]], Field(min_length=1, max_length=20)]
-    visited_pages: list[Identifier] = Field(default_factory=list, max_length=12)
+    visited_pages: list[Identifier] = Field(default_factory=list)
 
 
 from .ponder import PonderScene
@@ -473,15 +470,15 @@ class Node(BaseModel):
     @model_validator(mode="after")
     def valid_lesson_page_count(self):
         if self.lesson and any(page.kind is not None for page in self.lesson.pages):
-            minimum, maximum = _LESSON_PAGE_LIMITS[self.level]
+            minimum = _LESSON_PAGE_MINIMUMS[self.level]
             fact_edition = (
                 self.lesson.status == LessonStatus.partial
                 and [page.kind for page in self.lesson.pages] == ["hook", "formal", "close"]
                 and all(page.placeholder and page.review_flags and (page.blocks or page.kind == "hook")
                         for page in self.lesson.pages)
             )
-            if not fact_edition and not minimum <= len(self.lesson.pages) <= maximum:
-                raise ValueError(f"{self.level} 层微课须有 {minimum}–{maximum} 页。")
+            if not fact_edition and len(self.lesson.pages) < minimum:
+                raise ValueError(f"{self.level} 层微课至少须有 {minimum} 页。")
         return self
 
     @model_validator(mode="after")

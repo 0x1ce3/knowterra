@@ -175,18 +175,18 @@ class LiveRegressions(TestCase):
             with self.assertRaises(ValueError):
                 _decode_evidence(prefix + tail)
 
-    def test_five_beats_keep_both_goals_and_origins(self):
-        def normalize(long):
-            beats = [Beat(action=a, purpose=a if not long else a * 15, fact_ids=[a],
-                          source_refs=[dict(material_id="book", page=i)])
-                     for i, a in enumerate(["hook", "intuition", "formal", "demo", "counter", "close"], 1)]
-            return _normalize_beats(beats, 5, verified_plan=True)
-        short = normalize(False)
-        self.assertEqual(len(short), 5)
-        self.assertEqual(short[1].purpose, "intuition，formal")
-        self.assertEqual(short[1].fact_ids, ["intuition", "formal"])
-        self.assertEqual([r.page for r in short[1].source_refs], [2, 3])
-        self.assertEqual(len(normalize(True)), 6)
+    def test_normalization_only_skips_verbatim_duplicates(self):
+        beats = [Beat(action=a, purpose=a, fact_ids=[a],
+                      source_refs=[dict(material_id="book", page=i)])
+                 for i, a in enumerate(["hook", "intuition", "formal", "demo", "counter", "close"], 1)]
+        # Keep intuition and formal distinct, even if both would fit in a single sentence.
+        self.assertEqual(_normalize_beats(beats), beats)
+        formal = beats[2]
+        self.assertEqual(_normalize_beats([formal, formal.model_copy(deep=True)]), [formal])
+        for change in (dict(misconception="条件混淆"), dict(purpose="再做一个判断"), dict(fact_ids=["other"]),
+                       dict(source_refs=beats[3].source_refs)):
+            other = formal.model_copy(update=change)
+            self.assertEqual(_normalize_beats([formal, other]), [formal, other])
 
     def test_bracketed_ids_must_still_belong_to_this_unit(self):
         unit = model.teaching_units(model._build_material_source_index([deck("压缩数据")])[0])[0]

@@ -227,10 +227,10 @@ def _rewrite_page(settings, lesson, page_id, *, node, materials, neighbors, repa
             '只返回 JSON 对象 {"title":"...","introduction":"...","claim":"...",'
             '"block_texts":{"0":"指定索引的 text 或 formula 块的新正文"}}。'
             "对于 steps 或 diagram 块，该索引的值可为与原条目等长的正文字符串数组，逐项补充理由，顺序和对象不变。"
-            "block_texts 可空，索引从 0 开始。claim 用 35–60 字，绝对上限 80 字。"
+            "block_texts 可空，索引从 0 开始。claim 清楚说明判断及其成立前提，正文保留完整依据和推导，不能为缩短篇幅删减内容。"
             "收束页的 claim 用一句可执行判断，只讲一个当前页结论。需要完整列举的规则留在引言，别在 claim 堆公式。"
             "结论或引言一旦提规则，带上课件中的适用条件。如课件限定非根结点，提到父结点公式时写明只对非根有效。"
-            "标题也不超过 80 字。针对初读核对意见修正文字，保留原文和补充内容的区分。" + READING
+            "标题不超过 80 字。针对初读核对意见修正文字，保留原文和补充内容的区分。" + READING
         )},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]

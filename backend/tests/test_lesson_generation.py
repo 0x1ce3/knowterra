@@ -12,6 +12,23 @@ from backend.knowterra.store import MaterialRecord
 
 
 class LessonSourceCodeTests(unittest.TestCase):
+    def test_long_adjacent_code_facts_keep_every_line_and_validate_source(self):
+        ref = SourceRef(material_id="src", page=1)
+        lines = [f"int value_{i} = {i}; // keep the original statement" for i in range(70)]
+        source = "\n".join(lines)
+        self.assertGreater(len(source), 1800)
+        plan = EvidencePlan(facts=[
+            EvidenceFact(id=f"code-{i}", kind="code", source=ref, detail="对照原程序。",
+                         text_lines=list(range(i, i + 35))) for i in (1, 36)])
+        page = LessonPage(id="demo", title="程序", introduction="先核对变量。", sources=[ref])
+        snippets = {("src", 1): source}
+        _attach_evidence_code({"demo": page}, {f.id: "demo" for f in plan.facts}, plan, snippets)
+        self.assertEqual(page.code.text, source)
+        self.assertEqual([note.line for note in page.code.notes], [1, 36])
+        generation._validate_page_media(page, snippets, {}, {}, lock_to_page=True)
+        with self.assertRaisesRegex(ValueError, "Code must occur"):
+            generation._validate_page_media(page, {("src", 1): source[:-8]}, {}, {}, lock_to_page=True)
+
     def test_uses_cited_original_lines_and_preserves_original_punctuation(self):
         code = {
             "source": {"material_id": "slides", "page": 8},
@@ -112,21 +129,38 @@ class GeneratedLessonCharacterizationTests(unittest.TestCase):
             result = generate_lesson(settings, "mock-course", self.node, self.materials, {})
         return result.model_dump(mode="json"), request.call_count
 
-    def test_generated_pages_have_bounded_size_and_canonical_stage_order(self):
+    def test_long_source_quote_passes_and_blank_source_line_still_fails(self):
+        first = self.materials[0].pages[0]
+        original = first.text
+        first.text = "\n".join([original] * 95 + ["", "结束"])
+        self.plan["facts"][0]["text_lines"] = list(range(1, 96))
+        with patch.object(generation, "complete", side_effect=[json.dumps(self.plan), json.dumps(self.response)]) as request:
+            generate_lesson(Settings(), "mock-course", self.node, self.materials, {})
+        payload = json.loads(request.call_args.args[1][1]["content"])
+        quoted = payload["已核对出处的证据"]["facts"][0]["excerpt"]
+        self.assertGreater(len(quoted), 1800)
+        self.assertEqual(quoted, "\n".join([original] * 95))
+        self.plan["facts"][0]["text_lines"] = [96]
+        with self.assertRaises(ModelError) as caught:
+            self.generate(self.plan)
+        self.assertIn("没有可核对的正文", str(caught.exception.__cause__))
+
+    def test_generated_pages_keep_canonical_order_beyond_twelve_pages(self):
         self.response["pages"].reverse()
         lesson, calls = self.generate(self.response)
         self.assertEqual(calls, 2)
-        self.assertTrue(1 <= len(lesson["pages"]) <= 12)
+        self.assertEqual(len(lesson["pages"]), 5)
         self.assertEqual([page["stage"] for page in lesson["pages"]], ["why", "what", "how", "interact", "warning"])
 
         oversized = deepcopy(self.response)
         oversized["pages"].extend(
             self.page(f"extra-{i}", "how", "分步核对", self.node.source_refs[0]) for i in range(8)
         )
-        with self.assertRaises(ModelError) as error:
-            self.generate(oversized, oversized)
-        self.assertEqual(error.exception.__cause__.errors()[0]["loc"], ("pages",))
-        self.assertEqual(error.exception.__cause__.errors()[0]["type"], "too_long")
+        long_lesson, calls = self.generate(oversized)
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(long_lesson["pages"]), 13)
+        self.assertEqual([p["stage"] for p in long_lesson["pages"]],
+                         ["why", "what", *(["how"] * 9), "interact", "warning"])
 
     def test_coverage_uses_material_and_page_together_and_requires_page_sources(self):
         wrong = deepcopy(self.response)
