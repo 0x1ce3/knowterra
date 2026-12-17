@@ -1,4 +1,6 @@
 import logging
+import re
+from hashlib import sha256
 from collections import Counter
 from collections.abc import Mapping
 from enum import Enum
@@ -23,16 +25,39 @@ _LESSON_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(LessonPa
 # are independent of the number of kinds in LessonPageKind.
 _LESSON_PAGE_MINIMUMS: dict[NodeLevel, int] = {"domain": 3, "chapter": 4, "section": 6, "leaf": 3}
 TeachingText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+ReadingRole = Literal["core", "support", "extension"]
 
 
-def continuation_page_id(page_id: str) -> str:
-    return f"{page_id[:38]}-continued"
+def continuation_page_id(page_id: str, n: int = 2) -> str:
+    """Use the saved second-screen spelling and stable, non-chained IDs thereafter."""
+    if n < 2:
+        raise ValueError("续屏序号从 2 开始。")
+    suffix = "-continued" if n == 2 else f"-continued-{n}"
+    if len(page_id) + len(suffix) <= 48:
+        return page_id + suffix
+    # Different source IDs may share their first 38 characters.
+    digest = sha256(page_id.encode()).hexdigest()[:10]
+    return f"{page_id[:37 - len(suffix)]}-{digest}{suffix}"
 
 
 class TextBlock(BaseModel):
     type: Literal["text"]
     title: ShortText
     text: TeachingText
+
+
+def text_block_role(block) -> ReadingRole:
+    """Only an explicitly signposted, self-contained aside can leave the main path."""
+    if not isinstance(block, TextBlock) or re.search(
+        r"定义|定理|条件|前提|边界|限制|仅当|当且|必须|除非|不成立|推导|证明|假设|若|等式|公式|[=≤≥<>$\\]",
+        block.title + block.text,
+    ):
+        return "core"
+    if re.match(r"^(选学拓展|课外延伸|选读故事)(?:[ ·：:]|$)", block.title):
+        return "extension"
+    if re.match(r"^(打个比方|补充示例|换个角度|直观类比)(?:[ ·：:]|$)", block.title):
+        return "support"
+    return "core"
 
 
 class FormulaBlock(BaseModel):
@@ -226,6 +251,8 @@ class BinarySearchTrace(BaseModel):
 
 class LessonPage(BaseModel):
     id: Identifier
+    continuation_of: Identifier | None = None
+    reading_role: ReadingRole = "core"
     title: ShortText
     introduction: TeachingText
     stage: Literal["why", "what", "how", "interact", "warning"] | None = None  # deprecated
@@ -265,6 +292,11 @@ class LessonPage(BaseModel):
                 if not self.code or max(block.code_lines.values()) > len(self.code.text.splitlines()):
                     raise ValueError("Traversal highlights must point to lines in the original code")
         return self
+
+
+def page_root_id(page: LessonPage) -> str:
+    """Prefer explicit membership, with a fallback for previously saved continuations."""
+    return page.continuation_of or re.sub(r"-continued(?:-[0-9]+)?$", "", page.id)
 
 
 PracticeSkill = Literal["概念辨析", "基础运算", "过程预测", "错误诊断", "条件变化", "情境迁移"]
@@ -393,15 +425,29 @@ class Lesson(BaseModel):
             raise ValueError("认知页型必须按规定顺序排列。")
         # A generated continuation adds a screen, not another cognitive beat.
         beats = []
-        for index, page in enumerate(self.pages):
-            previous = self.pages[index - 1] if index else None
-            continuation = (
-                previous and not previous.id.endswith("-continued") and page.kind == previous.kind
-                and page.id == continuation_page_id(previous.id) and page.sources == previous.sources
-                and all(not p.placeholder or (self.status == LessonStatus.partial and p.degraded and p.review_flags)
-                        for p in (previous, page))
+        first, position = None, 0
+        for page in self.pages:
+            continuation = first is not None and (
+                page.id == continuation_page_id(first.id, position + 1)
+                or (not page.continuation_of and position == 1 and page.id == first.id[:38] + "-continued")
             )
-            if page.kind is not None and not continuation:
+            if page.continuation_of and (not continuation or page.continuation_of != first.id):
+                raise ValueError("续屏必须按顺序紧跟对应的教学动作。")
+            if continuation:
+                same_action = (
+                    page.kind == first.kind and page.sources == first.sources
+                    and all(not p.placeholder or (self.status == LessonStatus.partial and p.degraded and p.review_flags)
+                            for p in (first, page))
+                )
+                if not same_action and page.continuation_of:
+                    raise ValueError("续屏必须保留本教学动作的页型、出处及待核状态。")
+                # Legacy authors could use a suffix for an independent page
+                # with its own sources. Only infer a continuation on a match.
+                if same_action:
+                    position += 1
+                    continue
+            first, position = page, 1
+            if page.kind is not None:
                 beats.append(page.kind)
         for kind in ("hook", "close"):
             if beats.count(kind) > 1:

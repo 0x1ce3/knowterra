@@ -121,6 +121,8 @@ export type NodeLevel = 'domain' | 'chapter' | 'section' | 'leaf'
 
 export interface LessonPage {
   id: string
+  continuation_of?: string | null
+  reading_role?: 'core' | 'support' | 'extension'
   title: string
   introduction: string
   stage?: 'why' | 'what' | 'how' | 'interact' | 'warning' | null

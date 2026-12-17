@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from .course_audit import mentions_hint, relevant_hint
-from .schema import Node, SourceRef, continuation_page_id
+from .schema import Node, SourceRef, page_root_id
 from .source_cues import source_cues
 
 if TYPE_CHECKING:
@@ -207,11 +207,15 @@ def delivery_advisories(teaching: TeachingPlan, script: LessonScript, pages):
     if teaching.level in _OVERVIEW:
         return []
     flags = []
+    by_action = {}
+    for page in pages:
+        if not (page.placeholder or page.degraded):
+            by_action.setdefault((page.kind, page_root_id(page)), []).append(page)
     for number, beat in enumerate(script.beats, 1):
         if beat.action not in _INTERMEDIATE:
             continue
         pid = f"{beat.action}-{number}"
-        screens = [p for p in pages if p.id in {pid, continuation_page_id(pid)} and not (p.placeholder or p.degraded)]
+        screens = by_action.get((beat.action, pid))
         if not screens:
             continue
         modes = {key for fid in beat.fact_ids for key in teaching.modes.get(fid, ())}

@@ -12,7 +12,7 @@ from .lesson_checks import inspect_page, prose, ratios
 from .lesson_quality import validate_page_quality
 from .lesson_recovery import placeholder_page, record_block
 from .model import ModelError, complete, decode_object, route_settings, supports_maas_lesson_streaming
-from .schema import LessonPage, SourceRef
+from .schema import LessonPage, SourceRef, page_root_id
 
 MAX_CALLS = 2
 
@@ -202,9 +202,9 @@ class Verification:
             return None
         return verdict
 
-    def check(self, page, snippets, prior, goal, *, allow_repair=True):
+    def check(self, page, snippets, prior, goal, *, allow_repair=True, issues=None, multiple_screens=False, siblings=None):
         """Return an unchanged/verified screen or None. Failures never expose a rejected screen."""
-        issues = inspect_page(page, snippets, prior)
+        issues = _screen_issues(page, snippets, prior, siblings=siblings) if issues is None else issues
         if not issues:
             if not page.placeholder:
                 for field, text in prose(page):
@@ -248,7 +248,7 @@ class Verification:
 
         if conflict:
             return hold("保留原文与讲解供比对，不自动改写引文。")
-        if len({(i.field, i.quote) for i in issues}) > 1:
+        if multiple_screens or len({(i.field, i.quote) for i in issues}) > 1:
             for other in issues:
                 if other != issue:
                     self.flags.append(f"{page.id}：正文复核 · 待核 · {other.rule}「{other.quote[:180]}」{other.reason}")
@@ -270,7 +270,7 @@ class Verification:
             candidate = _replace(page, issue, verdict.replacement)
             if candidate is None:
                 return hold("未能唯一定位有效修正。")
-            remaining = inspect_page(candidate, snippets, prior)
+            remaining = _screen_issues(candidate, snippets, prior, siblings=siblings)
             if any(not i.needs_judgment for i in remaining):
                 return hold(f"修正「{verdict.replacement[:180]}」复算仍有矛盾。")
             validate_page_quality(candidate, prior, goal, None)
@@ -285,7 +285,7 @@ class Verification:
         except (ValueError, ModelError, TypeError) as error:
             return hold(f"复核未完成（{type(error).__name__}）。")
 
-    def verify_application(self, screens, snippets, goal):
+    def verify_application(self, screens, snippets, goal, *, retained_ids=None):
         """Review the entire worked example once, including any continuation before first display."""
         refs = dict.fromkeys((r.material_id, r.page) for screen in screens for r in screen.sources)
         material = [snippets.get(key, "") for key in refs]
@@ -294,7 +294,7 @@ class Verification:
         # Only search the current node's allowed excerpts, never the project at large.
         # A changed reference must survive serialization and be visible to the reader.
         extras = {}
-        if claims and len(screens[0].sources) < 12:
+        if claims and not retained_ids and all(len(s.sources) < 12 for s in screens):
             known = "".join(material)
             missing = {m for c in claims for m in re.findall(r"(?=([一-鿿]{3}))", c) if m not in known}
             # A definition can reuse the same nouns as the worked example; score
@@ -309,7 +309,7 @@ class Verification:
                 # test. Prefer an already cited, complete ratio definition.
                 has_ratio = re.search(r"频率.{0,8}发生.{0,8}次数除以.{0,6}总次数", known) and all("频率" in c and "次数" in c for c in claims)
                 if score >= 2 and not has_ratio:
-                    extras[key] = text[:1200]
+                    extras[key] = text
                     material.append(extras[key])
         # Distinguish the conventions needed to invoke a named rule from
         # necessary conditions for an individual example to happen to agree.
@@ -347,7 +347,7 @@ class Verification:
         # Repeated derivations need separate checks. A continuation is part
         # of the same review, and retries cannot replenish its reserve.
         kind = screens[0].kind
-        purpose = (kind, screens[0].id.removesuffix("-continued"))
+        purpose = (kind, page_root_id(screens[0]))
         reserve = application or (claims and kind in {"formal", "demo", "counter", "close"})
         shared = self.stats.verification_calls < MAX_CALLS
         unproven = unsupported_converse(claims, "".join(material))
@@ -369,7 +369,7 @@ class Verification:
                     # Keep the problem data for references to an earlier example.
                     payload = {"sources": material, "教学目标（仅辅助理解任务，不作证明）": goal,
                                "断言条数": len(claims), "待证断言": [proof_task(s) for s in claims]}
-                    if any(re.search(r"方向|约定|同时|日期|上述|该例|材料|第.{1,3}[份组项]|例[子题]|判[错断]|作答", c) for c in claims):
+                    if len(screens) > 1 or any(re.search(r"方向|约定|同时|日期|上述|该例|材料|第.{1,3}[份组项]|例[子题]|判[错断]|作答", c) for c in claims):
                         payload["页内情境（待核，不可作证据）"] = [dict(prose(s)) for s in screens]
                         check += ("虚构例题可以提供新输入，不必在课件中出现同一例子。只用原文规则独立验证例题。"
                                   "把学生如何作答与客观结论分开。例如本题要求先标注再比较，是操作步骤。"
@@ -396,7 +396,11 @@ class Verification:
                     if extras:
                         key = next(iter(extras))
                         if quote in extras[key] and not any(quote in text for text in material[:-1]):
-                            screens[0].sources.append(SourceRef(material_id=key[0], page=key[1]))
+                            # Keep a borrowed definition visible beside the claim,
+                            # even if that claim is on the final continuation.
+                            for screen in screens:
+                                # split_page may share the list with the source page.
+                                screen.sources = [*screen.sources, SourceRef(material_id=key[0], page=key[1])]
                     return True
                 reason = verdict.basis if verdict.decision != "pass" else "复核依据无法定位"
             except (ValueError, ModelError, TypeError) as error:
@@ -404,6 +408,10 @@ class Verification:
         rule = "迁移条件" if application else "结论条件"
         record_block(self.stats, "正文复核", rule)
         self.stats.withheld_pages += len(screens)
+        if len(screens) > 1 and claims:
+            locations = [s.id for s in screens if conditions([s])]
+            if locations:
+                reason += " · 断言所在屏 " + "、".join(locations)
         self.flags.append(f"{screens[0].id}：正文复核 · {rule} · 待核 · {reason}")
         return False
 
@@ -413,9 +421,78 @@ class Verification:
             return result
         return self.withheld(page, node, number)
 
+    def screens(self, screens: list[LessonPage], snippets, prior, goal, node, number,
+                *, retained_ids: set[str]) -> list[LessonPage]:
+        """Preflight one action. Splitting must not turn multiple risks into multiple repairs."""
+        if len(screens) == 1 and screens[0].id not in retained_ids:
+            return [self.screen(screens[0], snippets, prior, goal, node, number)]
+        # A single procedure may have attached its code beside another part of the same action.
+        code = _procedure_code(screens)
+        findings = {}
+        context = list(prior)
+        for index, page in enumerate(screens):
+            if page.id not in retained_ids:
+                findings[page.id] = _screen_issues(page, snippets, context, code)
+            elif index and screens[index - 1].id in findings:
+                # A repaired fragment can also introduce a conflict at its right boundary.
+                previous = screens[index - 1]
+                findings[previous.id].extend(_boundary_issues(previous, page, snippets, code))
+            context.append(page)
+        multiple = sum(bool(issues) for issues in findings.values()) > 1
+        result = []
+        context = list(prior)
+        for page in screens:
+            if page.id not in retained_ids:
+                checked = self.check(page, snippets, context, goal, issues=findings[page.id],
+                                     multiple_screens=multiple, siblings=screens)
+                page = checked if checked is not None else self.withheld(page, node, number)
+            context.append(page)
+            result.append(page)
+        return result
+
     @staticmethod
     def withheld(page, node, number):
         fallback = placeholder_page(page.kind or "formal", number, page.sources, "正文推理待核对", node)
         fallback.id, fallback.kind, fallback.stage = page.id, page.kind, page.stage
+        fallback.continuation_of, fallback.reading_role = page.continuation_of, page.reading_role
         fallback.title = "本页推理待核对"
         return fallback
+
+
+def _procedure_code(screens):
+    codes = [p.code for p in screens if p.code and not p.placeholder]
+    return codes[0] if len(codes) == 1 else None
+
+
+def _screen_issues(page, snippets, prior, code=None, *, siblings=None):
+    if siblings:
+        code = _procedure_code(siblings)
+    # The source may be shown once at the beginning. Do not repeat or edit its
+    # notes when checking an instruction on a later screen.
+    probe = page
+    if code and not page.code and code.source in page.sources:
+        probe = page.model_copy(update={"code": code.model_copy(update={"notes": []})})
+    issues = inspect_page(probe, snippets, prior)
+    if siblings:
+        # A teacher edit or a local correction may change either boundary.
+        following = next((right for left, right in zip(siblings, siblings[1:]) if left.id == page.id), None)
+        if following:
+            issues.extend(_boundary_issues(page, following, snippets, code))
+    if prior:
+        issues.extend(_boundary_issues(prior[-1], page, snippets, code))
+    return issues
+
+
+def _boundary_issues(previous, page, snippets, code):
+    """Keep the same adjacent-step check when pagination cuts a procedure in two."""
+    if (previous.placeholder or page.placeholder or previous.kind != page.kind
+            or not previous.blocks or previous.blocks[-1].type != "steps"
+            or not page.blocks or page.blocks[0].type != "steps"
+            or page_root_id(previous) != page_root_id(page)):
+        return []
+    left, right = previous.blocks[-1], page.blocks[0]
+    if left.title.removesuffix("（续）") != right.title.removesuffix("（续）"):
+        return []
+    seam = right.model_copy(update={"steps": [left.steps[-1], right.steps[0]]})
+    pair = page.model_copy(update={"blocks": [seam], "code": page.code or previous.code or code, "images": []})
+    return [issue for issue in inspect_page(pair, snippets) if issue.rule == "指针步骤冲突"]

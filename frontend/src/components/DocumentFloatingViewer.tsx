@@ -110,8 +110,9 @@ function NodeDocumentViewer({
     currentPage.current = page
     onReadingPageChange?.(page)
   }, [onReadingPageChange])
-  const readyPages = job.ready_pages ?? previewPages.length
-  const totalPages = job.total_pages ?? 0
+  // One teaching action can make several reading screens available at once.
+  const readyActions = job.ready_pages ?? 0
+  const totalActions = job.total_pages ?? 0
 
   useEffect(() => {
     if (!preparing) return
@@ -234,8 +235,8 @@ function NodeDocumentViewer({
     : job.state === 'queued' ? '本节已优先排队。'
     : node.lesson?.practice_only && job.phase === 'composition' ? '正在生成并核验测验。'
     : node.lesson && job.phase === 'composition' ? '正在补全讲解并核对课件。'
-    : job.phase === 'composition' && totalPages > 0 && readyPages < totalPages
-      ? `正在写第 ${readyPages + 1} / ${totalPages} 页`
+    : job.phase === 'composition' && totalActions > 0 && readyActions < totalActions
+      ? `正在写第 ${readyActions + 1} 个环节`
       : generationStatus[job.phase ?? 'composition']
 
   return (
@@ -315,15 +316,16 @@ function NodeDocumentViewer({
                 {preview && (
                   <>
                     <p className="text-muted-foreground">
-                      已就绪 {readyPages}{totalPages > 0 ? ` / ${totalPages}` : ''} 页，后续页面生成中…
+                      {totalActions > 0 && <>讲解进度 {readyActions} / {totalActions} 个环节 · </>}{previewPages.length} 屏可读
                     </p>
-                    {totalPages > 0 && <Progress aria-label="微课生成进度" value={Math.min(100, 100 * readyPages / totalPages)} />}
+                    {totalActions > 0 && <Progress aria-label="微课生成进度" value={Math.min(100, 100 * readyActions / totalActions)} />}
                   </>
                 )}
               </div>
             ))}
             {lesson ? (
               <LessonReader key={initialPageId ?? undefined} tabBar={tabBar} initialPageId={initialPageId} onReadingPageChange={handleReadingPage} project={project} node={node} lesson={lesson} preview={preview}
+                modelConfigured={modelConfigured}
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated} onClose={onClose}
                 onExperimentReady={onLessonCreated} onRetry={modelConfigured ? retryLesson : undefined}
                 retryDisabled={preparing || job.state === 'failed'}

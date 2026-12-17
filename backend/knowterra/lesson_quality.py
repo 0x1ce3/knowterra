@@ -75,16 +75,18 @@ def body_chars(text: str) -> int:
     return len(re.sub(r"\s+", "", text))
 
 
-def page_body_size(page: LessonPage) -> int:
-    texts = [page.introduction]
-    for block in page.model_dump()["blocks"]:
-        texts.extend(block[key] for key in ("title", "text", "question") if isinstance(block.get(key), str))
-        for step in (*block.get("steps", []), *block.get("items", [])):
-            texts.extend(step[key] for key in ("title", "text") if isinstance(step.get(key), str))
-        texts.extend(block.get("options", []))
-        if prediction := block.get("prediction"):
-            texts.extend([prediction["question"], *prediction["options"]])
+def block_body_size(block: dict) -> int:
+    texts = [block[key] for key in ("title", "text", "question") if isinstance(block.get(key), str)]
+    for step in (*block.get("steps", []), *block.get("items", [])):
+        texts.extend(step[key] for key in ("title", "text") if isinstance(step.get(key), str))
+    texts.extend(block.get("options", []))
+    if prediction := block.get("prediction"):
+        texts.extend([prediction["question"], *prediction["options"]])
     return sum(map(body_chars, texts))
+
+
+def page_body_size(page: LessonPage) -> int:
+    return body_chars(page.introduction) + sum(map(block_body_size, page.model_dump()["blocks"]))
 
 
 def matches_next_node(text: str, node_id: str | None, title: str) -> bool:

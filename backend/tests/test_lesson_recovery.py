@@ -573,8 +573,10 @@ class ContinuationTests(unittest.TestCase):
                                 {"title": "条件一", "text": "乙" * 160},
                                 {"title": "条件二", "text": "丙" * 174},
                             ]}])
-        # The unbroken right block fits with the old two-character filler, but not the new bridge.
-        self.assertEqual(generation.split_page(source, 220), [source])
+        # Keep both steps together even if the resulting screen needs to scroll.
+        left, right = generation.split_page(source, 220)
+        self.assertEqual(left.blocks + right.blocks, source.blocks)
+        self.assertGreater(generation.page_body_size(right), 1.6 * 220)
         self.assertEqual(source.blocks[1].steps[0].text, "乙" * 160)
 
     def test_continuation_prefers_whole_phrase_or_generic_intro_over_a_truncated_word(self):

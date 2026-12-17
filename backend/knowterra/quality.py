@@ -17,7 +17,7 @@ from .lesson_quality import validate_page_quality
 from .lesson_reading import READING, clean_labels, refresh_reading
 from .lesson_verification import Verification
 from .schema import (
-    QUALITY_DIMENSIONS, FormulaBlock, GenerationStats, Lesson, LessonPage, LessonQuality, LessonStatus, Node, PredictionBlock, QualityQuote, TextBlock,
+    QUALITY_DIMENSIONS, FormulaBlock, GenerationStats, Lesson, LessonPage, LessonQuality, LessonStatus, Node, PredictionBlock, QualityQuote, TextBlock, page_root_id,
 )
 from .store import MaterialRecord
 
@@ -212,9 +212,16 @@ def _rewrite_page(settings, lesson, page_id, *, node, materials, neighbors, repa
         "全节目标": lesson.goal,
         "待重写页": _without_answers(original.model_dump(mode="json")),
         "初读核对": [s for s in lesson.review_flags if s.startswith(f"{page_id}：初读核对 · ")],
-        "本页课件": [{"课件": key[0], "页": key[1], "内容": value[:4000]} for key, value in snippets.items()],
+        "本页课件": [{"课件": key[0], "页": key[1], "内容": value} for key, value in snippets.items()],
         "自检意见": lesson.quality.reason if lesson.quality and page_id in lesson.quality.weak_pages else None,
     }
+    siblings = [s for s in lesson.pages if page_root_id(s) == page_root_id(original)]
+    if len(siblings) > 1:
+        position = siblings.index(original)
+        payload["同一推理的前后文"] = [
+            _without_answers(s.model_dump(mode="json")) for s in siblings[max(0, position-1):position+2]
+            if s is not original and not s.placeholder
+        ]
     if repair:
         if not snippets or not all(text.strip() for text in snippets.values()):
             raise ModelError("待补页没有足够的课件原文，原稿已保留。", 409)
@@ -288,11 +295,14 @@ def _rewrite_page(settings, lesson, page_id, *, node, materials, neighbors, repa
         flags = [flag for flag in lesson.review_flags if not flag.startswith(f"{page_id}：")]
         goal = lesson.goal or "学习课件中的这一节。"
         review = Verification(settings, GenerationStats(), flags)
-        if review.check(replacement, snippets, pages[:pages.index(replacement)], goal, allow_repair=False) is None:
+        group = [replacement if s.id == page_id else s for s in siblings]
+        if review.check(replacement, snippets, pages[:pages.index(replacement)], goal,
+                        allow_repair=False, siblings=group) is None:
             raise ValueError(flags[-1])
         if repair:
             require_page_content(replacement)
-            if not review.verify_application([replacement], snippets, goal):
+            retained = {s.id for s in siblings if s.id != page_id}
+            if not review.verify_application(group, snippets, goal, retained_ids=retained):
                 raise ValueError("课件依据或推演未通过独立复核。")
             replacement.degraded = False
             replacement.review_flags = [flag for flag in replacement.review_flags
