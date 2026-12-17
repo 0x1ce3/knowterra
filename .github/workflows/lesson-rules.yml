@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'frontend/src/lib/interaction.ts'
+      - 'frontend/src/lib/interaction-guidance.ts'
       - 'frontend/tests/interaction.test.mjs'
       - 'backend/**'
       - 'scripts/**'
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - 'frontend/src/lib/interaction.ts'
+      - 'frontend/src/lib/interaction-guidance.ts'
       - 'frontend/tests/interaction.test.mjs'
       - 'backend/**'
       - 'scripts/**'
@@ -45,5 +47,5 @@ jobs:
           node-version: '24'
       - name: Check bounded interactions and shared reader verdicts
         run: |
-          python -m unittest backend.tests.test_lab_math backend.tests.test_interaction
+          python -m unittest backend.tests.test_lab_math backend.tests.test_interaction backend.tests.test_interaction_numeric backend.tests.test_lesson_interactions
           node --test frontend/tests/interaction.test.mjs

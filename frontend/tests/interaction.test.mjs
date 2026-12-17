@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { evaluatePrediction, isInteractionBlock, isInteractionSource, readingDifference } from '../src/lib/interaction.ts'
+import { guidance, initialAttempt, readSession, saveSession, sessionKey, updateAttempt } from '../src/lib/interaction-guidance.ts'
 
 const range = {
   type: 'lab', title: '阶梯电费', view: 'interaction', version: 2, goal: '比较分界两侧的电费。',
@@ -46,6 +47,127 @@ function assertRejected(lab) {
   assert.equal(evaluatePrediction(lab, lab?.checkpoint?.correct_id), null)
   assert.equal(evaluatePrediction(lab, null), null)
 }
+
+const coached = {
+  ...compare,
+  teaching: {
+    why: '只能改变一个条件，另一个条件也变了就无法判断光照的影响。',
+    hints: { one: '数一数材料甲改变了几个条件？' },
+    transfer: '换一个条件试试。',
+  },
+  variant: {
+    ...compare, title: '独立试一题', goal: '检查温度是否也随光照变化。',
+    activity: { kind: 'compare', highlight: '改变光照强度和温度' },
+    checkpoint: {
+      ...compare.checkpoint, correct_id: 'one',
+      question: '哪段材料明确写出了「改变光照强度和温度」？',
+      explanation: '在材料甲中可以直接找到「改变光照强度和温度」。请对照另一段的条件。',
+    },
+  },
+}
+
+test('reopening the same exercise restores both attempts, scoped to learner, version and content', () => {
+  const scope = ['student-A', 'project', 'node', 'delivery-1', 'page']
+  const keyFor = (fields, lab) => sessionKey(JSON.stringify(fields), JSON.stringify(lab))
+  const key = keyFor(scope, coached)
+  const store = new Map()
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  const initial = readSession(null, coached)
+  try {
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+      getItem: id => store.get(id), setItem: (id, value) => store.set(id, value),
+    } })
+    const state = { practice: true,
+      main: { phase: 'resolved', first: 'one', selected: 'two' },
+      extra: { phase: 'reconsider', first: 'two', selected: 'two', clue: true } }
+    saveSession(null, coached, state)
+    assert.equal(store.size, 0)
+    saveSession(key, coached, state)
+    assert.deepEqual(JSON.parse(JSON.stringify(readSession(key, coached))), state)
+    assert.doesNotMatch(key + store.get(key), /student-A|原文|光照|材料|one|two|correct_id/)
+    for (let i = 0; i < scope.length; i++) {
+      const other = scope.map((s, j) => i === j ? s + '-new' : s)
+      assert.deepEqual(readSession(keyFor(other, coached), coached), initial)
+    }
+    assert.deepEqual(readSession(keyFor(scope, { ...coached, goal: '新目标' }), coached), initial)
+    const saved = JSON.parse(store.get(key))
+    for (const bad of ['{', 'null', 'z'.repeat(513),
+      ...[{ selected: 42 }, { first: -1 }, { phase: 'predict' }, { selected: 1, phase: 'reconsider' }]
+        .map(patch => JSON.stringify({ ...saved, main: { ...saved.main, ...patch } }))]) {
+      store.set(key, bad)
+      assert.deepEqual(readSession(key, coached), initial)
+    }
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get() { throw Error('blocked') } })
+    assert.doesNotThrow(() => saveSession(key, coached, state))
+    assert.deepEqual(readSession(key, coached), initial)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
+    else delete globalThis.sessionStorage
+  }
+})
+
+test('coaching accepts only wrong-option hint IDs and one fully verified same-kind follow-up', () => {
+  assert.equal(isInteractionBlock(coached), true)
+  for (const variant of [range, coached, { ...coached.variant, teaching: coached.teaching },
+    { ...coached.variant, checkpoint: compare.checkpoint }]) assertRejected({ ...coached, variant })
+  for (const hints of [{ two: '错误位置' }, { missing: '找不到选项' }, { one: 123 }, null]) {
+    assertRejected({ ...coached, teaching: { ...coached.teaching, hints } })
+  }
+})
+
+test('wrong prediction, second clue and correction preserve the first choice without exposing a solution', () => {
+  assert.equal(guidance(coached, initialAttempt), undefined)
+  assert.equal(updateAttempt(coached, initialAttempt, { type: 'reveal' }), initialAttempt)
+  assert.equal(updateAttempt(coached, initialAttempt, { type: 'choose', id: 'unknown' }), initialAttempt)
+  const wrong = updateAttempt(coached, initialAttempt, { type: 'choose', id: 'one' })
+  assert.deepEqual(wrong, { phase: 'reconsider', first: 'one', selected: 'one' })
+  assert.equal(guidance(coached, wrong), coached.teaching.hints.one)
+  assert.equal(updateAttempt(coached, wrong, { type: 'choose', id: 'two' }), wrong)
+  const clue = updateAttempt(coached, wrong, { type: 'clue' })
+  assert.notEqual(guidance(coached, clue), guidance(coached, wrong))
+  assert.doesNotMatch(guidance(coached, clue), /材料乙|只改变光照强度/)
+  const retry = updateAttempt(coached, clue, { type: 'retry' })
+  assert.deepEqual(retry, { phase: 'predict', first: 'one' })
+  const right = updateAttempt(coached, retry, { type: 'choose', id: 'two' })
+  assert.deepEqual(right, { phase: 'resolved', first: 'one', selected: 'two' })
+  assert.equal(updateAttempt(coached, right, { type: 'retry' }).first, 'one')
+  const independent = updateAttempt(coached.variant, initialAttempt, { type: 'choose', id: 'one' })
+  assert.deepEqual(independent, { phase: 'resolved', first: 'one', selected: 'one' })
+  assert.equal(right.selected, 'two')
+})
+
+test('uncertainty, explicit reveal and skip never invent a first answer', () => {
+  const unsure = updateAttempt(relation, initialAttempt, { type: 'uncertain' })
+  assert.equal(unsure.phase, 'reconsider')
+  assert.match(guidance(relation, unsure), /调用/)
+  const clue = updateAttempt(relation, unsure, { type: 'clue' })
+  assert.match(guidance(relation, clue), /右边/)
+  assert.equal(clue.first, undefined)
+  for (const shown of [updateAttempt(relation, unsure, { type: 'reveal' }),
+    updateAttempt(relation, initialAttempt, { type: 'skip' })]) {
+    assert.equal(shown.phase, 'resolved')
+    assert.equal(shown.first, null)
+    assert.equal(shown.selected, undefined)
+    const retry = updateAttempt(relation, shown, { type: 'retry' })
+    assert.equal(updateAttempt(relation, retry, { type: 'choose', id: 'node_S' }).first, null)
+  }
+})
+
+test('legacy labs offer task-specific clues and explicit answer leaks fall back to the same guidance', () => {
+  const wrong = updateAttempt(compare, initialAttempt, { type: 'choose', id: 'one' })
+  for (const one of ['正确答案为材料乙', compare.checkpoint.explanation]) {
+    const unsafe = { ...compare, teaching: { why: '核查条件。', hints: { one } } }
+    assert.equal(guidance(unsafe, wrong), guidance(compare, wrong))
+  }
+  const rates = { ...range, activity: { ...range.activity, boundaries: [1] } }
+  const lower = updateAttempt(rates, initialAttempt, { type: 'choose', id: 'decrease' })
+  const equal = updateAttempt(rates, initialAttempt, { type: 'choose', id: 'equal' })
+  assert.match(guidance(rates, lower), /更小/)
+  assert.match(guidance(rates, equal), /相等/)
+  const clue = guidance(rates, updateAttempt(rates, lower, { type: 'clue' }))
+  assert.match(clue, /100 度/)
+  assert.doesNotMatch(clue, /50\.80|增大/)
+})
 
 test('step comparisons preserve signs and scale, and jumps must have two neighbors', () => {
   assert.equal(readingDifference('49.50', '50.00'), '+0.50')

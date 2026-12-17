@@ -21,6 +21,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type LessonPageKind, type NodeProgress, type Project, type ReadingPageContext } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { DocumentSection } from './DocumentCard'
+import { LabSessionScope } from './labs/InteractionLab'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
 
 type UpdateProgress = (projectId: string, nodeId: string, progress: NodeProgress) => void
@@ -84,7 +85,8 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
   const [answeredPredictions, setAnsweredPredictions] = useState<number[]>([])
   const kind = resolvePageKind(page)
   const legacy = page.kind == null
-  const showExperimentContext = legacy && experiment && page.stage === 'interact'
+  const guided = page.blocks.some(block => block.type === 'lab' && block.view === 'interaction')
+  const showExperimentContext = legacy && experiment && page.stage === 'interact' && !guided
   const nextPrediction = legacy && page.stage === 'interact'
     ? page.blocks.findIndex((block, index) => block.type === 'prediction' && !answeredPredictions.includes(index))
     : -1
@@ -116,14 +118,16 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
     <p className="text-xs font-semibold text-[var(--beat-ink)]">{kind === 'counter' ? '避坑要点' : '本页要点'}</p>
     <LessonText className="font-medium leading-7 text-foreground" text={page.claim} />
   </Card>
-  const deferSummary = kind === 'hook' && visibleBlocks.some(block => block.type === 'prediction')
+  // The page's claim and introduction can give away the answer. Keep them in
+  // the reading tab, separate from the prediction and its source passages.
+  const deferSummary = (!experiment && guided) || (kind === 'hook' && visibleBlocks.some(block => block.type === 'prediction'))
   const slideViews = slides.map((slide, i) => <AnnotatedSlide key={i} projectId={project.id} slide={slide} />)
   const codeView = code && <AnnotatedCode projectId={project.id} sourceCode={code} activeLine={activeLine} onLine={setActiveLine} />
   return (
     <article className={cn('mx-auto grid w-full min-w-0 grid-cols-1 items-start gap-y-5 wrap-anywhere',
       paired ? '@[65rem]/reader:grid-cols-[minmax(0,1.16fr)_minmax(0,1fr)] @[65rem]/reader:grid-rows-[auto_1fr] @[65rem]/reader:gap-x-8'
         : experiment || walk || proof ? 'max-w-6xl' : 'max-w-3xl')}>
-      {!treeLab && <div className="min-w-0 space-y-5">
+      {!treeLab && !(experiment && guided) && <div className="min-w-0 space-y-5">
         <PageHeading page={page} />
         {!deferSummary && summary}
         <LessonText className="text-base leading-8" text={page.introduction} />
@@ -536,6 +540,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
 }) {
   // Explicit jumps and the existing wrong-answer review take precedence.
   const bookmark = learnerKey('atlas:page:' + JSON.stringify([project.id, node.id]), learnerScope())
+  const labRevision = lesson.delivery_key ?? lesson.published_at
   const [index, setIndex] = useState(() => {
     if (initialPageId) return reviewIndex(lesson.pages, initialPageId)
     if (preview) return 0
@@ -782,9 +787,11 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
             </nav>
           )}
           {experimentPages.filter(item => item.id === activeLab || openedLabs.includes(item.id)).map(item => (
-            <div key={item.id} hidden={item.id !== activeLab}>
-              <ReadingPage project={project} page={item} experiment onSource={onSource} onRelated={onRelated}
-                entry={entry?.id === item.id ? entry : undefined} />
+            <div key={JSON.stringify([bookmark, labRevision, preview, item.id])} hidden={item.id !== activeLab}>
+              <LabSessionScope.Provider value={preview ? null : JSON.stringify([identity().mode, bookmark, labRevision, item.id])}>
+                <ReadingPage project={project} page={item} experiment onSource={onSource} onRelated={onRelated}
+                  entry={entry?.id === item.id ? entry : undefined} />
+              </LabSessionScope.Provider>
             </div>
           ))}
         </TabsContent>}

@@ -16,6 +16,8 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from .chapter_orchestrator import ChapterContext
+from . import lesson_interactions
+from .lab import LabBlock
 from .course_audit import coverage_advisories, mentions_hint, page_checklist, relevant_hint
 from .lesson_teaching import METHODS, TeachingPlan, delivery_advisories, is_goal, review_cues, supplement
 from .lesson_reading import READING, clean_labels, reading_guidance, refresh_reading, required_terms
@@ -60,7 +62,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d5", "pages-d19", "checks-d27", "practice-d26")
+LESSON_VERSIONS = ("script-d5", "pages-d20", "checks-d27", "practice-d26")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -201,11 +203,19 @@ class EvidencePlan(BaseModel):
     prerequisites: list[ShortText] = Field(default_factory=list, max_length=12)
     likely_confusions: list[ShortText] = Field(default_factory=list, max_length=12)
     proposal: dict | None = None
+    interaction: dict | None = None
 
     @field_validator("proposal", mode="before")
     @classmethod
     def optional_proposal(cls, value):
         return value if isinstance(value, dict) and len(str(value)) <= 6000 else None
+
+    @field_validator("interaction", mode="before")
+    @classmethod
+    def optional_interaction(cls, value):
+        if value is None:
+            return None
+        return value if isinstance(value, dict) and len(str(value)) <= 6000 else {}
 
 
 def _decode_evidence(content: str) -> dict:
@@ -385,6 +395,7 @@ claim 正例「位置编号即结点序号，父子关系由下标算出」，�
 
 def _has_prediction(page: LessonPage) -> bool:
     return any(isinstance(block, PredictionBlock) or (isinstance(block, BinaryTraversalBlock) and block.prediction)
+               or (isinstance(block, LabBlock) and block.spec.version == 2)
                for block in page.blocks)
 
 
@@ -396,6 +407,8 @@ def _normalize_page_blocks(composed: dict) -> None:
     for page in pages:
         if not isinstance(page, dict) or not isinstance(page.get("blocks"), list):
             continue
+        # Lab specs are assembled locally, never from a writer's page draft.
+        page["blocks"] = [b for b in page["blocks"] if not (isinstance(b, dict) and b.get("type") == "lab")]
         images = page.get("images", [])
         if not isinstance(images, list):
             continue
@@ -852,6 +865,7 @@ def generate_page(
     teaching: TeachingPlan | None = None,
     throttled: Event | None = None,
     revision_reason: str = "",
+    interaction: lesson_interactions.DemoInteraction | None = None,
 ) -> LessonPage:
     if throttled is not None and throttled.is_set():
         return placeholder_page(beat.action, number, beat.source_refs, "服务限流，等待续写", node, goal=script.claim)
@@ -860,7 +874,7 @@ def generate_page(
     prompt += reading_guidance(beat.action, facts, sources, has_intuition=any(
         p.kind == "intuition" and not (p.placeholder or p.degraded) for p in prior))
     if beat.action in {"formal", "demo", "counter"}:
-        prompt += "\n" + _VISUAL_BLOCKS
+        prompt += "\n" + (_VISUAL_BLOCKS.replace("预测题另写独立 prediction 块。", "") if interaction else _VISUAL_BLOCKS)
         prompt += (
             "\n先尝试反例，再写结论。原文给出的可行做法或充分条件不能自动变成必要条件。"
             "有符号或方向约定时，先陈述按约定可直接使用的公式。勿用“只有…才符号一致”之类逆向断言。"
@@ -902,9 +916,10 @@ def generate_page(
         prompt += (
             "\n第一块用短 text 标明示例输入。随后用 binary-traversal 或 steps 跟做，解释关键转折，避免复述每一帧。"
             "引言不放 LaTeX。需要计算时，公式块放表达式、步骤用词语讲怎么代入。"
-            "加 prediction 块 {type,title,question,options,answer_index,explanation}，从零开始的唯一正确下标，"
-            "给一个变化后的输入，题前不要泄露答案。"
         )
+        prompt += lesson_interactions.DEMO if interaction else (
+            "加 prediction 块 {type,title,question,options,answer_index,explanation}，从零开始的唯一正确下标，"
+            "给一个变化后的输入，题前不要泄露答案。")
     if beat.action == "counter":
         prompt += "\n以 steps 或 compare 对照具体错法和正解，标明错在哪一步，并用同一输入说明修正为什么有效。"
     if beat.action == "close":
@@ -925,6 +940,8 @@ def generate_page(
         "已用素材": [_used_page_material(page, beat.action) for page in prior],
     }
     if beat.action == "demo":
+        if interaction:
+            payload["互动目标"] = interaction.context()
         for fact in facts:
             diagram = fact.diagram or {}
             if diagram.get("kind") != "tree":
@@ -1055,8 +1072,13 @@ def generate_page(
         stats.page_retries += int(attempt > 0)
         draft = None
         try:
-            draft = decode_object(_complete_tiered(settings, messages, tier="strong", stats=stats))
-            return accept_draft(draft)
+            response = _complete_tiered(settings, messages, tier="strong", stats=stats)
+            draft = decode_object(response)
+            draft.pop("interaction_action", None)
+            page = accept_draft(draft)
+            if interaction:
+                interaction.compile(response, stats)
+            return page
         except StreamDeadlineError:
             reason = "本页流式读取超时"
             record_block(stats, "写页", reason)
@@ -1079,9 +1101,12 @@ def generate_page(
                 fixed, fixes = repair_page_shape(draft, snippets, image_hooks)
                 if fixes:
                     try:
-                        return accept_draft(fixed, [
+                        page = accept_draft(fixed, [
                             flag if flag.startswith("写页：") else f"W2 结构修复：{flag}" for flag in fixes
                         ])
+                        if interaction:
+                            interaction.compile(response, stats)
+                        return page
                     except (ValueError, TypeError) as fixed_error:
                         error = fixed_error
                         reason = page_block_reason(error)
@@ -1714,7 +1739,7 @@ def _generate_scripted_lesson(
 ) -> Lesson:
     facts = {fact.id: fact for fact in plan.facts}
     review_flags = []
-    teaching = TeachingPlan.build(node, plan, evidence)
+    teaching = TeachingPlan.build(node, plan, evidence, interactive=settings.interactive_lessons)
     protected_details = {hook.protected_detail for hook in (image_hooks or {}).values() if hook.protected_detail}
 
     def script_attempt() -> None:
@@ -1769,6 +1794,13 @@ def _generate_scripted_lesson(
     previous_summary = None
     room = _LESSON_PAGE_LIMITS[node.level][1] - len(script.beats)
     previous = {p.id: p for p in node.lesson.pages} if resume else {}
+    demo_number, demo = None, None
+    if settings.interactive_lessons:
+        if any(isinstance(b, LabBlock) for p in previous.values() if not p.placeholder for b in p.blocks):
+            stats.interaction_status = "resumed"
+        else:
+            demo_number, demo = lesson_interactions.select_demo(plan.interaction, script.beats, evidence, facts,
+                                                                stats, review_flags)
     throttled = Event()
     for number, beat in enumerate(script.beats, 1):
         pid = f"{beat.action}-{number}"
@@ -1799,6 +1831,7 @@ def _generate_scripted_lesson(
                     split_pages=overflow, hierarchy_context=hierarchy_context, chapter_context=chapter_context, teaching=teaching,
                     throttled=throttled,
                     image_hooks=image_hooks, revision_reason=revision_reason,
+                    interaction=demo if number == demo_number else None,
                 )
                 # Review the complete beat before preview, including any continuation.
                 assigned = [facts[fid] for fid in beat.fact_ids]
@@ -1842,6 +1875,8 @@ def _generate_scripted_lesson(
                         if overflow:
                             overflow.clear()
                 break
+            if demo and number == demo_number:
+                lesson_interactions.attach(demo, [page, *(overflow or ())], pages, node, script.claim, stats, review_flags)
         pages.append(page)
         if overflow:
             pages.extend(overflow)
@@ -1948,7 +1983,7 @@ def _lesson_content_fingerprint(
         return None, {}, {}
     payload = [
         settings.model, settings.fast_model,
-        settings.url, EVIDENCE_PROMPT_VERSION, LESSON_VERSIONS,
+        settings.url, EVIDENCE_PROMPT_VERSION, LESSON_VERSIONS, settings.interactive_lessons,
         sorted((neighbors or {}).items()), sorted((neighbor_claims or {}).items()),
         node.title,
         node.summary,
@@ -1994,6 +2029,16 @@ def _hydrate_cached_lesson(
             if any(item is None for item in remapped_sources):
                 return None
             page["sources"] = remapped_sources
+            for block in page.get("blocks", []):
+                if not isinstance(block, dict):
+                    return None
+                if block.get("type") == "lab" and block["spec"]["version"] == 2:
+                    spec = block["spec"]
+                    for ref in [*spec["target"]["sources"], *spec["snippets"]]:
+                        remapped = remap_ref(ref)
+                        if not remapped:
+                            return None
+                        ref.update(remapped)
             for image in page.get("images", []):
                 if not isinstance(image, dict):
                     return None
@@ -2060,7 +2105,8 @@ def generate_lesson(
                 # A remapped source or a newly detected contradiction must never reach preview.
                 snippets = {(m.id, p.number): p.text for m in materials for p in m.pages
                             if (m.id, p.number) in source_to_digest}
-                if any(inspect_page(page, snippets, hydrated.pages[:i]) for i, page in enumerate(hydrated.pages)):
+                if (not lesson_interactions.valid_cached_sources(hydrated, snippets)
+                        or any(inspect_page(page, snippets, hydrated.pages[:i]) for i, page in enumerate(hydrated.pages))):
                     hydrated = None
             if hydrated is not None:
                 if on_page_ready is not None:
@@ -2069,6 +2115,10 @@ def generate_lesson(
                 stats.status = hydrated.status
                 stats.page_count = len(hydrated.pages)
                 stats.cache_hit = True
+                if settings.interactive_lessons:
+                    stats.interaction_status = ("resumed" if any(
+                        isinstance(b, LabBlock) and b.spec.version == 2 for p in hydrated.pages for b in p.blocks
+                    ) else hydrated.generation_stats.interaction_status)
                 questions = [question for group in hydrated.practice for question in group]
                 option_count = sum(len(question.options) for question in questions)
                 stats.feedback_coverage = (
@@ -2287,6 +2337,8 @@ def _generate_lesson(
 
     if stats is not None and supports_maas_lesson_streaming(settings) and len(evidence) <= 3:
         extraction_prompt += joint_script_instruction(node.level)
+    if stats is not None and settings.interactive_lessons:
+        task["可选互动取证"] = lesson_interactions.EXTRACT
     if node.anchor:
         task["建图原文短引"] = node.anchor
 

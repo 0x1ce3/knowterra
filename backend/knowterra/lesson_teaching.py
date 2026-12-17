@@ -63,9 +63,10 @@ class TeachingPlan:
     difficulty: str
     media: dict[str, str]
     traversal_ids: frozenset[str]
+    interaction_facts: tuple[str, ...] = ()
 
     @classmethod
-    def build(cls, node: Node, evidence: EvidencePlan, sources: list[dict]):
+    def build(cls, node: Node, evidence: EvidencePlan, sources: list[dict], *, interactive=False):
         modes = {fact.id: _modes(fact) for fact in evidence.facts}
         # Estimate teaching burden, not learner ability. Long or mixed solutions need smaller steps.
         distinct = {key for keys in modes.values() for key in keys}
@@ -83,8 +84,12 @@ class TeachingPlan:
         traversal_ids = frozenset(f.id for f in evidence.facts
                                   if "二叉树" in node.title + f.detail and "遍历" in node.title + f.detail
                                   and set(modes[f.id]) & {"algorithm", "code"})
+        interaction_facts = ()
+        if interactive and evidence.interaction and node.level not in _OVERVIEW:
+            from .lesson_interactions import cited_fact_ids
+            interaction_facts = cited_fact_ids(evidence.interaction, evidence.facts)
         return cls(node.level, modes, tuple(evidence.prerequisites), tuple(evidence.likely_confusions),
-                   difficulty, media, traversal_ids)
+                   difficulty, media, traversal_ids, interaction_facts)
 
     def outline(self):
         keys = dict.fromkeys(k for values in self.modes.values() for k in values)
@@ -100,6 +105,9 @@ class TeachingPlan:
             "逐项目标": {fid: [METHODS[k][0] for k in modes] for fid, modes in self.modes.items()},
             "组织方式": guidance,
             "媒介": self.media,
+            **({"互动安排": {"事实": self.interaction_facts,
+                           "做法": "将这些事实和对应出处放进同一 demo。先给观察条件，留一步给学生独立预测。"}}
+               if self.interaction_facts else {}),
         }
 
     def page(self, beat: Beat, script: LessonScript):

@@ -57,6 +57,8 @@ _HIDDEN_FIELDS = {"answer", "answer_index", "explanation", "feedback", "expected
 
 def _without_answers(value):
     if isinstance(value, dict):
+        if value.get("type") == "lab" and value.get("spec", {}).get("version") == 2:
+            return {"type": "lab", "title": value["title"], "goal": value["spec"]["target"]["goal"]}
         return {key: _without_answers(item) for key, item in value.items() if key not in _HIDDEN_FIELDS}
     if isinstance(value, list):
         return [_without_answers(item) for item in value]
@@ -270,6 +272,11 @@ def _rewrite_page(settings, lesson, page_id, *, node, materials, neighbors, repa
         candidate["review_flags"] = [
             flag for flag in raw_page.review_flags if not flag.startswith(("R5 ", "R6 "))
         ] + advisories
+        # Only normalise editable prose. A comparison operator in an original
+        # snippet must remain byte-for-byte identical to the cited material.
+        for index, block in enumerate(original.blocks):
+            if block.type == "lab":
+                candidate["blocks"][index] = block
         normalize_page_math(candidate)
         replacement = LessonPage.model_validate(candidate)
         # Keep all original media metadata. Verify code against the supplied source text.

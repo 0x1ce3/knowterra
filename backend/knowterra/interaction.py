@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
-from .lab_math import OPERATIONS, compile_range, parse_number
+from .lab_math import OPERATIONS, _compile, _fixed, compile_range, parse_number
 
 
 class Contract(BaseModel):
@@ -176,9 +176,11 @@ def _signed_step(delta, precision):
     return f"{sign}{whole}" + (f".{decimal:0{precision}d}" if precision else "")
 
 
-def _change(intent: Change, evidence: Quantity, operations):
-    grid = compile_range(intent.expression, lower=evidence.lower, upper=evidence.upper,
+def _change(intent: Change, evidence: Quantity, operations, *, table=False):
+    grid = compile_range("x" if table else intent.expression, lower=evidence.lower, upper=evidence.upper,
                          step=evidence.step, precision=evidence.precision, operations=operations)
+    if table:
+        grid = [(x, _fixed(parse_number(evidence.readings[x]), evidence.precision)) for x, _ in grid]
     low, step = parse_number(evidence.lower), parse_number(evidence.step)
 
     def index(value):
@@ -207,11 +209,20 @@ def _change(intent: Change, evidence: Quantity, operations):
     if not required <= checked:
         raise ValueError("缺少端点、预测点或分界两侧的独立读数。")
     if evidence.reference is not None:
-        expected = compile_range(evidence.reference, lower=evidence.lower, upper=evidence.upper,
-                                 step=evidence.step, precision=evidence.precision, operations=OPERATIONS)
-        for point, reference in zip(grid, expected, strict=True):
-            if point != reference:
-                raise ValueError(f"刻度 {point[0]} 与独立公式不符。")
+        # Rounded readings can hide a wrong expression, or make equal steps
+        # appear unequal (0, 1/3, 2/3 displayed as 0.00, 0.33, 0.67).
+        reference = _compile(evidence.reference, OPERATIONS)
+        proposed = _compile(intent.expression, operations)
+        exact = []
+        for tick, shown in grid:
+            x = parse_number(tick)
+            try:
+                value = reference(x)
+            except ZeroDivisionError as exc:
+                raise ValueError(f"刻度 {tick} 的原式分母为零。") from exc
+            if proposed(x) != value or shown != _fixed(value, evidence.precision):
+                raise ValueError(f"刻度 {tick} 与独立公式不符。")
+            exact.append(value)
     elif len(checked) != len(grid):
         raise ValueError("只有局部读数，无法核对其余刻度，请提供独立公式或完整读数。")
 
@@ -234,6 +245,12 @@ def _change(intent: Change, evidence: Quantity, operations):
                     f"再到 {_display(after[0], x)}。第二步和第一步相比，{y.label}的增量会怎样变化？")
         explanation = (f"按显示读数，第一步{y.label}变化 {_display(_signed_step(first, evidence.precision), y)}，"
                        f"第二步变化 {_display(_signed_step(second, evidence.precision), y)}。")
+    if evidence.reference is not None:
+        actual = exact[stop] - exact[start]
+        if intent.observe == "increments":
+            actual = exact[stop] - 2 * exact[start + 1] + exact[start]
+        if (actual > 0) != (delta > 0) or (actual < 0) != (delta < 0):
+            raise ValueError("当前精度下舍入会改变判断，暂不判分。")
     answer = "increase" if delta > 0 else "decrease" if delta < 0 else "equal"
     if intent.observe == "value":
         question = (f"{x.label}从 {_display(before[0], x)} 变为 {_display(after[0], x)}，"
@@ -339,7 +356,15 @@ def prepare_interaction(proposal: str, target: Target | dict | None, snippets: M
             if not isinstance(text, str) or source.quote not in text:
                 raise ValueError("未能在已核对的来源页找到完整条件。")
         if isinstance(intent, Change):
-            activity, checkpoint = _change(intent, target.evidence, operations)
+            table = intent.expression == "table"
+            if table:
+                # Only verified tabular evidence can be looked up. A formula
+                # still requires an independently supplied executable proposal.
+                from .interaction_numeric import numeric_target
+                if re.search("[=＝]", sources[0].quote) or target != numeric_target(
+                        target.model_dump(exclude={"evidence": {"readings", "reference"}}), snippets):
+                    raise ValueError("只允许查阅已独立核对的完整原表。")
+            activity, checkpoint = _change(intent, target.evidence, operations, table=table)
         elif isinstance(intent, Locate):
             activity, checkpoint = _locate(intent, target.evidence, sources)
         else:

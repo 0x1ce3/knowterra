@@ -80,7 +80,12 @@ def _page_preview(page):
         elif block.type == "prediction":
             lines.extend([block.question, *block.options, block.explanation])
         elif block.type == "lab":
-            lines.append(f"交互实验 · {len(block.public_payload()['frames'])} 步")
+            payload = block.public_payload()
+            if payload.get("version") == 2:
+                lines.extend([payload["goal"], payload["checkpoint"]["question"],
+                              payload["checkpoint"]["explanation"], payload["teaching"]["why"]])
+            else:
+                lines.append(f"交互实验 · {len(payload['frames'])} 步")
     return "\n".join(line for line in lines if line)
 
 

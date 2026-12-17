@@ -28,7 +28,7 @@ CASES = {
     "tree": ("try41", "preorder-recursive", "21e012ccfb7cb66286191c43c00c908cba8fa312259dcfb505ef3c117b2aa60e"),
     "wave": ("try39", "wavefunction-properties", "6783ace5dc7e2c36a0cdd43260441fc800bcd13b364895a364c23bc13682df41"),
 }
-RULE_HASH = "6d48308e4b8102daaab0a5377d7bfd461341131dfa592dee7a914c1f92b28810"
+RULE_HASH = "816ea32616d4a755032c52ef52ffcb429dfdc2b61833b50fe0446e25ce892639"
 # Never pass these prompts, the reference manuscripts or the unblinding keys to the model.
 CHALLENGES = {
     "tree": "新树的根为 M。M 的左、右孩子为 N 和 P，N 只有右孩子 Q，Q 只有左孩子 R，其他位置都为空。"

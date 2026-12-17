@@ -259,6 +259,10 @@ class LessonPage(BaseModel):
     @model_validator(mode="after")
     def valid_traversal_code_lines(self):
         for block in self.blocks:
+            if isinstance(block, LabBlock) and block.spec.version == 2:
+                allowed = {(ref.material_id, ref.page) for ref in self.sources}
+                if any((ref.material_id, ref.page) not in allowed for ref in block.spec.target.sources):
+                    raise ValueError("互动材料必须来自本页已核对的课件出处。")
             if isinstance(block, BinaryTraversalBlock) and block.code_lines:
                 if not self.code or max(block.code_lines.values()) > len(self.code.text.splitlines()):
                     raise ValueError("Traversal highlights must point to lines in the original code")
@@ -327,6 +331,8 @@ class GenerationStats(BaseModel):
     resumed_pages: int = Field(default=0, ge=0)
     verified_repairs: int = Field(default=0, ge=0)
     withheld_pages: int = Field(default=0, ge=0)
+    interaction_status: Literal["off", "not_proposed", "declined", "accepted", "resumed"] = "off"
+    interaction_ms: int = Field(default=0, ge=0)
 
 
 QualityDimension = Literal["restate", "exemplify", "distinguish", "predict", "transfer"]

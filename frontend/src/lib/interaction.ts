@@ -18,7 +18,7 @@ export interface RangeActivity {
   values: [string, string][]
 }
 
-export interface InteractionBlock {
+interface InteractionTask {
   type: 'lab'
   title: string
   view: 'interaction'
@@ -33,6 +33,11 @@ export interface InteractionBlock {
   }
   activity: RangeActivity | { kind: 'compare'; highlight: string; criterion?: string; contrast?: string }
     | { kind: 'relation'; highlight: string; focus: string; direction: 'incoming' | 'outgoing'; verb: string }
+}
+
+export interface InteractionBlock extends InteractionTask {
+  teaching?: { why: string; hints: Record<string, string>; transfer?: string }
+  variant?: InteractionTask
 }
 
 type Checkpoint = InteractionBlock['checkpoint']
@@ -159,12 +164,34 @@ function validRange(raw: unknown, checkpoint: Checkpoint) {
     && checkpoint.explanation.replaceAll(' ', '') === explanation.replaceAll(' ', '')
 }
 
+function validTeaching(value: unknown, checkpoint: Checkpoint) {
+  if (!fields(value, 'why', 'hints') && !fields(value, 'why', 'hints', 'transfer')) return false
+  const { hints } = value
+  return text(value.why, 600) && (!('transfer' in value) || text(value.transfer, 600))
+    && hints !== null && typeof hints === 'object' && !Array.isArray(hints)
+    && Object.entries(hints).every(([id, hint]) =>
+      id !== checkpoint.correct_id && checkpoint.options.some(option => option.id === id) && text(hint, 600))
+}
+
 export function isInteractionBlock(raw: unknown): raw is InteractionBlock {
-  if (!fields(raw, 'type', 'title', 'view', 'version', 'goal', 'sources', 'checkpoint', 'activity')
+  if (!validTask(raw, true)) return false
+  if (!('variant' in raw)) return true
+  const { variant } = raw
+  return validTask(variant, false) && variant.activity.kind === raw.activity.kind
+}
+
+function validTask(raw: unknown, allowVariant: boolean): raw is InteractionBlock {
+  const keys = ['type', 'title', 'view', 'version', 'goal', 'sources', 'checkpoint', 'activity']
+  if (typeof raw === 'object' && raw) {
+    if (allowVariant && 'teaching' in raw) keys.push('teaching')
+    if (allowVariant && 'variant' in raw) keys.push('variant')
+  }
+  if (!fields(raw, ...keys)
     || raw.type !== 'lab' || raw.view !== 'interaction' || raw.version !== 2 || !text(raw.title, 80) || !text(raw.goal, 600)) return false
   const { sources, checkpoint, activity } = raw
   if (!Array.isArray(sources) || !sources.length || sources.length > 4 || !sources.every(isInteractionSource)
     || new Set(sources.map(item => item.id)).size !== sources.length || !isCheckpoint(checkpoint)) return false
+  if ('teaching' in raw && !validTeaching(raw.teaching, checkpoint)) return false
   if (!fields(activity, 'kind', 'highlight') && !fields(activity, 'kind', 'highlight', 'criterion', 'contrast')
     && !fields(activity, 'kind', 'highlight', 'focus', 'direction', 'verb')) {
     return validRange(activity, checkpoint)

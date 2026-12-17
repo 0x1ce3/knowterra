@@ -358,7 +358,7 @@
   },
   {
     "id": "G01",
-    "site": "lesson_generation.py:157",
+    "site": "lesson_generation.py:159",
     "anchor": "_retain_sibling_diagram_fact#23a01c1659ddbb0e",
     "grade": "BLOCK",
     "condition": "ValueError('计划没有空间保留原图的叶子与兄弟关系。')",
@@ -367,7 +367,7 @@
   },
   {
     "id": "G02",
-    "site": "lesson_generation.py:441",
+    "site": "lesson_generation.py:454",
     "anchor": "_resolve_code_lines#4e213c2d08e853d0",
     "grade": "BLOCK",
     "condition": "ValueError('code.source_lines must select valid consecutive lines in the cited source')",
@@ -376,7 +376,7 @@
   },
   {
     "id": "G03",
-    "site": "lesson_generation.py:490",
+    "site": "lesson_generation.py:503",
     "anchor": "_validate_page_media#502141d2a9d2a911",
     "grade": "BLOCK",
     "condition": "ValueError('讲解页缺少可核对的课件出处。')",
@@ -385,7 +385,7 @@
   },
   {
     "id": "G04",
-    "site": "lesson_generation.py:494",
+    "site": "lesson_generation.py:507",
     "anchor": "_validate_page_media#a100902b097ac504",
     "grade": "BLOCK",
     "condition": "ValueError('图片只可引用本页已提供的课件原图。')",
@@ -394,7 +394,7 @@
   },
   {
     "id": "G05",
-    "site": "lesson_generation.py:498",
+    "site": "lesson_generation.py:511",
     "anchor": "_validate_page_media#337ae539e190bd24",
     "grade": "BLOCK",
     "condition": "ValueError('代码必须引用本拍课件。')",
@@ -403,7 +403,7 @@
   },
   {
     "id": "G06",
-    "site": "lesson_generation.py:501",
+    "site": "lesson_generation.py:514",
     "anchor": "_validate_page_media#a716455e36669dee",
     "grade": "BLOCK",
     "condition": "ValueError('Code must occur in the cited source')",
@@ -412,7 +412,7 @@
   },
   {
     "id": "G07",
-    "site": "lesson_generation.py:503",
+    "site": "lesson_generation.py:516",
     "anchor": "_validate_page_media#e41df8a18e6d7cb3",
     "grade": "BLOCK",
     "condition": "ValueError('Related node is not a candidate')",
@@ -421,7 +421,7 @@
   },
   {
     "id": "G08",
-    "site": "lesson_generation.py:513",
+    "site": "lesson_generation.py:526",
     "anchor": "_validate_fact_coverage#6dc71df8f74a83ab",
     "grade": "BLOCK",
     "condition": "ValueError('Every extracted fact needs a coverage entry')",
@@ -430,7 +430,7 @@
   },
   {
     "id": "G09",
-    "site": "lesson_generation.py:518",
+    "site": "lesson_generation.py:531",
     "anchor": "_validate_fact_coverage#92680382a6b98f1f",
     "grade": "BLOCK",
     "condition": "ValueError(f'Fact {fact.id} needs a lesson page citing its source')",
@@ -439,7 +439,7 @@
   },
   {
     "id": "G10",
-    "site": "lesson_generation.py:520",
+    "site": "lesson_generation.py:533",
     "anchor": "_validate_fact_coverage#55d3fcffa68df054",
     "grade": "advisory",
     "condition": "f'事实 {fact.id} 宜放在讲解页。'",
@@ -448,7 +448,7 @@
   },
   {
     "id": "G11",
-    "site": "lesson_generation.py:532",
+    "site": "lesson_generation.py:545",
     "anchor": "_validate_fact_coverage#7a3b23c03a37884c",
     "grade": "BLOCK",
     "condition": "ValueError(f'Retain the source code for {fact.id}')",
@@ -457,7 +457,7 @@
   },
   {
     "id": "G12",
-    "site": "lesson_generation.py:548",
+    "site": "lesson_generation.py:561",
     "anchor": "_validate_practice#dc788b7bc644c490",
     "grade": "BLOCK",
     "condition": "ValueError('Every incorrect option requires its own feedback')",
@@ -466,7 +466,7 @@
   },
   {
     "id": "G13",
-    "site": "lesson_generation.py:557",
+    "site": "lesson_generation.py:570",
     "anchor": "_validate_page_action#790b448c4e20438d",
     "grade": "advisory",
     "condition": "'悬念页优先使用题面文字和观察题。'",
@@ -477,7 +477,7 @@
   },
   {
     "id": "G14",
-    "site": "lesson_generation.py:561",
+    "site": "lesson_generation.py:574",
     "anchor": "_validate_page_action#eeb49fda7145d678",
     "grade": "advisory",
     "condition": "'悬念页宜先交代情境，再引出概念名。'",
@@ -486,7 +486,7 @@
   },
   {
     "id": "G15",
-    "site": "lesson_generation.py:564",
+    "site": "lesson_generation.py:577",
     "anchor": "_validate_page_action#e88ba34e8819d0d5",
     "grade": "advisory",
     "condition": "'演示页宜提供可以单步跟做的过程。'",
@@ -497,7 +497,7 @@
   },
   {
     "id": "G16",
-    "site": "lesson_generation.py:566",
+    "site": "lesson_generation.py:579",
     "anchor": "_validate_page_action#c8c3e3bdae32ea6e",
     "grade": "advisory",
     "condition": "'演示页宜提供一个可点击的预测关卡。'",
@@ -508,7 +508,7 @@
   },
   {
     "id": "G17",
-    "site": "lesson_generation.py:568",
+    "site": "lesson_generation.py:581",
     "anchor": "_validate_page_action#85347dcaa05bc405",
     "grade": "advisory",
     "condition": "'反例页宜分步展示错误过程。'",
@@ -519,7 +519,7 @@
   },
   {
     "id": "G18",
-    "site": "lesson_generation.py:599",
+    "site": "lesson_generation.py:612",
     "anchor": "_prepare_counter#87fe0603e2df567f",
     "grade": "advisory",
     "condition": "'部分反例引文在课件中找不到原句，未标为课件原文。'",
@@ -528,7 +528,7 @@
   },
   {
     "id": "G19",
-    "site": "lesson_generation.py:610",
+    "site": "lesson_generation.py:623",
     "anchor": "prepare_page_draft#4477777431a9d75c",
     "grade": "BLOCK",
     "condition": "ValueError('必须返回 blocks 和 fact_ids 数组。')",
@@ -537,7 +537,7 @@
   },
   {
     "id": "G20",
-    "site": "lesson_generation.py:612",
+    "site": "lesson_generation.py:625",
     "anchor": "prepare_page_draft#17b77a8029ffa6fc",
     "grade": "BLOCK",
     "condition": "ValueError('本页的事实 ID 与脚本的分配不一致。')",
@@ -546,7 +546,7 @@
   },
   {
     "id": "G21",
-    "site": "lesson_generation.py:1214",
+    "site": "lesson_generation.py:1239",
     "anchor": "_read_practice_question#e3c2d70491a99042",
     "grade": "BLOCK",
     "condition": "ValueError('R8 题干含「改为数字不变」病句，请写清改变哪项、哪项保持不变。')",
@@ -555,7 +555,7 @@
   },
   {
     "id": "G22",
-    "site": "lesson_generation.py:1219",
+    "site": "lesson_generation.py:1244",
     "anchor": "_read_practice_question#7fff998343d59c1a",
     "grade": "BLOCK",
     "condition": "ValueError('回跳页正文与题干须共享至少一个三字实词。')",
@@ -564,7 +564,7 @@
   },
   {
     "id": "G23",
-    "site": "lesson_generation.py:1222",
+    "site": "lesson_generation.py:1247",
     "anchor": "_read_practice_question#3282a1890b95e619",
     "grade": "BLOCK",
     "condition": "ValueError('每个选项必须有自己的反馈，含正确项理由。')",
@@ -573,7 +573,7 @@
   },
   {
     "id": "G24",
-    "site": "lesson_generation.py:1335",
+    "site": "lesson_generation.py:1360",
     "anchor": "verify_single_answer#b51057e356fcae87",
     "grade": "BLOCK",
     "condition": "独立核题字段不完整或包含额外字段",
@@ -582,7 +582,7 @@
   },
   {
     "id": "G25",
-    "site": "lesson_generation.py:1457",
+    "site": "lesson_generation.py:1482",
     "anchor": "_repair_practice_question#2389634cc32d33c0",
     "grade": "BLOCK",
     "condition": "ModelError(f'迁移测验补题后仍未通过唯一解校验：{last_reason}')",
@@ -591,7 +591,7 @@
   },
   {
     "id": "G26",
-    "site": "lesson_generation.py:1593",
+    "site": "lesson_generation.py:1618",
     "anchor": "generate_lesson_practice#44f304fb7ffb838b",
     "grade": "BLOCK",
     "condition": "练习组数或题量与计划不符",
@@ -600,7 +600,7 @@
   },
   {
     "id": "G27",
-    "site": "lesson_generation.py:1486",
+    "site": "lesson_generation.py:1511",
     "anchor": "generate_lesson_practice.finish#56ba4f3a8d999fed",
     "grade": "BLOCK",
     "condition": "ValueError('；'.join(errors))",
@@ -609,7 +609,7 @@
   },
   {
     "id": "G28",
-    "site": "lesson_generation.py:1654",
+    "site": "lesson_generation.py:1679",
     "anchor": "generate_lesson_practice#5f3c2cff79a0e2ff",
     "grade": "BLOCK",
     "condition": "迁移测验组装校验失败，保留原模型错误状态码，其他情形返回 502。",
@@ -618,7 +618,7 @@
   },
   {
     "id": "G29",
-    "site": "lesson_generation.py:1656",
+    "site": "lesson_generation.py:1681",
     "anchor": "generate_lesson_practice#2255d93ccdb4a61b",
     "grade": "BLOCK",
     "condition": "AssertionError('迁移测验没有完成组装。')",
@@ -627,7 +627,7 @@
   },
   {
     "id": "G30",
-    "site": "lesson_generation.py:1890",
+    "site": "lesson_generation.py:1925",
     "anchor": "_generate_scripted_lesson#0021ad213e34a4f3",
     "grade": "BLOCK",
     "condition": "ValueError(f'第 {index + 1} 页（{page.kind}）：{error}')",
@@ -636,7 +636,7 @@
   },
   {
     "id": "G31",
-    "site": "lesson_generation.py:1896",
+    "site": "lesson_generation.py:1931",
     "anchor": "_generate_scripted_lesson#cd915ecfc39c9214",
     "grade": "BLOCK",
     "condition": "ModelError(f'逐拍微课未通过整节校验：{str(error)[:500]}')",
@@ -645,7 +645,7 @@
   },
   {
     "id": "G32",
-    "site": "lesson_generation.py:2183",
+    "site": "lesson_generation.py:2233",
     "anchor": "collect_lesson_sources#0def971d0fad1cc6",
     "grade": "BLOCK",
     "condition": "ModelError('没有可用于这节微课的课件出处。', 422)",
@@ -654,7 +654,7 @@
   },
   {
     "id": "G33",
-    "site": "lesson_generation.py:2189",
+    "site": "lesson_generation.py:2239",
     "anchor": "collect_lesson_sources#fef1c827d72cd94f",
     "grade": "BLOCK",
     "condition": "ModelError('该节只有图像，请开启识图并确保课件原图可用。', 422)",
@@ -663,7 +663,7 @@
   },
   {
     "id": "G34",
-    "site": "lesson_generation.py:2317",
+    "site": "lesson_generation.py:2369",
     "anchor": "_generate_lesson.extract_plan#78e386ba2233ca31",
     "grade": "BLOCK",
     "condition": "ValueError('Fact IDs must be unique')",
@@ -672,7 +672,7 @@
   },
   {
     "id": "G35",
-    "site": "lesson_generation.py:2324",
+    "site": "lesson_generation.py:2376",
     "anchor": "_generate_lesson.extract_plan#4974b87c51e5bb03",
     "grade": "BLOCK",
     "condition": "ValueError('Unknown fact source')",
@@ -681,7 +681,7 @@
   },
   {
     "id": "G36",
-    "site": "lesson_generation.py:2328",
+    "site": "lesson_generation.py:2380",
     "anchor": "_generate_lesson.extract_plan#0ed0ee9507baba9a",
     "grade": "BLOCK",
     "condition": "ValueError(f'Fact {fact.id} references an unavailable source line')",
@@ -690,7 +690,7 @@
   },
   {
     "id": "G37",
-    "site": "lesson_generation.py:2339",
+    "site": "lesson_generation.py:2391",
     "anchor": "_generate_lesson.extract_plan#2a435572b474a836",
     "grade": "BLOCK",
     "condition": "ValueError(f'Fact {fact.id} must quote the cited text or use its actual line numbers')",
@@ -699,7 +699,7 @@
   },
   {
     "id": "G38",
-    "site": "lesson_generation.py:2343",
+    "site": "lesson_generation.py:2395",
     "anchor": "_generate_lesson.extract_plan#5efe51df17999a1d",
     "grade": "BLOCK",
     "condition": "ValueError(f'Image fact {fact.id} requires a supplied image')",
@@ -708,7 +708,7 @@
   },
   {
     "id": "G39",
-    "site": "lesson_generation.py:2351",
+    "site": "lesson_generation.py:2403",
     "anchor": "_generate_lesson.extract_plan#fc4cc29483c0d0b3",
     "grade": "BLOCK",
     "condition": "ModelError('模型已响应，但课件证据未通过出处校验。请重试生成本节。')",
@@ -717,7 +717,7 @@
   },
   {
     "id": "G40",
-    "site": "lesson_generation.py:2353",
+    "site": "lesson_generation.py:2405",
     "anchor": "_generate_lesson.extract_plan#9680103cba710b01",
     "grade": "BLOCK",
     "condition": "AssertionError('Lesson extraction exhausted its attempts')",
@@ -726,7 +726,7 @@
   },
   {
     "id": "G41",
-    "site": "lesson_generation.py:2459",
+    "site": "lesson_generation.py:2511",
     "anchor": "_generate_lesson#f0a9d91c7ba55682",
     "grade": "advisory",
     "condition": "'建议覆盖完整教学阶段，并给出迁移练习。'",
@@ -735,7 +735,7 @@
   },
   {
     "id": "G42",
-    "site": "lesson_generation.py:2464",
+    "site": "lesson_generation.py:2516",
     "anchor": "_generate_lesson#e7b1aebab8cb3749",
     "grade": "advisory",
     "condition": "'建议在交互页安排一个可点击的预测。'",
@@ -744,7 +744,7 @@
   },
   {
     "id": "G43",
-    "site": "lesson_generation.py:2467",
+    "site": "lesson_generation.py:2519",
     "anchor": "_generate_lesson#8dd5abc452e5e621",
     "grade": "advisory",
     "condition": "'建议提供整节目标，并标明各页教学阶段。'",
@@ -753,7 +753,7 @@
   },
   {
     "id": "G44",
-    "site": "lesson_generation.py:2492",
+    "site": "lesson_generation.py:2544",
     "anchor": "_generate_lesson#4fb0a95aa257f74a",
     "grade": "BLOCK",
     "condition": "ModelError('模型已响应，但本节微课未通过结构或出处校验。请重试生成本节。')",
@@ -762,7 +762,7 @@
   },
   {
     "id": "G45",
-    "site": "lesson_generation.py:2494",
+    "site": "lesson_generation.py:2546",
     "anchor": "_generate_lesson#279dd0c5dea5cdac",
     "grade": "BLOCK",
     "condition": "AssertionError('Lesson generation exhausted its attempts')",
@@ -789,7 +789,7 @@
   },
   {
     "id": "G46",
-    "site": "lesson_generation.py:742",
+    "site": "lesson_generation.py:755",
     "anchor": "prepare_page_screens#a0516ec14d8437a8",
     "grade": "advisory",
     "condition": "'W2.5 沿正文块拆屏，保留完整讲解与课件出处。'",
@@ -816,7 +816,7 @@
   },
   {
     "id": "G48",
-    "site": "lesson_generation.py:740",
+    "site": "lesson_generation.py:753",
     "anchor": "prepare_page_screens#43a90e2c0bfeb7ea",
     "grade": "advisory",
     "condition": "'本节内容较长，可在本屏内滚动阅读。'",
@@ -825,7 +825,7 @@
   },
   {
     "id": "G49",
-    "site": "lesson_generation.py:1391",
+    "site": "lesson_generation.py:1416",
     "anchor": "_check_prediction_explanation#6f2298d5667d5e24",
     "grade": "BLOCK",
     "condition": "ValueError('预测题解析未通过一致性核验：' + str(response.get('basis', ''))[:200])",
@@ -1005,7 +1005,7 @@
   },
   {
     "id": "P6-02",
-    "site": "lesson_generation.py:544",
+    "site": "lesson_generation.py:557",
     "anchor": "_validate_practice#7690a25be7ba588b",
     "grade": "BLOCK",
     "condition": "回看页已不含原核题依据，须保留原句或重核练习。",
@@ -1140,7 +1140,7 @@
   },
   {
     "id": "G50",
-    "site": "lesson_generation.py:236",
+    "site": "lesson_generation.py:246",
     "anchor": "_unique_evidence_fields#a7a2b0be8e7e5168",
     "grade": "BLOCK",
     "condition": "解析证据时出现重复 JSON 字段。",
@@ -1149,7 +1149,7 @@
   },
   {
     "id": "G51",
-    "site": "lesson_generation.py:707",
+    "site": "lesson_generation.py:720",
     "anchor": "_check_demo_tree#3303ea9881516329",
     "grade": "BLOCK",
     "condition": "演示与原树的左右空位或回溯路径发生冲突。",
@@ -1158,7 +1158,7 @@
   },
   {
     "id": "G52",
-    "site": "lesson_generation.py:1039",
+    "site": "lesson_generation.py:1056",
     "anchor": "generate_page.accept_draft#94f35e2720e51f9c",
     "grade": "BLOCK",
     "condition": "本屏结合前屏检查得出算子行列式展开配对冲突。",
@@ -1167,7 +1167,7 @@
   },
   {
     "id": "G53",
-    "site": "lesson_generation.py:1174",
+    "site": "lesson_generation.py:1199",
     "anchor": "_check_transfer_mechanism#c3b855123804a43f",
     "grade": "BLOCK",
     "condition": "电子双缝迁移题已限定逐个通过，正确项却重复要求逐个通过。",
@@ -1176,7 +1176,7 @@
   },
   {
     "id": "G54",
-    "site": "lesson_generation.py:1177",
+    "site": "lesson_generation.py:1202",
     "anchor": "_check_transfer_mechanism#462bcc769dfe36a2",
     "grade": "BLOCK",
     "condition": "将电子双缝装置或波动性结论直接套给陌生对象。",
@@ -1185,7 +1185,7 @@
   },
   {
     "id": "G55",
-    "site": "lesson_generation.py:1182",
+    "site": "lesson_generation.py:1207",
     "anchor": "_require_transfer_mapping#e54405490743453a",
     "grade": "BLOCK",
     "condition": "迁移题缺少新对象与原规则映射。",
@@ -1194,7 +1194,7 @@
   },
   {
     "id": "G56",
-    "site": "lesson_generation.py:1187",
+    "site": "lesson_generation.py:1212",
     "anchor": "_require_transfer_mapping#140a5bc26763a13f",
     "grade": "BLOCK",
     "condition": "新对象未出现于题面、与旧场景重复、格式不合法或规则不能追溯到回看页原句。",
@@ -1203,7 +1203,7 @@
   },
   {
     "id": "G57",
-    "site": "lesson_generation.py:1329",
+    "site": "lesson_generation.py:1354",
     "anchor": "verify_single_answer#76b7105d705f3ef0",
     "grade": "BLOCK",
     "condition": "映射无法核实，重新盲核仍判为情境迁移。",
@@ -1212,7 +1212,7 @@
   },
   {
     "id": "G58",
-    "site": "lesson_generation.py:1350",
+    "site": "lesson_generation.py:1375",
     "anchor": "verify_single_answer#0dfd8ed91ce2312b",
     "grade": "BLOCK",
     "condition": "独立复算未返回预期字段或误报为情境迁移。",
@@ -1221,7 +1221,7 @@
   },
   {
     "id": "G59",
-    "site": "lesson_generation.py:1353",
+    "site": "lesson_generation.py:1378",
     "anchor": "verify_single_answer#f2fb5de3770a3d48",
     "grade": "BLOCK",
     "condition": "独立核题的真假判断与对应推理结论冲突。",
@@ -1230,7 +1230,7 @@
   },
   {
     "id": "G60",
-    "site": "lesson_generation.py:1449",
+    "site": "lesson_generation.py:1474",
     "anchor": "_repair_practice_question#74f37854087f6900",
     "grade": "BLOCK",
     "condition": "指定迁移题位的实际求解动作不属于情境迁移。",
@@ -1239,7 +1239,7 @@
   },
   {
     "id": "G61",
-    "site": "lesson_generation.py:1544",
+    "site": "lesson_generation.py:1569",
     "anchor": "generate_lesson_practice.parallel_draft#27b89fac0f45be8e",
     "grade": "BLOCK",
     "condition": "并行出题未返回恰好三道基础题。",
@@ -1248,7 +1248,7 @@
   },
   {
     "id": "G62",
-    "site": "lesson_generation.py:1585",
+    "site": "lesson_generation.py:1610",
     "anchor": "generate_lesson_practice#e7a6482622eaf40f",
     "grade": "BLOCK",
     "condition": "补题响应中的题组缺少待替换的目标题位。",
@@ -1257,7 +1257,7 @@
   },
   {
     "id": "G63",
-    "site": "lesson_generation.py:1614",
+    "site": "lesson_generation.py:1639",
     "anchor": "generate_lesson_practice#68e507302b34e872",
     "grade": "BLOCK",
     "condition": "最后一次组装仍有重复计算或学科审查未通过的问题。",
@@ -1266,7 +1266,7 @@
   },
   {
     "id": "G64",
-    "site": "lesson_generation.py:1758",
+    "site": "lesson_generation.py:1783",
     "anchor": "_generate_scripted_lesson#a9c5a5875277b4d3",
     "grade": "BLOCK",
     "condition": "脚本主张与该节点的教学目标或证据冲突。",
@@ -1275,7 +1275,7 @@
   },
   {
     "id": "G65",
-    "site": "lesson_generation.py:1904",
+    "site": "lesson_generation.py:1939",
     "anchor": "_generate_scripted_lesson#b2d9f211fabeb0a6",
     "grade": "BLOCK",
     "condition": "续写会修改或丢失已通过的非占位讲解页。",
@@ -1284,7 +1284,7 @@
   },
   {
     "id": "G66",
-    "site": "lesson_generation.py:2038",
+    "site": "lesson_generation.py:2083",
     "anchor": "generate_lesson#20b2a2cd968ea340",
     "grade": "BLOCK",
     "condition": "当前节点用于组织资料或待核，不可直接生成微课。",
@@ -1293,7 +1293,7 @@
   },
   {
     "id": "G67",
-    "site": "lesson_generation.py:2041",
+    "site": "lesson_generation.py:2086",
     "anchor": "generate_lesson#500733744f7d0903",
     "grade": "BLOCK",
     "condition": "课件存在但当前教学目标的来源绑定无效。",
@@ -1302,7 +1302,7 @@
   },
   {
     "id": "G68",
-    "site": "lesson_generation.py:2168",
+    "site": "lesson_generation.py:2218",
     "anchor": "collect_lesson_sources#a59f8f75fd6218a7",
     "grade": "BLOCK",
     "condition": "本节引用的纯图页未能在当前取证预算内提供原图。",
@@ -1311,7 +1311,7 @@
   },
   {
     "id": "G69",
-    "site": "lesson_generation.py:2203",
+    "site": "lesson_generation.py:2253",
     "anchor": "repair_lesson_draft#97e325a0951bda01",
     "grade": "BLOCK",
     "condition": "补写对象并非未发布、未审核、无题且含占位页的部分完成讲解。",
@@ -1320,7 +1320,7 @@
   },
   {
     "id": "G70",
-    "site": "lesson_generation.py:2209",
+    "site": "lesson_generation.py:2259",
     "anchor": "repair_lesson_draft#85b9ce55c5499f31",
     "grade": "BLOCK",
     "condition": "补写前核对发现目标、下一节点或页序与保存脚本不符。",
@@ -1329,7 +1329,7 @@
   },
   {
     "id": "G71",
-    "site": "lesson_generation.py:2214",
+    "site": "lesson_generation.py:2264",
     "anchor": "repair_lesson_draft#7736dbc04fee86ed",
     "grade": "BLOCK",
     "condition": "补写前发现页型或原页出处与对应脚本拍不一致。",
@@ -1338,7 +1338,7 @@
   },
   {
     "id": "G72",
-    "site": "lesson_generation.py:2221",
+    "site": "lesson_generation.py:2271",
     "anchor": "repair_lesson_draft#9f7f79e151bbbe57",
     "grade": "BLOCK",
     "condition": "旧证据的引文行号超出当前课件范围。",
@@ -1347,7 +1347,7 @@
   },
   {
     "id": "G73",
-    "site": "lesson_generation.py:2223",
+    "site": "lesson_generation.py:2273",
     "anchor": "repair_lesson_draft#1bfb3a99db2cba6c",
     "grade": "BLOCK",
     "condition": "当前课件指定行文本与旧证据引文不符。",
@@ -1356,7 +1356,7 @@
   },
   {
     "id": "G74",
-    "site": "lesson_generation.py:2226",
+    "site": "lesson_generation.py:2276",
     "anchor": "repair_lesson_draft#39f048148173119b",
     "grade": "BLOCK",
     "condition": "旧引文在对应课件中已不可定位。",
@@ -1365,7 +1365,7 @@
   },
   {
     "id": "G75",
-    "site": "lesson_generation.py:2228",
+    "site": "lesson_generation.py:2278",
     "anchor": "repair_lesson_draft#0666f3d58362bf46",
     "grade": "BLOCK",
     "condition": "补写时无法提供无文字证据所需的原图。",
@@ -1374,7 +1374,7 @@
   },
   {
     "id": "G76",
-    "site": "lesson_generation.py:2314",
+    "site": "lesson_generation.py:2366",
     "anchor": "_generate_lesson.extract_plan#b69e664f076011a0",
     "grade": "BLOCK",
     "condition": "取证结果为待核、参考资料、目标错位或依据不足。",
@@ -1383,7 +1383,7 @@
   },
   {
     "id": "G77",
-    "site": "lesson_generation.py:2331",
+    "site": "lesson_generation.py:2383",
     "anchor": "_generate_lesson.extract_plan#d45a0213925a0134",
     "grade": "BLOCK",
     "condition": "按行号还原的引文超过 1800 字，须拆分推导步骤。",
@@ -1392,7 +1392,7 @@
   },
   {
     "id": "G78",
-    "site": "lesson_generation.py:2337",
+    "site": "lesson_generation.py:2389",
     "anchor": "_generate_lesson.extract_plan#a3c402577867daa5",
     "grade": "BLOCK",
     "condition": "误将纯图页占位说明当作课件引文。",
@@ -1401,7 +1401,7 @@
   },
   {
     "id": "G79",
-    "site": "lesson_generation.py:2389",
+    "site": "lesson_generation.py:2441",
     "anchor": "_generate_lesson#a9c5a5875277b4d3",
     "grade": "BLOCK",
     "condition": "事实详情或候选主张与该节点的教学目标或证据冲突。",

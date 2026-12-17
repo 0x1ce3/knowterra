@@ -1,16 +1,22 @@
-import { Fragment, memo, useRef, useState } from 'react'
+import { createContext, Fragment, memo, useContext, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
-import { evaluatePrediction, isInteractionBlock, readingDifference, type InteractionBlock, type RangeActivity } from '@/lib/interaction'
+import { isInteractionBlock, readingDifference, type InteractionBlock, type RangeActivity } from '@/lib/interaction'
+import { guidance, readSession, saveSession, sessionKey, updateAttempt, type InteractionSession } from '@/lib/interaction-guidance'
 import { cn } from '@/lib/utils'
 
+export const LabSessionScope = createContext<string | null>(null)
+
 export const InteractionLab = memo(function InteractionLab({ lab }: { lab: unknown }) {
+  const scope = useContext(LabSessionScope)
   if (!isInteractionBlock(lab)) {
     return <p role="status" className="text-sm text-muted-foreground">实验资料待核，暂不判分。</p>
   }
   // The protocol has no revision ID. Reset even when only a source or one tick changes.
-  return <Prediction key={JSON.stringify(lab)} lab={lab} />
+  const content = JSON.stringify(lab)
+  const storageKey = sessionKey(scope, content)
+  return <Prediction key={storageKey ?? content} lab={lab} storageKey={storageKey} />
 })
 
 function Quote({ text, highlight }: { text: string; highlight?: string }) {
@@ -23,19 +29,43 @@ function Quote({ text, highlight }: { text: string; highlight?: string }) {
   ))
 }
 
-function Prediction({ lab }: { lab: InteractionBlock }) {
-  const { sources, activity, checkpoint } = lab
-  const [feedback, setFeedback] = useState<ReturnType<typeof evaluatePrediction>>(null)
+function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; storageKey: string | null }) {
+  // Independent local attempts. Swapping tasks unmounts the old evidence and
+  // controls so a learner can't see the previous solution behind a new task.
+  const [session, setSession] = useState(() => readSession(storageKey, original))
+  const { practice, main, extra } = session
+  const lab: InteractionBlock = practice && original.variant ? original.variant : original
+  const attempt = practice ? extra : main
+  const { sources, activity, checkpoint, teaching } = lab
   const question = useRef<HTMLParagraphElement>(null)
-  const highlight = feedback && activity.kind !== 'range' ? activity.highlight : undefined
+  const resolved = attempt.phase === 'resolved'
+  const highlight = resolved && activity.kind !== 'range' ? activity.highlight : undefined
+  const answerLabel = (id: string) => checkpoint.options.find(option => option.id === id)?.label
+  const correct = checkpoint.correct_id === attempt.selected
+  const first = attempt.first
+  const corrected = correct && first !== undefined && first !== null && first !== checkpoint.correct_id
 
-  function predict(id: string | null) {
-    setFeedback(evaluatePrediction(lab, id))
+  function remember(next: InteractionSession) {
+    setSession(next)
+    saveSession(storageKey, original, next)
+  }
+
+  function act(action: Parameters<typeof updateAttempt>[2]) {
+    remember({ ...session, [practice ? 'extra' : 'main']: updateAttempt(lab, attempt, action) })
     question.current?.focus({ preventScroll: true })
+  }
+
+  function switchTask() {
+    remember({ ...session, practice: !practice })
+    requestAnimationFrame(() => question.current?.focus())
   }
 
   return (
     <div className="nodrag nowheel @container min-w-0 space-y-4 text-sm leading-6 wrap-anywhere">
+      {practice && <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">独立练习 · {lab.title}</h3>
+        <Button type="button" size="sm" variant="outline" onClick={switchTask}>回看原题</Button>
+      </div>}
       <p className="text-[15px] leading-7">{lab.goal}</p>
       <div className={cn('grid gap-3', sources.length > 1 && '@lg:grid-cols-2')}>
         {sources.map((source, index) => (
@@ -44,7 +74,7 @@ function Prediction({ lab }: { lab: InteractionBlock }) {
               <span className="font-medium text-foreground">材料{'甲乙丙丁'[index]}</span> · 第 {source.page} 页
             </figcaption>
             <blockquote className="whitespace-pre-wrap">
-              <Quote text={source.quote} highlight={feedback && activity.kind === 'compare'
+              <Quote text={source.quote} highlight={resolved && activity.kind === 'compare'
                 && source.id !== checkpoint.correct_id ? activity.contrast : highlight} />
             </blockquote>
           </figure>
@@ -52,7 +82,7 @@ function Prediction({ lab }: { lab: InteractionBlock }) {
       </div>
       <Separator />
       <div className="space-y-2.5">
-        {!feedback && activity.kind === 'range' && (
+        {!resolved && activity.kind === 'range' && (
           <p className="text-muted-foreground">
             起点{activity.output_label} <span className="font-medium text-foreground tabular-nums">
               {activity.values[activity.initial][1]} {activity.output_unit}
@@ -60,36 +90,54 @@ function Prediction({ lab }: { lab: InteractionBlock }) {
           </p>
         )}
         <p ref={question} tabIndex={-1} className="font-semibold outline-none">{checkpoint.question}</p>
-        {!feedback ? (
+        {first !== undefined && (
+          <p className="text-xs text-muted-foreground">
+            {first === null ? '首次未作答' : <>首次选择 · {answerLabel(first)}</>}
+          </p>
+        )}
+        {attempt.phase === 'predict' ? (
           <div role="group" aria-label="预测选项" className="flex flex-wrap gap-2">
             {checkpoint.options.map(option => (
-              <Button key={option.id} type="button" variant="outline" onClick={() => predict(option.id)}
+              <Button key={option.id} type="button" variant="outline" onClick={() => act({ type: 'choose', id: option.id })}
                 className="h-auto max-w-full min-w-16 whitespace-normal shadow-none">
                 {option.label}
               </Button>
             ))}
-            <Button type="button" variant="ghost" className="text-muted-foreground" onClick={() => predict(null)}>
+            <Button type="button" variant="secondary" onClick={() => act({ type: 'uncertain' })}>我不确定</Button>
+            <Button type="button" variant="ghost" className="text-muted-foreground" onClick={() => act({ type: 'skip' })}>
               跳过预测
             </Button>
+          </div>
+        ) : !resolved ? (
+          <div className="space-y-3">
+            <div role="status" className="space-y-1 border-l-2 border-amber-400 pl-3">
+              <p className="font-medium">
+                {attempt.selected ? <>你选了「{answerLabel(attempt.selected)}」，再核对一步。</> : '先从材料里找一个线索。'}
+              </p>
+              <p>{guidance(lab, attempt)}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" onClick={() => act({ type: 'retry' })}>再试一次</Button>
+              {!attempt.clue && <Button type="button" size="sm" variant="outline" onClick={() => act({ type: 'clue' })}>查看线索</Button>}
+              <Button type="button" size="sm" variant="ghost" onClick={() => act({ type: 'reveal' })}>查看完整解析</Button>
+            </div>
           </div>
         ) : (
           <>
             <div role="status" className="space-y-1">
               <p className={cn('w-fit font-medium',
-                feedback.result !== 'skipped' && 'rounded-md px-2 py-1',
-                feedback.result === 'correct' && 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200',
-                feedback.result === 'incorrect' && 'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200')}>
-                {feedback.result === 'skipped' && <>已跳过预测，答案是「{feedback.answer}」。</>}
-                {feedback.result === 'correct' && <>预测正确，你选择了「{feedback.selected}」。</>}
-                {feedback.result === 'incorrect' && <>你选择了「{feedback.selected}」，正确答案是「{feedback.answer}」。</>}
+                correct && 'rounded-md bg-emerald-50 px-2 py-1 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200')}>
+                {correct ? (corrected ? '订正正确' : '预测正确') : '核对答案'} · {answerLabel(checkpoint.correct_id)}
               </p>
               <p className="whitespace-pre-wrap tabular-nums">{checkpoint.explanation}</p>
+              {teaching && <p>{teaching.why}</p>}
             </div>
             {activity.kind === 'range' && <RangeExplorer activity={activity} />}
-            <Button type="button" size="sm" variant="ghost" onClick={() => {
-              setFeedback(null)
-              question.current?.focus()
-            }}>重新预测</Button>
+            {teaching?.transfer && <p>{teaching.transfer}</p>}
+            <div className="flex flex-wrap gap-2">
+              {!practice && original.variant && <Button type="button" size="sm" onClick={switchTask}>独立试一题</Button>}
+              <Button type="button" size="sm" variant="ghost" onClick={() => act({ type: 'retry' })}>重新预测</Button>
+            </div>
           </>
         )}
       </div>

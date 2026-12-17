@@ -105,6 +105,7 @@ class Settings:
     review_timeout: float | None = None
     budget: RequestBudget | None = None
     chapters: ChapterCache = field(default_factory=ChapterCache, compare=False, repr=False)
+    interactive_lessons: bool = True
 
     @property
     def configured(self) -> bool:
@@ -141,6 +142,7 @@ class Settings:
             database=ROOT / db if not db.is_absolute() else db,
             vision=os.environ.get("KNOWTERRA_MODEL_VISION", "").strip().lower() in {"1", "true", "yes"},
             scripted_lessons=os.environ.get("KNOWTERRA_SCRIPTED_LESSONS", "").strip().lower() in {"1", "true", "yes"},
+            interactive_lessons=os.environ.get("KNOWTERRA_INTERACTIVE_LESSONS", "1").strip().lower() in {"1", "true", "yes"},
             fast_model=fast_model,
             budget=RequestBudget(int(cap)) if cap else None,
             models=tuple(dict.fromkeys(parsed_models)),
