@@ -69,6 +69,10 @@ Optional environment variables (configured via root `.env`, copied from `.env.ex
 
 ## Lesson validation
 
+**Teaching quality and correctness take precedence over every other objective.** Keep source coverage, applicable conditions, derivations, the student's visible evidence, feedback and grading consistent. Verify each critical claim against the original or an independent derivation. If a claim cannot be established, keep the verified material readable, flag the gap, and withhold affected grading and mastery credit. A verified error that could misteach or misgrade blocks release of the affected capability until it is fixed and retested. Never trade these requirements for speed, cost, visual complexity, more interactions or a higher ready rate.
+
+Check whether a student can explain the decisive step and solve a changed example without hints. Report missing targets and wrong explanations independently of feature availability. Distinguish a software test or an expert review from evidence of actual student learning. See the [teaching plan](docs/知洲_陌生课件交互教学开发规划.md#quality-first).
+
 Task-book hard constraint 8 applies to every lesson-generation BLOCK rule. When adding or tightening a rule, add a paired positive regression test that executes the rule on a known-valid sample and asserts it passes. Keep the invalid-sample test to verify that the rule still blocks the intended case.
 
 Freeze a clean Git commit before online lesson acceptance. Record the commit in every draft and report, and leave tracked code unchanged until the batch ends. Any subsequent code change requires a new acceptance round. Report how many nodes entered writing, terminal failures by stage, and the rejected-draft numerator and readable-response denominator.
