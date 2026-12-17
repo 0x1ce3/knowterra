@@ -106,6 +106,65 @@ function validIndex(index: unknown, length: number): index is number {
   return typeof index === 'number' && Number.isInteger(index) && index >= 0 && index < length
 }
 
+/** Only for validated public tasks. Work on displayed decimals, including equal
+ * rounded readings. Never extrapolate a formula or equate amounts with changes. */
+export function observeRange(activity: RangeActivity, index: number, reference = activity.initial) {
+  const { values, input_label: x, output_label: y, initial, input_unit, output_unit } = activity
+  if (!validIndex(index, values.length) || !validIndex(reference, values.length)) return null
+  const point = (i: number) => [values[i][0], input_unit].filter(Boolean).join(' ')
+  const units = (value: string) => [value, output_unit].filter(Boolean).join(' ')
+  const value = (i: number) => scaled(values[i][1])
+  const change = (a: number, b: number) => units(readingDifference(values[a][1], values[b][1]))
+  const term = (i: number) => values[i][1].startsWith('-') ? '(' + values[i][1] + ')' : values[i][1]
+  const step = (a: number, b: number) => ({
+    label: point(a) + ' → ' + point(b),
+    calculation: term(b) + ' − ' + term(a) + ' = ' + change(a, b),
+  })
+  const steps = []
+  if (index > 0) steps.push(step(index - 1, index))
+  if (index + 1 < values.length) steps.push(step(index, index + 1))
+  const difference = value(index) - value(reference)
+  const anchor = (reference === initial ? '原题起点 ' : '参照点 ') + point(reference)
+  const total = index === reference ? '当前位于' + anchor + '。' :
+    '相对' + anchor + '，' + y + (difference === 0n ? '的显示值相同。' : '变化 ' + change(reference, index) + '。')
+  const boundary = activity.boundaries?.includes(index)
+  let observation: string
+  if (steps.length === 2) {
+    const left = value(index) - value(index - 1)
+    const right = value(index + 1) - value(index)
+    const comparison = right === left ? '两步的增量相同' : '第二步的增量比第一步' + (right > left ? '大' : '小')
+    observation = '以 ' + point(index) + ' 为' + (boundary ? '分界' : '中间点') + '，' +
+      x + '每次增加一格。按显示读数，' + comparison + '。'
+  } else if (values.length === 2) {
+    observation = '只有两个刻度。可以求出一步的变化量，无法比较两步的增量。'
+  } else {
+    observation = '这里只能计算' + (index === 0 ? '右边' : '左边') + '的一步。把滑块移到中间的刻度，再比较相邻两步。'
+  }
+  return { total, observation, steps, reference: point(reference), current: point(index),
+    comparison: reference === initial || reference === index ? null : step(reference, index) }
+}
+
+/** The selected option is a hypothesis, never evidence. On a fresh attempt
+ * only show the task's known endpoint. Reveal a pair solely from a verified task. */
+export function inspectEvidence(lab: InteractionBlock, selected: string | undefined, resolved: boolean) {
+  const { activity, checkpoint, sources } = lab
+  const name = (id: string) => checkpoint.options.find(o => o.id === id)?.label
+  const chosen = resolved ? checkpoint.correct_id : selected
+  if (activity.kind === 'relation') {
+    const focus = name(activity.focus)
+    const other = chosen ? name(chosen) : '？'
+    const incoming = activity.direction === 'incoming'
+    return { from: incoming ? other : focus, to: incoming ? focus : other, verb: activity.verb,
+      note: incoming ? '从接收方往前找，原句中谁发起了这个动作？' : '从发起方只走一步，原句中的动作落到谁身上？' }
+  }
+  if (activity.kind !== 'compare') return
+  const id = selected ?? checkpoint.correct_id
+  if (!resolved || !sources.some(source => source.id === id)) return
+  const matches = id === checkpoint.correct_id
+  return { label: name(id), quote: matches ? activity.highlight : activity.contrast,
+    note: matches ? '这段材料给出了所需的依据。' : '这段中找不到同一句依据。再核对两段的具体措辞。' }
+}
+
 function validRange(raw: unknown, checkpoint: Checkpoint) {
   const keys = ['kind', 'input_label', 'output_label', 'input_unit', 'output_unit', 'values', 'initial', 'target']
   if (typeof raw === 'object' && raw && 'observe' in raw) {

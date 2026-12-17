@@ -1,5 +1,5 @@
+import { useReadingState } from '@/components/ReadingMemory'
 import { ArrowRight } from 'lucide-react'
-import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -8,11 +8,11 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 export function TreeRepresentation({ root, children, challengeNode }: {
   root: string; children: Record<string, string[]>; challengeNode?: string | null
 }) {
-  const [selected, setSelected] = useState(challengeNode ?? root)
-  const [guesses, setGuesses] = useState<string[]>([])
-  const [failed, setFailed] = useState(false)
-  const [revealed, setRevealed] = useState(!challengeNode)
-  const [view, setView] = useState<'original' | 'pointers'>('original')
+  const [selected, setSelected] = useReadingState('TreeRepresentation.selected', challengeNode ?? root)
+  const [guesses, setGuesses] = useReadingState<string[]>('TreeRepresentation.guesses', [])
+  const [failed, setFailed] = useReadingState('TreeRepresentation.failed', false)
+  const [revealed, setRevealed] = useReadingState('TreeRepresentation.revealed', !challengeNode)
+  const [view, setView] = useReadingState<'original' | 'pointers'>('TreeRepresentation.view', 'original')
   const node = Object.hasOwn(children, selected) ? selected : root
   const labels = Object.keys(children)
   const parent = labels.find(label => children[label].includes(node))

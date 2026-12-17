@@ -39,7 +39,8 @@ interface DocumentCardProps {
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
-export function DocumentSection({ block, onLine, codeText, firstLine, onPredictionAnswered, entry }: {
+export function DocumentSection({ block, onLine, codeText, firstLine, onPredictionAnswered, entry, heading }: {
+  heading?: string
   entry?: { step: number }
   block: Block
   onLine?: (line: number | null) => void
@@ -83,7 +84,7 @@ export function DocumentSection({ block, onLine, codeText, firstLine, onPredicti
   }
   return (
     <section className="min-w-0 space-y-3">
-      <h2 className="text-lg font-semibold tracking-tight text-foreground">{block.title}</h2>
+      {block.title !== heading && <h2 className="text-lg font-semibold tracking-tight text-foreground">{block.title}</h2>}
       {isBoard ? <Card className="min-w-0 gap-0 rounded-xl bg-card p-3 shadow-xs sm:p-4">{content}</Card> : content}
     </section>
   )

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { evaluatePrediction, isInteractionBlock, isInteractionSource, readingDifference } from '../src/lib/interaction.ts'
+import { evaluatePrediction, inspectEvidence, isInteractionBlock, isInteractionSource, observeRange, readingDifference } from '../src/lib/interaction.ts'
 import { guidance, initialAttempt, readSession, saveSession, sessionKey, updateAttempt } from '../src/lib/interaction-guidance.ts'
 
 const range = {
@@ -331,4 +331,71 @@ test('reordering direction options is safe but exchanging their labels invalidat
   lab.checkpoint.options[0].label = '减小'
   lab.checkpoint.options[2].label = '增大'
   assertRejected(lab)
+})
+
+test('moving the cursor changes the local explanation, not the original checkpoint', () => {
+  const a = { ...range.activity, boundaries: [1], values: [...range.activity.values, ['102', '51.60']] }
+  const lab = { ...range, activity: a }
+  assert.equal(isInteractionBlock(lab), true)
+  const before = structuredClone(lab)
+  const cut = observeRange(a, 1)
+  assert.deepEqual(cut.steps.map(s => s.calculation), ['50.00 − 49.50 = +0.50 元', '50.80 − 50.00 = +0.80 元'])
+  assert.match(cut.observation, /分界.*第二步的增量比第一步大/)
+  const next = observeRange(a, 2)
+  assert.match(next.total, /\+1\.30 元/)
+  assert.match(next.observation, /两步的增量相同/)
+  assert.deepEqual(lab, before)
+  assert.equal(evaluatePrediction(lab, 'increase').result, 'correct')
+})
+
+test('pinning a comparison point changes only the signed total, not neighbors or the prediction', () => {
+  const before = observeRange(range.activity, 1)
+  const pinned = observeRange(range.activity, 1, 2)
+  assert.match(pinned.total, /参照点 101 度.*−0\.80 元/)
+  assert.equal(pinned.comparison.calculation, '50.00 − 50.80 = −0.80 元')
+  assert.deepEqual(before.steps, pinned.steps)
+  assert.equal(observeRange(range.activity, 1, 9), null)
+  assert.deepEqual(observeRange(range.activity, 1), before)
+  assert.equal(evaluatePrediction(range, 'increase').result, 'correct')
+})
+
+test('decimal observations compare signed displayed differences without floating point loss', () => {
+  const a = { ...range.activity, values: [['1', '999999999999.99999999'], ['2', '999999999999.99999998'],
+    ['3', '999999999999.99999996']] }
+  assert.match(observeRange(a, 1).observation, /比第一步小/)
+  assert.match(observeRange(a, 2).total, /−0\.00000003 元/)
+  const negative = { ...a, values: [['1', '-3.0'], ['2', '-2.0'], ['3', '-3.0']] }
+  assert.equal(observeRange(negative, 1).steps[0].calculation, '(-2.0) − (-3.0) = +1.0 元')
+  assert.match(observeRange(negative, 2).total, /显示值相同/)
+})
+
+test('endpoints and two-point activities never manufacture a second change', () => {
+  for (const i of [0, 2]) assert.equal(observeRange(range.activity, i).steps.length, 1)
+  for (const i of [-1, 1.1, 3, NaN]) assert.equal(observeRange(range.activity, i), null)
+  const a = { ...range.activity, target: 1, values: range.activity.values.slice(0, 2) }
+  assert.match(observeRange(a, 1).observation, /无法比较/)
+})
+
+test('a wrong relation is a hypothesis, direction and endpoints come from the current task', () => {
+  assert.equal(inspectEvidence(relation, undefined, false).from, '？')
+  assert.equal(inspectEvidence(relation, 'node_K', false).from, 'K')
+  assert.equal(inspectEvidence(relation, 'node_K', true).from, 'S')
+  const outgoing = { ...relation, activity: { ...relation.activity, focus: 'node_S', direction: 'outgoing' },
+    checkpoint: { ...relation.checkpoint, question:'「S」直接调用哪个对象？', correct_id:'node_P' } }
+  assert.equal(isInteractionBlock(outgoing), true)
+  assert.equal(inspectEvidence(outgoing, undefined, false).to, '？')
+  assert.equal(inspectEvidence(outgoing, 'node_K', true).to, 'P')
+})
+
+test('evidence switching never discloses decisive wording before resolution or invents a contrast', () => {
+  assert.equal(inspectEvidence(compare, 'one', false), undefined)
+  assert.equal(inspectEvidence(compare, 'one', true).quote, undefined)
+  assert.equal(inspectEvidence(compare, undefined, true).quote, compare.activity.highlight)
+  const pair = { ...compare, activity: { ...compare.activity, contrast: '改变光照强度和温度', criterion: '只有光照变化' },
+    checkpoint: { ...compare.checkpoint, question:'哪段材料符合这一条件？只有光照变化',
+      explanation:'材料乙写的是「只改变光照强度」，材料甲写的是「改变光照强度和温度」。' } }
+  assert.equal(isInteractionBlock(pair), true)
+  assert.equal(inspectEvidence(pair, 'one', true).quote, pair.activity.contrast)
+  assert.equal(inspectEvidence(pair, 'invalid', true), undefined)
+  assert.equal(inspectEvidence(pair, 'two', true).label, '材料乙')
 })

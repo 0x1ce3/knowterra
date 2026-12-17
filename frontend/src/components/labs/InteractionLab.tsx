@@ -1,8 +1,12 @@
-import { createContext, Fragment, memo, useContext, useRef, useState } from 'react'
+import { createContext, Fragment, memo, useContext, useRef } from 'react'
+import { useReadingState } from '../ReadingMemory'
+import { Badge } from '@/components/ui/badge'
+import { Card } from '@/components/ui/card'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { Slider } from '@/components/ui/slider'
-import { isInteractionBlock, readingDifference, type InteractionBlock, type RangeActivity } from '@/lib/interaction'
+import { inspectEvidence, isInteractionBlock, observeRange, type InteractionBlock, type RangeActivity } from '@/lib/interaction'
 import { guidance, readSession, saveSession, sessionKey, updateAttempt, type InteractionSession } from '@/lib/interaction-guidance'
 import { cn } from '@/lib/utils'
 
@@ -32,7 +36,7 @@ function Quote({ text, highlight }: { text: string; highlight?: string }) {
 function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; storageKey: string | null }) {
   // Independent local attempts. Swapping tasks unmounts the old evidence and
   // controls so a learner can't see the previous solution behind a new task.
-  const [session, setSession] = useState(() => readSession(storageKey, original))
+  const [session, setSession] = useReadingState('attempts', () => readSession(storageKey, original))
   const { practice, main, extra } = session
   const lab: InteractionBlock = practice && original.variant ? original.variant : original
   const attempt = practice ? extra : main
@@ -44,6 +48,18 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
   const correct = checkpoint.correct_id === attempt.selected
   const first = attempt.first
   const corrected = correct && first !== undefined && first !== null && first !== checkpoint.correct_id
+  const task = practice ? 'variant' : 'main'
+  const center = activity.kind === 'range' ? activity.observe === 'increments' ? activity.initial + 1 : activity.target : 0
+  const [ticks, setTicks] = useReadingState<Record<string, number>>('ticks', {})
+  const [anchors, setAnchors] = useReadingState<Record<string, number>>('anchors', {})
+  const [inspections, setInspections] = useReadingState<Record<string, string>>('sources', {})
+  const [expanded, expand] = useReadingState('details', true)
+  const inspection = inspections[task]
+  const index = ticks[task] ?? center
+  const reading = resolved && activity.kind === 'range' ? observeRange(activity, index, anchors[task]) : null
+  const seek = (value: number) => setTicks(previous => ({ ...previous, [task]: value }))
+  const anchor = (value: number) => setAnchors(previous => ({ ...previous, [task]: value }))
+  const evidence = inspectEvidence(lab, resolved ? inspection ?? undefined : attempt.selected, resolved)
 
   function remember(next: InteractionSession) {
     setSession(next)
@@ -61,94 +77,147 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
   }
 
   return (
-    <div className="nodrag nowheel @container min-w-0 space-y-4 text-sm leading-6 wrap-anywhere">
+    <div className="nodrag nowheel @container/task min-w-0 space-y-3 text-sm leading-6 wrap-anywhere">
       {practice && <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">独立练习 · {lab.title}</h3>
         <Button type="button" size="sm" variant="outline" onClick={switchTask}>回看原题</Button>
       </div>}
-      <p className="text-[15px] leading-7">{lab.goal}</p>
-      <div className={cn('grid gap-3', sources.length > 1 && '@lg:grid-cols-2')}>
-        {sources.map((source, index) => (
-          <figure key={source.id} className="min-w-0 space-y-1 border-l-2 border-primary/25 pl-3">
-            <figcaption className="text-xs leading-5 text-muted-foreground" title={source.material_id}>
-              <span className="font-medium text-foreground">材料{'甲乙丙丁'[index]}</span> · 第 {source.page} 页
-            </figcaption>
-            <blockquote className="whitespace-pre-wrap">
-              <Quote text={source.quote} highlight={resolved && activity.kind === 'compare'
-                && source.id !== checkpoint.correct_id ? activity.contrast : highlight} />
-            </blockquote>
-          </figure>
-        ))}
-      </div>
-      <Separator />
-      <div className="space-y-2.5">
-        {!resolved && activity.kind === 'range' && (
-          <p className="text-muted-foreground">
-            起点{activity.output_label} <span className="font-medium text-foreground tabular-nums">
-              {activity.values[activity.initial][1]} {activity.output_unit}
-            </span>
-          </p>
-        )}
-        <p ref={question} tabIndex={-1} className="font-semibold outline-none">{checkpoint.question}</p>
-        {first !== undefined && (
-          <p className="text-xs text-muted-foreground">
-            {first === null ? '首次未作答' : <>首次选择 · {answerLabel(first)}</>}
-          </p>
-        )}
-        {attempt.phase === 'predict' ? (
-          <div role="group" aria-label="预测选项" className="flex flex-wrap gap-2">
-            {checkpoint.options.map(option => (
-              <Button key={option.id} type="button" variant="outline" onClick={() => act({ type: 'choose', id: option.id })}
-                className="h-auto max-w-full min-w-16 whitespace-normal shadow-none">
-                {option.label}
-              </Button>
+      <div className="grid min-w-0 items-start gap-4 @[43rem]/task:grid-cols-[minmax(0,1.06fr)_minmax(0,1fr)] @[43rem]/task:gap-6">
+        <div className="min-w-0 space-y-3" aria-label="实验操作" role="group">
+          <p className="text-[15px] leading-7">{lab.goal}</p>
+          <div className="grid min-w-0 gap-3">
+            {sources.map((source, index) => (
+              <figure key={source.id} className={cn('min-w-0 space-y-1 border-l-2 pl-3',
+                activity.kind === 'compare' && (resolved ? inspection ?? checkpoint.correct_id : attempt.selected) === source.id
+                  ? 'border-primary' : 'border-primary/25')}>
+                <figcaption className="text-xs leading-5 text-muted-foreground" title={source.material_id}>
+                  <span className="font-medium text-foreground">材料{'甲乙丙丁'[index]}</span> · 第 {source.page} 页
+                </figcaption>
+                <blockquote className="whitespace-pre-wrap">
+                  <Quote text={source.quote} highlight={resolved && activity.kind === 'compare'
+                    && source.id !== checkpoint.correct_id ? activity.contrast : highlight} />
+                </blockquote>
+              </figure>
             ))}
-            <Button type="button" variant="secondary" onClick={() => act({ type: 'uncertain' })}>我不确定</Button>
-            <Button type="button" variant="ghost" className="text-muted-foreground" onClick={() => act({ type: 'skip' })}>
-              跳过预测
-            </Button>
           </div>
-        ) : !resolved ? (
-          <div className="space-y-3">
-            <div role="status" className="space-y-1 border-l-2 border-amber-400 pl-3">
-              <p className="font-medium">
-                {attempt.selected ? <>你选了「{answerLabel(attempt.selected)}」，再核对一步。</> : '先从材料里找一个线索。'}
-              </p>
-              <p>{guidance(lab, attempt)}</p>
+          {resolved && activity.kind === 'range' && <RangeExplorer activity={activity} index={index} setIndex={seek} />}
+          {resolved && activity.kind === 'compare' && <div className="flex flex-wrap gap-2">
+            {sources.map(source => <Button key={source.id} size="sm" variant="outline"
+              aria-pressed={(inspection ?? checkpoint.correct_id) === source.id}
+              onClick={() => setInspections(previous => ({ ...previous, [task]: source.id }))}>核对{answerLabel(source.id)}</Button>)}
+          </div>}
+          {evidence && 'verb' in evidence && <Card className="gap-2 bg-muted/40 p-3 shadow-none">
+            <span className="text-xs text-muted-foreground">{resolved ? '原文中的直接关系' : attempt.selected ? '你的假设 · 待核对' : '只找直接相连的一步'}</span>
+            <div className="flex flex-wrap items-center gap-2 font-semibold">
+              <Badge variant="secondary" className="max-w-full whitespace-normal">{evidence.from}</Badge>
+              <span>{evidence.verb} →</span>
+              <Badge variant="secondary" className="max-w-full whitespace-normal">{evidence.to}</Badge>
+            </div>
+            {!resolved && <p>{evidence.note}</p>}
+          </Card>}
+        </div>
+        <aside aria-label="联动讲解" className="min-w-0 space-y-3 rounded-lg bg-muted/40 p-3 @[43rem]/task:p-4">
+          <div className="flex items-center gap-2 text-xs font-semibold text-primary">
+            <span>{!resolved ? attempt.phase === 'predict' ? '先做判断' : '回到依据' : '对照讲解'}</span>
+            <Separator className="min-w-0 flex-1" />
+          </div>
+          {reading && activity.kind === 'range' && <>
+            <div className="space-y-2 tabular-nums" aria-live="polite" aria-atomic="true" aria-label="当前读数讲解">
+              <p className="font-medium">{reading.total}</p>
+              {reading.comparison && <p className="text-primary">{reading.comparison.label} · {reading.comparison.calculation}</p>}
+              {reading.steps.map(step => <div key={step.label} className="border-l-2 border-primary/30 pl-3">
+                <p className="text-xs text-muted-foreground">{step.label}</p>
+                <p className="font-medium">{step.calculation}</p>
+              </div>)}
+              <p>{reading.observation}</p>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button type="button" size="sm" onClick={() => act({ type: 'retry' })}>再试一次</Button>
-              {!attempt.clue && <Button type="button" size="sm" variant="outline" onClick={() => act({ type: 'clue' })}>查看线索</Button>}
-              <Button type="button" size="sm" variant="ghost" onClick={() => act({ type: 'reveal' })}>查看完整解析</Button>
+              <Button variant="outline" size="sm" className="h-auto max-w-full whitespace-normal"
+                disabled={(anchors[task] ?? activity.initial) === index}
+                onClick={() => anchor(index)}>以 {reading.current} 为参照</Button>
+              {anchors[task] !== undefined && anchors[task] !== activity.initial && <>
+                <Button size="sm" variant="outline" onClick={() => seek(anchors[task])}>回到参照点</Button>
+                <Button size="sm" variant="ghost" onClick={() => anchor(activity.initial)}>恢复原题参照</Button>
+              </>}
             </div>
-          </div>
-        ) : (
-          <>
-            <div role="status" className="space-y-1">
-              <p className={cn('w-fit font-medium',
-                correct && 'rounded-md bg-emerald-50 px-2 py-1 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200')}>
-                {correct ? (corrected ? '订正正确' : '预测正确') : '核对答案'} · {answerLabel(checkpoint.correct_id)}
+          </>}
+          {evidence && 'label' in evidence && <div aria-live="polite" className="space-y-1">
+            <p className="font-medium">{evidence.label}{evidence.quote && <> · 「{evidence.quote}」</>}</p>
+            <p>{evidence.note}</p>
+          </div>}
+          <div className="space-y-2.5">
+            {!resolved && activity.kind === 'range' && (
+              <p className="text-muted-foreground">
+                起点{activity.output_label} <span className="font-medium text-foreground tabular-nums">
+                  {activity.values[activity.initial][1]} {activity.output_unit}
+                </span>
               </p>
-              <p className="whitespace-pre-wrap tabular-nums">{checkpoint.explanation}</p>
-              {teaching && <p>{teaching.why}</p>}
-            </div>
-            {activity.kind === 'range' && <RangeExplorer activity={activity} />}
-            {teaching?.transfer && <p>{teaching.transfer}</p>}
-            <div className="flex flex-wrap gap-2">
-              {!practice && original.variant && <Button type="button" size="sm" onClick={switchTask}>独立试一题</Button>}
-              <Button type="button" size="sm" variant="ghost" onClick={() => act({ type: 'retry' })}>重新预测</Button>
-            </div>
-          </>
-        )}
+            )}
+            <p ref={question} tabIndex={-1} className="font-semibold outline-none">{resolved && reading && '原题 · '}{checkpoint.question}</p>
+            {first !== undefined && (
+              <p className="text-xs text-muted-foreground">
+                {first === null ? '首次未作答' : <>首次选择 · {answerLabel(first)}</>}
+              </p>
+            )}
+            {attempt.phase === 'predict' ? (
+              <div role="group" aria-label="预测选项" className="flex flex-wrap gap-2">
+                {checkpoint.options.map(option => (
+                  <Button key={option.id} type="button" variant="outline" onClick={() => act({ type: 'choose', id: option.id })}
+                    className="h-auto max-w-full min-w-16 whitespace-normal shadow-none">
+                    {option.label}
+                  </Button>
+                ))}
+                <Button type="button" variant="secondary" onClick={() => act({ type: 'uncertain' })}>我不确定</Button>
+                <Button type="button" variant="ghost" className="text-muted-foreground" onClick={() => act({ type: 'skip' })}>
+                  跳过预测
+                </Button>
+              </div>
+            ) : !resolved ? (
+              <div className="space-y-3">
+                <div role="status" className="space-y-1 border-l-2 border-amber-400 pl-3">
+                  <p className="font-medium">
+                    {attempt.selected ? <>你选了「{answerLabel(attempt.selected)}」，再核对一步。</> : '先从材料里找一个线索。'}
+                  </p>
+                  <p>{guidance(lab, attempt)}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" size="sm" onClick={() => act({ type: 'retry' })}>再试一次</Button>
+                  {!attempt.clue && <Button type="button" size="sm" variant="outline" onClick={() => act({ type: 'clue' })}>查看线索</Button>}
+                  <Button type="button" size="sm" variant="ghost" onClick={() => act({ type: 'reveal' })}>查看完整解析</Button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div role="status" className="space-y-1">
+                  <p className={cn('w-fit font-medium',
+                    correct && 'rounded-md bg-emerald-50 px-2 py-1 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200')}>
+                    {correct ? (corrected ? '订正正确' : '预测正确') : '核对答案'} · {answerLabel(checkpoint.correct_id)}
+                  </p>
+                  <p className="whitespace-pre-wrap tabular-nums">{checkpoint.explanation}</p>
+                </div>
+                {teaching && <Collapsible open={expanded} onOpenChange={expand}>
+                  <CollapsibleTrigger asChild><Button size="sm" variant="outline">{expanded ? '收起推理' : '为什么这样判断'}</Button></CollapsibleTrigger>
+                  <CollapsibleContent className="space-y-2 pt-2">
+                    <p>{teaching.why}</p>
+                    {teaching.transfer && <p>{teaching.transfer}</p>}
+                  </CollapsibleContent>
+                </Collapsible>}
+                <div className="flex flex-wrap gap-2">
+                  {!practice && original.variant && <Button type="button" size="sm" onClick={switchTask}>独立试一题</Button>}
+                  <Button type="button" size="sm" variant="ghost" onClick={() => act({ type: 'retry' })}>重新预测</Button>
+                </div>
+              </>
+            )}
+          </div>
+        </aside>
       </div>
     </div>
   )
 }
 
-function RangeExplorer({ activity }: { activity: RangeActivity }) {
+function RangeExplorer({ activity, index, setIndex }: { activity: RangeActivity; index: number; setIndex: (n: number) => void }) {
   // Only the index moves. The server's decimal strings and the prediction stay intact.
   const { values, initial, target, input_label, input_unit, output_label, output_unit } = activity
-  const [index, setIndex] = useState(activity.observe === 'increments' ? initial + 1 : target)
   const [input, output] = values[index]
   return (
     <div className="space-y-3 rounded-lg bg-muted/60 p-4">
@@ -165,20 +234,6 @@ function RangeExplorer({ activity }: { activity: RangeActivity }) {
       </dl>
       <Slider aria-label={input_label} className="h-7" min={0} max={values.length - 1} step={1}
         value={[index]} onValueChange={([value]) => setIndex(value)} />
-      <div className="grid gap-2 tabular-nums @sm:grid-cols-2">
-        {[index - 1, index].map(i => (
-          <div key={i} className="text-xs leading-5">
-            {i < 0 || i + 1 >= values.length ? (
-              <span className="text-muted-foreground">{i < 0 ? '已到最小刻度' : '已到最大刻度'}</span>
-            ) : (
-              <>
-                <span className="text-muted-foreground">{values[i][0]} → {values[i + 1][0]} {input_unit}</span>
-                <p className="font-medium">{output_label} {readingDifference(values[i][1], values[i + 1][1])} {output_unit}</p>
-              </>
-            )}
-          </div>
-        ))}
-      </div>
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" disabled={index === 0}
           onClick={() => setIndex(index - 1)}>前一格</Button>

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useReadingState } from '@/components/ReadingMemory'
 import { Check, CircleHelp, RotateCcw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
@@ -19,7 +19,7 @@ export function PredictionPrompt(props: PredictionProps) {
 
 function PredictionStep({ prediction, answer, onAnswer }: PredictionProps) {
   // Keep the surrounding walkthrough paused until correction or explicit reveal.
-  const [miss, setMiss] = useState<number | null>(null)
+  const [miss, setMiss] = useReadingState<number | null>('PredictionPrompt.miss', null)
   const answered = answer !== null
   const correct = answer === prediction.answer_index
   function choose(index: number) {
@@ -78,7 +78,7 @@ function PredictionStep({ prediction, answer, onAnswer }: PredictionProps) {
 }
 
 export function PredictionExercise({ prediction, onAnswered }: { prediction: Prediction; onAnswered?: () => void }) {
-  const [answer, setAnswer] = useState<number | null>(null)
+  const [answer, setAnswer] = useReadingState<number | null>('PredictionPrompt.answer', null)
   return <PredictionPrompt prediction={prediction} answer={answer} onAnswer={option => {
     setAnswer(option)
     onAnswered?.()
