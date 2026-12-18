@@ -437,6 +437,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             store.delete_project(project_id)
         return {"deleted": True}
 
+    def outline_settings(raw_files, learner_id, model):
+        # Hash the originals, including graphics not reflected in extracted text.
+        scope = sha256(json.dumps([learner_id, [(name, sha256(data).hexdigest())
+                                                for name, data in raw_files]]).encode()).hexdigest()
+        return replace(settings, model=model or settings.model, outline_store=store, outline_scope=scope)
+
     @app.post("/api/projects", status_code=201)
     async def create_project(
         files: list[UploadFile] = File(...),
@@ -448,7 +454,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raw_files = await read_uploads(files)
         clean_title = title.strip()[:80] if title and title.strip() else None
         clean_model = model.strip()[:120] if model and model.strip() else None
-        run_settings = replace(settings, model=clean_model) if clean_model else settings
+        run_settings = await run_in_threadpool(outline_settings, raw_files, learner_id, clean_model)
         material_records: list[MaterialRecord] = []
         try:
             for filename, contents in raw_files:
@@ -480,7 +486,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         raw_files = await read_uploads(files)
         clean_title = title.strip()[:80] if title and title.strip() else None
         clean_model = model.strip()[:120] if model and model.strip() else None
-        run_settings = replace(settings, model=clean_model) if clean_model else settings
+        run_settings = await run_in_threadpool(outline_settings, raw_files, learner_id, clean_model)
 
         def event(payload: dict) -> str:
             return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"

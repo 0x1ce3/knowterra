@@ -38,7 +38,8 @@ from .schema import (
     SourcePage,
     SourceRef,
 )
-from .store import MaterialRecord
+from .store import MaterialRecord, Store
+from .progressive_slides import attach_frames, outline_texts
 from .teaching import (annotate_pages, apply_review, archival_decisions, classify, link_orphan_examples,
                        local_candidates, reference_only, source_index)
 
@@ -106,6 +107,8 @@ class Settings:
     budget: RequestBudget | None = None
     chapters: ChapterCache = field(default_factory=ChapterCache, compare=False, repr=False)
     interactive_lessons: bool = True
+    outline_store: Store | None = field(default=None, compare=False, repr=False)
+    outline_scope: str = ""
 
     @property
     def configured(self) -> bool:
@@ -423,9 +426,10 @@ def _file_outline_context(index_map: dict[int, tuple[MaterialRecord, SourcePage]
         return "", {}, ""
     if sum(len(page.text) + len(str(n)) + 8 for n, (_, page) in index_map.items()) > 100_000:
         raise ModelError("该章正文超过单次建图容量，请按知识主题分别导入，未省略原文。", 422)
+    texts = outline_texts(index_map)
     if full:
         # Merged chapters may span materials. Never alias two local page 1s.
-        chunks = [f"[来源 {n}]\n{page.text}" for n, (_, page) in index_map.items()]
+        chunks = [f"[来源 {n}]\n{text}" for n, text in texts.items()]
         text = "\n\n".join(chunks)
         return text, index_map, ""
     lookup = index_map.copy()
@@ -441,11 +445,11 @@ def _file_outline_context(index_map: dict[int, tuple[MaterialRecord, SourcePage]
     # same request and retains the same key, never a synthetic chapter.
     room = (_SOURCE_CONTEXT_BUDGET - 2 * (len(labels) - 1)) // len(labels)
     first, overflow = [], []
-    for label, (_, page) in zip(labels, index_map.values(), strict=True):
+    for label, text in zip(labels, texts.values(), strict=True):
         split = max(0, room - len(label))
-        first.append(label + page.text[:split])
-        if len(page.text) > split:
-            overflow.append(label.rstrip() + "（接同编号正文）\n" + page.text[split:])
+        first.append(label + text[:split])
+        if len(text) > split:
+            overflow.append(label.rstrip() + "（接同编号正文）\n" + text[split:])
     return "\n\n".join(first), lookup, "\n\n".join(overflow)
 
 
@@ -925,8 +929,8 @@ def _request_outline(
     settings: Settings, messages: list[dict], index_map: dict[int, tuple[MaterialRecord, SourcePage]],
     *, unit: Unit, per_file: bool = False,
 ) -> ProjectDefinition:
-    # Keep only the original prompt in the key. Never reuse a failed reply, an old
-    # material binding or the merged project containing other chapters.
+    # Completed chapters and interrupted drafts are separate. Always rebind
+    # source numbers to the current upload and repeat every structural audit.
     key = None
     cached = None
     if len(unit.pages) >= 18:
@@ -936,14 +940,26 @@ def _request_outline(
             "每个目标保留最短可核原文短引，摘要只写必要条件、方法和子目标，避免重复整条公式。"
             "教学原因和边标签用短语。集合差用∖，禁止未转义的反斜杠。"
         )}]
-    if per_file and settings.configured:
-        key = sha256(json.dumps([settings.url, settings.model, messages], sort_keys=True).encode()).digest()
+    store = settings.outline_store if settings.configured else None
+    if settings.configured:
+        inputs = [(k, m.filename, p.number, p.text, p.media, p.visual_only)
+                  for k, (m, p) in unit.pages.items()]
+        key = sha256(json.dumps(["outline-v2", settings.outline_scope, settings.url, settings.model,
+                                 per_file, messages, inputs], sort_keys=True).encode()).hexdigest()
+    if per_file and key:
         cached = settings.chapters.get(key)
+    checkpoint = store.outline_checkpoint(key) if store and not cached else None
+    cached = cached or checkpoint
     correction = None
     for attempt in range(-1 if cached else 0, 5):
         try:
             response = cached if attempt < 0 else complete(settings, messages)
         except ModelError as error:
+            if correction and store:
+                pending = sorted(correction[1])
+                raise ModelError(
+                    f"{error} 地图草稿已保存，待核来源编号 {','.join(map(str, pending))}。"
+                    "24 小时内用相同设置重新上传原文件，可继续补齐。", error.status) from error
             if attempt or error.status != 429:
                 raise
             sleep(5)
@@ -976,18 +992,14 @@ def _request_outline(
                     else:
                         edges[pair] = edge
                 outline["edges"] = list(edges.values())
-            # A source correction must see the exact chapter IDs we showed
-            # to the provider, including a recovered container.
-            response = json.dumps(outline, ensure_ascii=False)
             # Only catalogue IDs from the model may reach the assembler.
             outline.pop("generation_model", None)
             outline.pop("outline_decisions", None)
-            outline["reference_pages"] = archival_decisions(outline.pop("archive", []), unit.pages)
-            archived = {(r.material_id, r.page) for r in outline["reference_pages"]}
+            references = archival_decisions(outline.get("archive", []), unit.pages)
+            archived = {(r.material_id, r.page) for r in references}
             if not outline.get("regions") and all(reference_only(page) or (m.id, page.number) in archived
                                                    for m, page in unit.pages.values()):
                 raise ModelError("课件仅有资料说明，未找到可学习的正文。", 422)
-            outline["atlas_world"] = outline_art(outline.pop("atlas_choices", None))
             nodes = [item for region in outline.get("regions", []) for item in region.get("nodes", [])]
             # Old offline snapshots can predate the heading protocol. A live
             # response cannot opt out of coverage checks by omitting a field.
@@ -1001,15 +1013,11 @@ def _request_outline(
             if per_file and unit.header and not correction:
                 # A long target must be split by meaning. Return its excess, still
                 # unowned pages to the patch pass, never silently drop coverage.
-                overflow = False
                 for item in nodes:
                     pages = item.get("source_pages")
                     if isinstance(pages, list) and len(pages) > 12 and all(
                             type(p) is int and p in index_map for p in pages):
                         item["source_pages"] = list(dict.fromkeys(pages))[:12]
-                        overflow = True
-                if overflow:
-                    response = json.dumps(outline, ensure_ascii=False)
             if not per_file and len(index_map) >= 2:
                 first, second = list(index_map)[:2]
                 cover = index_map[first][1]
@@ -1020,6 +1028,12 @@ def _request_outline(
                         and not any(first in n.get("source_pages", []) for n in nodes)
                         and len(owners[0]["source_pages"]) < 12):
                     owners[0]["source_pages"].insert(0, first)
+            attach_frames(nodes, unit.pages, archived)
+            # Keep physical sequence numbers in a resumable draft, never upload UUIDs.
+            response = json.dumps(outline, ensure_ascii=False)
+            outline.pop("archive", None)
+            outline["reference_pages"] = references
+            outline["atlas_world"] = outline_art(outline.pop("atlas_choices", None))
             for item in nodes:
                 item["outline_headings"] = item.pop("headings", [])
                 for name, limit in (("anchor", 180), ("teaching_reason", 240)):
@@ -1055,19 +1069,29 @@ def _request_outline(
                     raise ValueError("多章材料中的节点须有明确的章节归属")
             _normalize_catalogue_owners(definition, unit)
             audit(definition, unit, require_all=semantic or settings.configured)
-            if key and attempt >= 0:
+            if store and (correction or checkpoint):
+                store.clear_outline_checkpoint(key)
+            if per_file and key and attempt >= 0:
                 settings.chapters.save(key, response)
             return definition
         except (AttributeError, KeyError, TypeError, ValueError) as error:
-            if attempt < 0:
-                continue
             if (str(error).startswith("来源未归属") and (per_file or settings.configured)
-                    and (not correction or (settings.configured and not correction[3] and attempt == correction[2] + 1))):
+                    and (attempt >= 0 or checkpoint)):
                 request = _missing_source_request(definition, unit)
                 if request:
-                    messages, missing = request
-                    correction = response, missing, attempt, bool(correction)
-                    continue
+                    patch_messages, missing = request
+                    progressed = not correction or missing < correction[1]
+                    if store and progressed and attempt >= 0:
+                        store.save_outline_checkpoint(key, response, missing)
+                    if (not correction or (settings.configured and not correction[3]
+                                           and attempt == correction[2] + 1)):
+                        messages = patch_messages
+                        correction = response, missing, attempt, bool(correction)
+                        continue
+            if attempt < 0:
+                if store and checkpoint:
+                    store.clear_outline_checkpoint(key)
+                continue
             if (correction and attempt == correction[2] + 1 and settings.configured
                     and str(error).startswith("补图")):
                 messages.append({"role": "user", "content": (
@@ -1075,7 +1099,7 @@ def _request_outline(
                     "请改用 add 建立有独立意义的知识点，按原文归属本次待补来源。禁止改写已通过的地图。"
                 )})
                 continue
-            if attempt:
+            if attempt or correction:
                 detail = str(error).splitlines()[0][:180] if type(error) is ValueError else "结构或引用不合法"
                 raise ModelError(f"知识地图未通过核对：{detail}") from error
             messages.append({"role": "user", "content": (
@@ -1482,7 +1506,8 @@ def generate_project(
                 "前讲的提及只能作线索，请把定义挂到实际解释页。相同目标合并保留出处，"
                 "主题独立则保留并列，按学习次序排列节点。只用全局[来源 N]引用。")
             ids = {m.id: i for i, m in enumerate(materials, 1)}
-            context = "\n\n".join(f"[来源 {k}]\n资料 {ids[m.id]}\n{p.text}" for k, (m, p) in index_map.items())
+            texts = outline_texts(index_map)
+            context = "\n\n".join(f"[来源 {k}]\n资料 {ids[m.id]}\n{texts[k]}" for k, (m, p) in index_map.items())
         definition = _request_outline(outline_settings, [
             {"role": "system", "content": WORLD_INSTRUCTIONS},
             {"role": "user", "content": f"{title_hint}资料列表：\n{material_summary}\n\n{context}"},

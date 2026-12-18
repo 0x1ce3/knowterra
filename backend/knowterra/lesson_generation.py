@@ -47,7 +47,7 @@ from .schema import (
     StepsBlock, TeachingText, TextBlock, TreeRepresentationBlock, _LESSON_PAGE_MINIMUMS,
 )
 from .store import MaterialRecord, Store
-
+from .progressive_slides import extraction_sources, lesson_frames
 from .teaching import REVISION, binding, can_teach, evidence_issue, source_index
 
 logger = logging.getLogger(__name__)
@@ -2273,9 +2273,9 @@ def collect_lesson_sources(settings, project_id, node, materials):
     if settings.vision:
         room = 3_000_000
         candidates = [(m, p) for m in materials for p in m.pages if (m.id, p.number) in allowed]
-        # Prioritize pages with no text, retaining the original order of text evidence.
+        repeats = lesson_frames(materials, allowed)
         candidates.sort(key=lambda pair: (
-            not pair[1].visual_only, not bool(pair[1].media), node.title not in pair[1].text))
+            not pair[1].visual_only, (pair[0].id, pair[1].number) in repeats, not pair[1].media, node.title not in pair[1].text))
         for mat, source in candidates:
             asset = settings.database.parent / "course-assets" / project_id / mat.id / f"{source.number}.png"
             if len(priority) < 4 and asset.is_file() and 0 < asset.stat().st_size <= room:
@@ -2424,21 +2424,21 @@ def _generate_lesson(
         task["建图原文短引"] = node.anchor
 
     def extract_plan():
-        lines_by_source = {
-            (source["material_id"], source["page"]): [] if source["visual_only"] else source["text"].splitlines()
-            for source in evidence
-        }
         numbered_sources = [
             {**{key: value for key, value in source.items() if key != "text"},
-             "lines": [
+             "lines": [] if source["visual_only"] else [
                  {"number": number, "text": line}
-                 for number, line in enumerate(lines_by_source[(source["material_id"], source["page"])], 1)
+                 for number, line in enumerate(source["text"].splitlines(), 1)
              ]}
             for source in evidence
         ]
+        sent = extraction_sources(numbered_sources, materials, snippets)
+        lines_by_source = {
+            (s["material_id"], s["page"]): [line["text"] for line in s["lines"]] for s in sent
+        }
         messages = [
             {"role": "system", "content": extraction_prompt},
-            {"role": "user", "content": input_content({**task, "课件依据": numbered_sources})},
+            {"role": "user", "content": input_content({**task, "课件依据": sent})},
         ]
         for attempt in range(2):
             try:

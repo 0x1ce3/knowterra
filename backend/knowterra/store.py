@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+from time import time
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -375,6 +376,12 @@ class Store:
                     plan TEXT NOT NULL,
                     PRIMARY KEY (project_id, node_id)
                 );
+                CREATE TABLE IF NOT EXISTS outline_checkpoints (
+                    fingerprint TEXT PRIMARY KEY,
+                    draft TEXT NOT NULL,
+                    pending TEXT NOT NULL,
+                    saved_at BIGINT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS lesson_cache (
                     fingerprint TEXT PRIMARY KEY,
                     lesson_json TEXT NOT NULL,
@@ -642,6 +649,26 @@ class Store:
                 ON CONFLICT(project_id, node_id) DO UPDATE SET
                     input_signature = excluded.input_signature, plan = excluded.plan
             """, (node_id, signature, plan, project_id))
+
+    def outline_checkpoint(self, fingerprint: str) -> str | None:
+        with self.connection() as db:
+            row = db.execute("SELECT draft FROM outline_checkpoints WHERE fingerprint = ? AND saved_at > ?",
+                             (fingerprint, int(time()) - 86400)).fetchone()
+            return row["draft"] if row else None
+
+    def save_outline_checkpoint(self, fingerprint: str, draft: str, missing: set[int]) -> None:
+        now = int(time())
+        with self.connection() as db:
+            db.execute("DELETE FROM outline_checkpoints WHERE saved_at <= ?", (now - 86400,))
+            db.execute("""
+                INSERT INTO outline_checkpoints (fingerprint, draft, pending, saved_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(fingerprint) DO UPDATE SET draft = excluded.draft,
+                    pending = excluded.pending, saved_at = excluded.saved_at
+            """, (fingerprint, draft, json.dumps(sorted(missing)), now))
+
+    def clear_outline_checkpoint(self, fingerprint: str) -> None:
+        with self.connection() as db:
+            db.execute("DELETE FROM outline_checkpoints WHERE fingerprint = ?", (fingerprint,))
 
     def lesson_cache(self, fingerprint: str) -> str | None:
         with self.connection() as db:

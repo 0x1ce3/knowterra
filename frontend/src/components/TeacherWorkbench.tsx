@@ -525,9 +525,9 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
   return <Sheet open={open} onOpenChange={onOpenChange}>
     <SheetContent aria-describedby={undefined} className="terra-sanctum w-full min-w-0 gap-0 overflow-hidden border-l border-slate-200/80 sm:max-w-4xl">
       <SheetHeader className="shrink-0 border-b bg-white/90 py-3.5 pr-12 backdrop-blur-sm">
-        <SheetTitle className="flex items-center gap-2 text-slate-900">
-          <span>教师教研工作台</span>
-          <Badge variant="outline" className="border-indigo-200 bg-indigo-50 text-xs font-normal text-indigo-800">
+        <SheetTitle className="flex min-w-0 flex-col items-start gap-1 text-slate-900 sm:flex-row sm:items-center sm:gap-2">
+          <span className="shrink-0 whitespace-nowrap">教师教研工作台</span>
+          <Badge variant="outline" className="min-w-0 max-w-full whitespace-normal wrap-anywhere border-indigo-200 bg-indigo-50 text-xs font-normal text-indigo-800">
             {project.title}
           </Badge>
         </SheetTitle>

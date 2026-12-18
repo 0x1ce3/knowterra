@@ -5,6 +5,7 @@ import unicodedata
 
 from .semantic_outline import chapter_header, heading_key, teaching_units
 from .source_cues import source_cues
+from .progressive_slides import page_ledger
 
 _NUMBER = re.compile(r"^\s*(?:\d+(?:\.\d+){0,3}[.、:]?\s+|[（(]\d+[）)]\s*)")
 _CONTENTS = {"目录", "本章目录", "本章内容", "本节内容", "contents", "outline"}
@@ -534,7 +535,10 @@ def course_audit(materials, definition, checklist=()):
             for source in d["sources"]:
                 aliases[d["target_id"]].add(_key(source["title"]))
     # Limit heading lookups to the same source unit (a chapter may span files).
-    unit_of = {(m.id, p.number): i for i,u in enumerate(_index_pages(materials))
+    units = list(_index_pages(materials))
+    ledger = page_ledger(units, by_page, definition.reference_pages)
+    archived = {(r["material_id"], r["page"]) for r in ledger if r["status"] == "archive"}
+    unit_of = {(m.id, p.number): i for i,u in enumerate(units)
                for m,p in u.pages.values()}
     glossary = _local_glossary(items, unit_of)
     for n in nodes.values():
@@ -566,6 +570,11 @@ def course_audit(materials, definition, checklist=()):
                 status, reason = "mention_only", "仅目录提及"
             else:
                 status, reason = "matched", "原目录绑定且有非目录出处"
+        elif pair in archived and kind != "manual":
+            # Keep the original signals inspectable without assigning homework
+            # numbers and author names as missing lesson goals.
+            findings.append(dict(**item, status="archive", reason="归档资料，保留原页供核对", node_ids=[]))
+            continue
         elif not by_page[pair]:
             status, reason = "uncovered", "原页没有引用"
         elif not targets:
@@ -659,7 +668,8 @@ def course_audit(materials, definition, checklist=()):
                        reason="同名不同路径，保留并核对语境" if len({n.parent_id for n in group}) > 1
                        else "同级重名，需确认重复")
                   for group in duplicate_names.values() if len(group)>1]
-    return dict(lesson_counts=dict(Counter(x["lesson_status"] for x in findings if "lesson_status" in x)),
+    return dict(page_ledger=ledger, page_counts=dict(Counter(x["status"] for x in ledger)),
+                lesson_counts=dict(Counter(x["lesson_status"] for x in findings if "lesson_status" in x)),
                 materials=[dict(material_id=m.id, filename=m.filename) for m in materials],
                 pages=len(pages), referenced_pages=len(pages.keys() & by_page.keys()),
                 counts=dict(Counter(x["status"] for x in findings)), items=findings, conflicts=conflicts,

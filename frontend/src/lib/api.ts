@@ -273,6 +273,15 @@ export interface TopMisconception {
 export interface KnowledgeAudit {
   pages: number
   referenced_pages: number
+  page_counts?: Partial<Record<'mapped' | 'archive' | 'overview' | 'unassigned', number>>
+  page_ledger?: Array<SourceRef & {
+    printed_number: number | null
+    text_group: number[]
+    status: 'mapped' | 'archive' | 'overview' | 'unassigned'
+    node_ids: string[]
+    review_nodes: string[]
+    media_pending: boolean
+  }>
   items: Array<SourceRef & {
     status: string; kind: string; reason: string; text: string; node_ids: string[]
     alias?: string; line?: number | null; lesson_status?: string; context_ids?: string[]; inference?: string

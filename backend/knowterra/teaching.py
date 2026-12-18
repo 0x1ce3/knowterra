@@ -17,6 +17,9 @@ _CONFLICT = re.compile(r"(?:本页|该页|此页|原文|课件|材料|出处|当
 
 
 def compact(text):
+    # Some PDF fonts emit the combining negation stroke before its equals sign.
+    # Keep inequality distinct from equality. Never rewrite the displayed source.
+    text = re.sub(r"(?<!\S)\u0338=", "≠", text)
     return re.sub(r"[\s，。、,:：;；“”‘’\\{}]", "", unicodedata.normalize("NFKC", text).casefold()).replace("−", "-")
 
 
