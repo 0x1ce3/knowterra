@@ -103,6 +103,15 @@ export interface SourceRef {
   page: number
 }
 
+export interface SourceCorrection extends SourceRef {
+  line: number
+  quote: string
+  before: string
+  after: string
+  standalone: boolean
+  status: 'review'
+}
+
 export interface LessonImage {
   source: SourceRef
   caption: string
@@ -274,11 +283,12 @@ export interface TopMisconception {
 export interface KnowledgeAudit {
   pages: number
   referenced_pages: number
-  page_counts?: Partial<Record<'mapped' | 'archive' | 'overview' | 'unassigned', number>>
+  page_counts?: Partial<Record<'mapped' | 'archive' | 'overview' | 'unassigned' | 'correction_pending', number>>
   page_ledger?: Array<SourceRef & {
     printed_number: number | null
     text_group: number[]
-    status: 'mapped' | 'archive' | 'overview' | 'unassigned'
+    status: 'mapped' | 'archive' | 'overview' | 'unassigned' | 'correction_pending'
+    corrections?: SourceCorrection[]
     node_ids: string[]
     review_nodes: string[]
     media_pending: boolean
@@ -420,6 +430,7 @@ export interface Project {
     by_node?: Record<string, ExplorationMetrics>
   }
   cross_links?: CrossLink[]
+  source_corrections?: SourceCorrection[]
   source_coverage?: { total: number; unmapped: SourceRef[] }
   regions: Region[]
   edges: Array<{ source: string; target: string; label: string; relation?: string | null }>

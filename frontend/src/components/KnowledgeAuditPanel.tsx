@@ -27,6 +27,10 @@ function rowsOf(data: KnowledgeAudit, project: Project): Row[] {
   const names = new Map(project.regions.flatMap(r=>r.nodes.map(n=>[n.id,n.title] as const)))
   const titles = (ids: string[]) => ids.map(id=>names.get(id) ?? id).join('、')
   return [
+    ...(data.page_ledger ?? []).flatMap(page => (page.corrections ?? []).map(edit => ({
+      status: 'review', kind: 'page', title: '勘误待核 · ' + edit.quote,
+      reason: '请对照原页确认修正范围', refs: [edit], targets: titles(page.node_ids),
+    }))),
     ...pageRoutes(data).map(row=>({...row, targets:titles(row.refs[0].node_ids)})),
     ...data.conflicts.map(c=>({ status:'conflict', kind:'heading', title:c.text, reason:c.reason,
       refs:[c], targets:'目录原文 · '+c.expected.join('、') })),
@@ -118,6 +122,7 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
           ? [`共 ${data.pages} 页`, `目标关联 ${data.page_counts.mapped ?? 0} 页`,
             data.page_counts.overview && `仅导览 ${data.page_counts.overview} 页`,
             data.page_counts.archive && `归档 ${data.page_counts.archive} 页`,
+            data.page_counts.correction_pending && `勘误单列 ${data.page_counts.correction_pending} 页`,
             data.page_counts.unassigned && `缺归属 ${data.page_counts.unassigned} 页`].filter(Boolean).join(' · ')
           : `地图已引用 ${data.referenced_pages} / ${data.pages} 页`}
       </h3>

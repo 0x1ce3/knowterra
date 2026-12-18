@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .semantic_outline import Unit, audit, guide, heading_key, knowledge_domains, pack_regions, teaching_units
 from .course_audit import mark_mentions
+from .source_corrections import correction_index, correction_issue, corrections
 from .outline_reconciliation import reconcile
 from .atlas_recipes import CATALOGUE_PROMPT, outline_art
 from .icons import PRESET_ICON_KEYS, resolve_node_icon
@@ -808,6 +809,7 @@ def _missing_source_request(definition, unit):
     nodes = definition._nodes_by_id()
     cited = {(r.material_id, r.page) for n in nodes.values() for r in n.source_refs}
     cited.update((r.material_id, r.page) for r in definition.reference_pages)
+    cited.update((c.material_id, c.page) for c in definition.source_corrections if c.standalone)
     missing = {number: p.text for number, (m, p) in unit.pages.items()
                if (m.id, p.number) not in cited and not reference_only(p)}
     if not missing:
@@ -951,6 +953,8 @@ def _request_outline(
     checkpoint = store.outline_checkpoint(key) if store and not cached else None
     cached = cached or checkpoint
     correction = None
+    edits = corrections(unit.pages)
+    edit_pages = {(c.material_id, c.page) for c in edits}
     for attempt in range(-1 if cached else 0, 5):
         try:
             response = cached if attempt < 0 else complete(settings, messages)
@@ -995,7 +999,10 @@ def _request_outline(
             # Only catalogue IDs from the model may reach the assembler.
             outline.pop("generation_model", None)
             outline.pop("outline_decisions", None)
-            references = archival_decisions(outline.get("archive", []), unit.pages)
+            # Provider proposals and cached drafts cannot mint evidence or suppress a correction.
+            outline.pop("source_corrections", None)
+            references = [r for r in archival_decisions(outline.get("archive", []), unit.pages)
+                          if (r.material_id, r.page) not in edit_pages]
             archived = {(r.material_id, r.page) for r in references}
             if not outline.get("regions") and all(reference_only(page) or (m.id, page.number) in archived
                                                    for m, page in unit.pages.values()):
@@ -1033,6 +1040,7 @@ def _request_outline(
             response = json.dumps(outline, ensure_ascii=False)
             outline.pop("archive", None)
             outline["reference_pages"] = references
+            outline["source_corrections"] = edits
             outline["atlas_world"] = outline_art(outline.pop("atlas_choices", None))
             for item in nodes:
                 item["outline_headings"] = item.pop("headings", [])
@@ -1083,7 +1091,7 @@ def _request_outline(
                     progressed = not correction or missing < correction[1]
                     if store and progressed and attempt >= 0:
                         store.save_outline_checkpoint(key, response, missing)
-                    if (not correction or (settings.configured and not correction[3]
+                    if (not correction or (progressed and settings.configured and not correction[3]
                                            and attempt == correction[2] + 1)):
                         messages = patch_messages
                         correction = response, missing, attempt, bool(correction)
@@ -1311,6 +1319,7 @@ def _generate_course_outline(
     catalog = []
     owners = {}
     archives = {}
+    errata = {}
 
     def build_chapter(pair):
         number, unit = pair
@@ -1323,6 +1332,7 @@ def _generate_course_outline(
             messages.append({"role": "user", "content": overflow})
         local = _request_outline(settings, messages, lookup, unit=unit, per_file=True)
         archives[number] = local.reference_pages
+        errata[number] = local.source_corrections
         return number, unit, _namespace_file(local, number)
 
     if settings.configured:
@@ -1407,6 +1417,7 @@ def _generate_course_outline(
             "description": _outline_text(combined.get("description"), "按知识域与章节学习课件。", 1800),
             "regions": raw_regions, "edges": edges, "hierarchy_version": 2,
             "reference_pages": [ref for i in sorted(archives) for ref in archives[i]],
+            "source_corrections": [edit for i in sorted(errata) for edit in errata[i]],
             "atlas_world": outline_art(combined.get("atlas_choices")),
         })
     except ValueError as error:
@@ -1454,6 +1465,7 @@ def _check_teaching(settings, definition, materials):
     # Do not let a successful local rebind orphan another source silently.
     owned = {(r.material_id, r.page) for n in definition._nodes_by_id().values() for r in n.source_refs}
     owned.update((r.material_id, r.page) for r in definition.reference_pages)
+    owned.update((c.material_id, c.page) for c in definition.source_corrections if c.standalone)
     for n in definition._nodes_by_id().values():
         for r in prior[n.id]:
             if (r.material_id, r.page) not in owned:
@@ -1461,13 +1473,19 @@ def _check_teaching(settings, definition, materials):
                     reason="修正出处后原页缺少对应目标，保留待核", sources=[dict(
                         id=n.id, title=n.title, refs=[r.model_dump()])]))
     link_orphan_examples(definition)
-    from .source_checks import formula_issue
+    from .source_checks import formula_issue, outline_issue
+    edits = correction_index(definition.source_corrections)
     for n in definition._nodes_by_id().values():
-        if n.teaching_role not in (None, "lesson"):
-            continue
-        if reason := formula_issue(n, pages):
+        # Recheck the final binding too. An independent review can move a reference.
+        check = formula_issue if n.teaching_role in (None, "lesson") else outline_issue
+        reason = correction_issue(n, pages, edits) or check(n, pages)
+        if reason:
+            prior_summary = n.summary
             n.teaching_role, n.teaching_reason = "review", reason
+            n.summary = "原件待核 · " + reason
+            n.ponder = None
             definition.outline_decisions.append(dict(action="review", target_id=n.id, reason=reason,
+                previous_summary=prior_summary,
                 sources=[dict(id=n.id, title=n.title, refs=[r.model_dump() for r in n.source_refs])]))
     return definition
 

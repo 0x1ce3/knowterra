@@ -459,6 +459,7 @@ function KnowTerraShell() {
             onSelectProject={id => leaveBag(() => void loadProject(id))}
             onDeleteProject={id => leaveBag(() => setDeleting(id), true)}
             onSelectNode={(node, region) => leaveBag(() => openNodeCard(node, region), node.id !== openNodeId)}
+            onOpenSource={(materialId, page) => leaveBag(() => void openSource(materialId, page), true)}
             onSelectMaterial={material => leaveBag(() => void openMaterial(material), true)}
             onOpenCreateProject={() => leaveBag(() => setOverlay('create'), true)}
           />

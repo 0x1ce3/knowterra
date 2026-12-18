@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from .schema import SourceRef
+from .source_corrections import correction_index, correction_issue
 
 REVISION = "teaching-2"
 _FOOTER = re.compile(r"(?:^|\n)[^\n]{0,65}?\s+(\d{1,5})\s*/\s*\d{1,5}\s*$")
@@ -162,9 +163,15 @@ def classify(definition, pages):
     taught = {key(r) for n in nodes.values() if n.teaching_role == "lesson" and n.anchor
               for r in n.source_refs if key(r) in pages and compact(n.anchor) in compact(pages[key(r)].text)}
     references.update({key(r) for r in definition.reference_pages} - taught)
+    corrections = correction_index(definition.source_corrections)
+    references.difference_update(corrections)
     definition.reference_pages = [SourceRef(material_id=m, page=p) for m, p in sorted(references)]
     doubts = {}
     for n in nodes.values():
+        if reason := correction_issue(n, pages, corrections):
+            n.teaching_role = "review"
+            n.teaching_reason = reason
+            continue
         refs = [r for r in n.source_refs if key(r) not in references]
         if not refs and n.source_refs:
             n.teaching_role = "container" if n.id in parents else "reference"

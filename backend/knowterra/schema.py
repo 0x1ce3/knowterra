@@ -586,7 +586,18 @@ class ExplorationMap(BaseModel):
 MAX_SPATIAL_DEPTH = 12
 
 
+class SourceCorrection(SourceRef):
+    """Exact source text, never a replacement for the original or a grading key."""
+    line: int = Field(ge=1)
+    quote: str
+    before: str
+    after: str
+    standalone: bool
+    status: Literal["review"] = "review"
+
+
 class ProjectDefinition(BaseModel):
+    source_corrections: list[SourceCorrection] = Field(default_factory=list)
     lecture_order: dict[str, int] = Field(default_factory=dict)
     reference_pages: list[SourceRef] = Field(default_factory=list)
     generation_model: str | None = Field(default=None, max_length=120)

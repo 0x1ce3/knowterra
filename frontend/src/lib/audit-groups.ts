@@ -3,7 +3,7 @@ import type { KnowledgeAudit } from './api'
 type Item = KnowledgeAudit['items'][number]
 
 export function pageRoutes(data: KnowledgeAudit) {
-  const states = { mapped: '已关联学习目标', archive: '归档资料', overview: '仅导览引用', unassigned: '缺少归属' }
+  const states = { mapped: '已关联学习目标', archive: '归档资料', overview: '仅导览引用', unassigned: '缺少归属', correction_pending: '勘误待核' }
   return (data.page_ledger ?? []).map(page => ({
     status: 'route', kind: 'page', refs: [page],
     title: [`第 ${page.page} 页`, page.printed_number && `印刷页 ${page.printed_number}`].filter(Boolean).join(' · '),

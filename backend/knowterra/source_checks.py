@@ -11,8 +11,85 @@ from .lesson_checks import arithmetic
 from .lesson_derivations import spectral_error
 
 
+# SI exact values. https://physics.nist.gov/cuu/Constants/Table/allascii.txt
+# A tolerance for rounded lecture constants, not a certificate of correctness.
+_H_SI = 6.62607015e-34
+_J_PER_EV = 1.602176634e-19
+_ACTION = re.compile(
+    r"(?<![a-zA-Z0-9.])(\d{1,6}(?:\.\d{1,12})?)(?:[x×*·]10\^?\{?([+-]?\d{1,3})\}?|[eE]([+-]?\d{1,3}))"
+    r"(eV|J)[·⋅*]?s(?![a-zA-Z/])"
+)
+_SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺−", "0123456789-+-")
+_ENERGY = r"([+-]?\d{1,8}(?:\.\d{1,8})?)eV"
+_ABSORPTION = re.compile(
+    rf"(?:基态|初始能量|初态)(?:能量)?(?:为|=)?{_ENERGY}吸收(?:了)?{_ENERGY}后"
+    rf"(?:的)?(?:能量|能级)(?:为|等于|=){_ENERGY}"
+)
+
+
+def _normal(text):
+    return re.sub(r"\s+", "", text.translate(_SUPERSCRIPT).replace(r"\times", "×").replace(r"\cdot", "·"))
+
+
+def _action_issue(text):
+    for part in re.split(r"[。；;！!]", text):
+        if re.search(r"[?？]|误写|误作|勘误|更正|错误|辨析|是否|不应|不能|假设", part):
+            continue
+        part = _normal(part)
+        for m in _ACTION.finditer(part):
+            prefix = part[max(0, m.start()-70):m.start()]
+            if ("约化" in prefix or "ℏ" in prefix or
+                    not re.search(r"(?<![a-zA-Z])h[=≈]|普朗克常数", prefix)):
+                continue
+            if re.search(r"[,，、]", re.split(r"h[=≈]|普朗克常数", prefix)[-1]):
+                continue
+            exponent = int(m[2] or m[3])
+            number = float(m[1]) * 10.0 ** exponent if abs(exponent) < 100 else math.inf
+            si = number * (_J_PER_EV if m[4] == "eV" else 1)
+            if not math.isclose(si, _H_SI, rel_tol=0.015):
+                return "普朗克常数的数量级或单位换算存疑，请按 J·s 和 eV·s 独立换算后再使用。"
+    return ""
+
+
+_BOUND = re.compile(r"(?:≤|<=|\uf0a3|不超过|至多)([^。；;]{0,65})")
+
+
+def outline_issue(node, pages):
+    """Flag unsupported transitions from a bound to an attained state. Never solve by guessing."""
+    subject = node.title + "。" + node.summary
+    if issue := _action_issue(subject):
+        return issue
+    for ref in node.source_refs:
+        page = pages.get((ref.material_id, ref.page))
+        if not page:
+            continue
+        # Do not suspend every topic on the same slide for a single bad constant.
+        if re.search(r"普朗克常数|(?<![a-zA-Z])h(?:ν|c|[=≈])|能级差.{0,8}波长", _normal(subject)):
+            if issue := _action_issue(page.text):
+                return f"第 {ref.page} 页 · {issue}"
+        if not re.search("碰撞|轰击|撞击", page.text + subject):
+            continue
+        source = _normal(page.text)
+        for clause in re.split("[；。;！!]", _normal(node.summary)):
+            if re.search("[？?]|误以为|错误|假设|若|上限|至多|最大|不超过|最多|假如", clause):
+                continue
+            for m in _ABSORPTION.finditer(clause):
+                initial, supplied, result = map(float, m.groups())
+                if (supplied > 0 and any(float(v) == supplied for v in re.findall(_ENERGY, source))
+                        and math.isclose(initial + supplied, result, abs_tol=1e-8)):
+                    # Compare the claimed equality with a bound in the source or
+                    # in the very same draft. PDF symbol fonts may encode ≤ as F0A3.
+                    for b in _BOUND.finditer(source + "。" + _normal(node.summary)):
+                        if any(math.isclose(float(v), result, abs_tol=1e-8)
+                               for v in re.findall(_ENERGY, b[1])):
+                            return "碰撞可提供的能量只给出上界，还需核对允许能级，不能直接断定全部吸收。"
+    return ""
+
+
 def formula_issue(node, pages):
     """A bad equality in a shared source must not disable independent teaching targets."""
+    if reason := outline_issue(node, pages):
+        return reason
     subject = node.title + " " + node.summary
     for ref in reversed(node.source_refs):
         page = pages.get((ref.material_id, ref.page))

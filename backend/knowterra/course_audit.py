@@ -537,6 +537,15 @@ def course_audit(materials, definition, checklist=()):
     # Limit heading lookups to the same source unit (a chapter may span files).
     units = list(_index_pages(materials))
     ledger = page_ledger(units, by_page, definition.reference_pages)
+    corrections = defaultdict(list)
+    for edit in definition.source_corrections:
+        corrections[edit.material_id, edit.page].append(edit.model_dump(mode="json"))
+    for row in ledger:
+        edits = corrections.get((row["material_id"], row["page"]))
+        if edits:
+            row["corrections"] = edits
+            if edits[0]["standalone"]:
+                row["status"] = "correction_pending"
     archived = {(r["material_id"], r["page"]) for r in ledger if r["status"] == "archive"}
     unit_of = {(m.id, p.number): i for i,u in enumerate(units)
                for m,p in u.pages.values()}
@@ -570,6 +579,9 @@ def course_audit(materials, definition, checklist=()):
                 status, reason = "mention_only", "仅目录提及"
             else:
                 status, reason = "matched", "原目录绑定且有非目录出处"
+        elif pair in corrections and corrections[pair][0]["standalone"] and kind != "manual":
+            findings.append(dict(**item, status="review", reason="原件勘误单列待核，保留原页", node_ids=[]))
+            continue
         elif pair in archived and kind != "manual":
             # Keep the original signals inspectable without assigning homework
             # numbers and author names as missing lesson goals.

@@ -149,7 +149,10 @@ def audit(definition, unit, *, require_all):
     from .teaching import reference_only
     archived = {(m.id, p.number) for m, p in index.values() if reference_only(p)}
     archived.update((r.material_id, r.page) for r in definition.reference_pages)
-    claimed = archived.copy()
+    # A stand-alone erratum has its own provenance. A mixed teaching page
+    # still needs a real target even when we successfully extracted an edit.
+    archived.difference_update((c.material_id, c.page) for c in definition.source_corrections)
+    claimed = archived | {(c.material_id, c.page) for c in definition.source_corrections if c.standalone}
     used = {}
     known = {heading_key(s): s for s in unit.section_titles}
     detailed = set()

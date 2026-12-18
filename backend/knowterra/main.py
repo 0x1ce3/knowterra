@@ -315,6 +315,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             attached = {(ref["material_id"], ref["page"]) for region in data["regions"]
                         for node in region["nodes"] for ref in node["source_refs"]}
             attached.update((r.material_id, r.page) for r in definition.reference_pages)
+            attached.update((c.material_id, c.page) for c in definition.source_corrections if c.standalone)
             indexed = [(item.id, page.number) for item in store.list_material_records(row["id"]) for page in item.pages]
             data["source_coverage"] = {
                 "total": len(indexed),
