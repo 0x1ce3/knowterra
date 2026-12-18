@@ -125,6 +125,7 @@ class Quiz(BaseModel):
 class PredictionBlock(Quiz):
     type: Literal["prediction"]
     title: ShortText
+    hints: list[TeachingText | None] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 TraversalPhase = Literal["enter", "visit", "after_left", "finish", "check", "pushed", "processed", "split"]

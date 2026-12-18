@@ -56,6 +56,7 @@ export interface NodeProgress {
 }
 
 export interface Prediction {
+  hints?: (string | null)[]
   question: string
   options: string[]
   answer_index: number

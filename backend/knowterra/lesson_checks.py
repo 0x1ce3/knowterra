@@ -8,6 +8,7 @@ import operator
 import re
 
 from .lesson_derivations import derivation_error
+from .lesson_consistency import condition_error, symbol_error, premise_error, quiz_error, checked_hints, dependency_error
 
 _NUM = r"[+-]?\d{1,12}(?:\.\d{1,8})?"
 _UNITS = {
@@ -531,6 +532,14 @@ def inspect_page(page, snippets, prior=()):
         issues.append(Concern("title", "图与实验", "媒体冲突", label + " · " + reason, reason))
     sources.extend(image.reading.relation for image in page.images if image.reading and image.reading.relation)
     for i, block in enumerate(page.blocks):
+        if block.type == "prediction":
+            if error := quiz_error(block, []):
+                issues.append(Concern(f"blocks.{i}.explanation", block.explanation, "原式冲突", error))
+            if block.hints and checked_hints(block, block.hints) != block.hints:
+                issues.append(Concern(f"blocks.{i}.hints", "提示与题目不符", "原式冲突", "请重新核对错项提示。"))
+        if block.type == "formula" and not _WRONG.search(block.title):
+            if reason := symbol_error(block.latex, block.text):
+                issues.append(Concern(f"blocks.{i}.text", block.text, "原式冲突", reason, block.latex))
         if block.type == "steps" and not _WRONG.search(block.title):
             for first, second in zip(block.steps, block.steps[1:]):
                 joined = f"{first.title} {first.text} {second.title} {second.text}"
@@ -540,6 +549,7 @@ def inspect_page(page, snippets, prior=()):
                 if orig := reversed_pointer(code, pair):
                     issues.append(Concern(f"blocks.{i}", "跨步骤指针", "指针步骤冲突", joined, orig))
     calculations = None
+    statements = []
     for field, text in prose(page):
         block = page.blocks[int(field.split(".")[1])] if field.startswith("blocks.") else None
         if block and _WRONG.search(block.title):
@@ -549,10 +559,16 @@ def inspect_page(page, snippets, prior=()):
             if _WRONG.search(part.title):
                 continue
         for sentence, resolved in zip(re.split(r"[。；\n]", text), re.split(r"[。；\n]", resolve_ratios(text))):
+            if sentence.endswith(("？", "?")) and not _WRONG.search(sentence) and (error := premise_error(sentence)):
+                issues.append(Concern(field, sentence, "原式冲突", error))
             if (not sentence or _WRONG.search(sentence) or sentence.endswith(("？", "?"))
                     or re.search(r"无定义|没有意义|不可计算|不能除以|(?:是|为)错误|不成立|(?:结果)?不存在$", sentence)):
                 continue
             args = field, sentence
+            if "显" in sentence or "不含" in sentence:
+                statements.append(sentence)
+            if error := condition_error(sentence, page.title + (page.claim or "") + text):
+                issues.append(Concern(*args, "原式冲突", error))
             if reason := derivation_error(sentence):
                 issues.append(Concern(*args, "学科推导", reason))
             if "倍" in sentence or "相当于" in sentence:
@@ -588,4 +604,6 @@ def inspect_page(page, snippets, prior=()):
             if _RISK.search(sentence) or unjustified_root(sentence):
                 issues.append(Concern(*args, "高风险推理", "独立核对适用范围、非零条件、遗漏的解或无依据推广。",
                                       needs_judgment=True))
+    if conflict := dependency_error(statements):
+        issues.append(Concern("claim", "变量依赖", "原式冲突", conflict))
     return issues

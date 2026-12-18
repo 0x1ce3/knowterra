@@ -57,9 +57,10 @@ function PredictionStep({ prediction, answer, onAnswer }: PredictionProps) {
         })}
       </div>
       {!answered && miss !== null && <div className="space-y-2">
-        <p role="status" className="leading-6">
-          先核对选项 {String.fromCharCode(65 + miss)}。它成立需要什么条件？题目给出了这个条件吗？
-        </p>
+        <div role="status" className="leading-6">
+          <LessonText text={prediction.hints?.[miss] ??
+            '先核对选项 ' + String.fromCharCode(65 + miss) + '。把「' + prediction.options[miss] + '」代回题目，哪一步最先对不上？'} />
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" type="button" onClick={() => setMiss(null)}>再试一次</Button>
           <Button size="sm" type="button" variant="outline" onClick={() => { setMiss(null); onAnswer(miss) }}>查看完整解析</Button>

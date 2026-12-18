@@ -11,6 +11,7 @@ from hashlib import sha256
 from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints, TypeAdapter
 
 from .lesson_recovery import validate_recovery_page
+from .lesson_consistency import quiz_error
 from .schema import FormulaBlock, LessonPage, Quiz, TextBlock
 
 logger = logging.getLogger(__name__)
@@ -251,3 +252,5 @@ def validate_quiz_verdicts(question: Quiz, raw_verdicts: object) -> None:
         raise QuizVerdictError("独立核题结果和出题答案不一致。", verdicts)
     if len({_option_key(option) for option in question.options}) != len(question.options):
         raise QuizVerdictError("题目有重复或等价选项。", verdicts)
+    if reason := quiz_error(question, [v.basis for v in verdicts], explanation=False):
+        raise QuizVerdictError(reason, verdicts)
