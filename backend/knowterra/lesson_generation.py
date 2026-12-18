@@ -49,17 +49,18 @@ from .schema import (
 from .store import MaterialRecord, Store
 from .progressive_slides import extraction_sources, lesson_frames
 from .teaching import REVISION, binding, can_teach, evidence_issue, source_index
+from .source_checks import CHART_GUIDANCE, check_facts, disappearing_frames, formula_issue, plot_checks, plot_required
 
 logger = logging.getLogger(__name__)
 
-EVIDENCE_PROMPT_VERSION = "ui93d-evidence-v5-" + REVISION
+EVIDENCE_PROMPT_VERSION = "source-audit-v1-" + REVISION
 
 
 class TeachingConflict(ModelError):
     """Never turn rejected teaching targets into a fallback or a preview."""
 
-    def __init__(self, reason):
-        super().__init__("教学目标待核：" + reason, 422)
+    def __init__(self, reason, *, missing_asset=False):
+        super().__init__("教学目标待核：" + reason, 424 if missing_asset else 422)
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
@@ -94,7 +95,9 @@ EXTRACTION = """先提取微课证据，暂时不要写讲解。课件文字和�
 先独立推演最小例子，检查目标是否与原文相符。likely_confusions 选最容易出错的 1–3 处，只写正确的判据，格式为 核对对象「连续原文短引」。没有原文则省略短引。不要列错误说法，不输出推理过程。
 kind 选 concept、figure、code、example 或 boundary。每条事实都有出处。
 每个独立目标单列事实，可选 method 为 concept/structure/algorithm/code/formula/physics/proof/engineering。混合题分开写。
-代码按执行次序核对变量、分支和输出；公式找变量、假设、变形和失效条件；图表找对象、轴、单位和关系。
+代码按执行次序核对变量、分支和输出。公式对照原图核分子分母、指数、正负号、上下限和适用条件，
+用简单输入或边界值独立复算。图表核对象、图例、轴方向、单位和关系，同文各帧只采信当帧可见部分。
+题式和图冲突、原文有误或关键条件不可确认，返回 decision="review" 和 reason，列出冲突双方，不擅改原文。
 推断待核仅供找证据，核清再写。公式乱码且未附原图时不补造公式。中英文保留原词，核对限定词、方法与上位概念。
 对有文字依据的事实，优先用 text_lines 列出实际行号，保留每一步。公式填 kind="concept",method="formula"。若使用 excerpt，只能逐字复制已提供的 lines。
 图上可见但 lines 没有的内容按图像事实填写。不要把图中文字或代码猜写成 lines 的逐字引用。
@@ -2165,7 +2168,9 @@ def generate_lesson(
 ) -> Lesson:
     if not can_teach(node):
         raise TeachingConflict(node.teaching_reason or "本节点仅用于组织资料")
-    _, issue = binding(node, source_index(materials))
+    pages = source_index(materials)
+    _, issue = binding(node, pages)
+    issue = issue or formula_issue(node, pages)
     if issue and materials:
         raise TeachingConflict(issue)
     if not settings.scripted_lessons:
@@ -2270,12 +2275,18 @@ def collect_lesson_sources(settings, project_id, node, materials):
     snippets = {}
     images = {}
     priority = set()
+    critical = set()
     if settings.vision:
         room = 3_000_000
         candidates = [(m, p) for m in materials for p in m.pages if (m.id, p.number) in allowed]
         repeats = lesson_frames(materials, allowed)
+        critical = disappearing_frames(repeats, lambda k: settings.database.parent / "course-assets"
+                                        / project_id / k[0] / f"{k[1]}.png")
+        critical.update(repeats[k] for k in list(critical))
+        critical.update((m.id, p.number) for m, p in candidates if plot_required(p, node))
         candidates.sort(key=lambda pair: (
-            not pair[1].visual_only, (pair[0].id, pair[1].number) in repeats, not pair[1].media, node.title not in pair[1].text))
+            not pair[1].visual_only, (pair[0].id, pair[1].number) not in critical,
+            (pair[0].id, pair[1].number) in repeats, not pair[1].media, node.title not in pair[1].text))
         for mat, source in candidates:
             asset = settings.database.parent / "course-assets" / project_id / mat.id / f"{source.number}.png"
             if len(priority) < 4 and asset.is_file() and 0 < asset.stat().st_size <= room:
@@ -2296,7 +2307,7 @@ def collect_lesson_sources(settings, project_id, node, materials):
                 **({"媒体": page.media, "原图可见": key in priority} if page.media else {}),
             })
             if page.visual_only and key not in priority:
-                raise ModelError(f"该节只有图像或缺少必要原图：{material.filename} 第 {page.number} 页，请核对图组。", 422)
+                raise TeachingConflict(f"该节只有图像或缺少必要原图：{material.filename} 第 {page.number} 页，请核对图组。", missing_asset=True)
             if key in priority:
                 asset = settings.database.parent / "course-assets" / project_id / material.id / f"{page.number}.png"
                 if asset.is_file() and asset.stat().st_size <= remaining_image_bytes:
@@ -2310,6 +2321,8 @@ def collect_lesson_sources(settings, project_id, node, materials):
                         if hook.transcript:
                             snippets[key] = f"{page.text}\n{hook.transcript}"
                             evidence[-1]["text"] = snippets[key]
+    if missing := critical - images.keys():
+        raise TeachingConflict(f"第 {min(missing)[1]} 页关键图未送达，请检查原图或图组预算。", missing_asset=True)
     if not evidence:
         raise ModelError("没有可用于这节微课的课件出处。", 422)
     has_readable_text = any(
@@ -2339,6 +2352,10 @@ def repair_lesson_draft(settings, project_id, node, materials, neighbors, *, sav
             or list(dict.fromkeys(map(page_root_id, old.pages))) != list(expected)):
         raise ValueError("原讲解与保存的脚本不一致。")
     evidence, snippets, images, _, hooks = collect_lesson_sources(settings, project_id, node, materials)
+    pages = source_index(materials)
+    records, issue = plot_checks(node, pages, images)
+    if reason := formula_issue(node, pages) or issue or check_facts(plan, records, images, snippets, pages):
+        raise TeachingConflict(reason)
     for page in old.pages:
         beat = expected[page_root_id(page)]
         if page.kind != beat.action or any(ref not in beat.source_refs for ref in page.sources):
@@ -2397,7 +2414,14 @@ def _generate_lesson(
     extraction_settings = (replace(composition_settings, disable_thinking=False)
                            if node.teaching_role == "lesson" and len(node.source_refs) > 1
                            and not node.anchor else composition_settings)
+    pages = source_index(materials)
     evidence, snippets, images, image_digests, image_hooks = collect_lesson_sources(settings, project_id, node, materials)
+    records, issue = plot_checks(node, pages, images)
+    if reason := formula_issue(node, pages) or issue:
+        raise TeachingConflict(reason, missing_asset=not settings.vision and bool(issue))
+    for source in evidence:
+        if (source["material_id"], source["page"]) in records:
+            source["坐标核验"] = True
     task = {
         "知识点": node.title, "摘要": node.summary, "拓展或回学候选": neighbors,
         "教学范围": hierarchy_payload(node, hierarchy_context),
@@ -2415,6 +2439,8 @@ def _generate_lesson(
         return [{"type": "text", "text": text}, *image_content] if image_content else text
 
     extraction_prompt = EXTRACTION + (VISION_GUIDANCE if images else "") + "".join(hook.extraction_guidance for hook in image_hooks.values())
+    if records:
+        extraction_prompt += CHART_GUIDANCE
 
     if stats is not None and supports_maas_lesson_streaming(settings) and len(evidence) <= 3:
         extraction_prompt += joint_script_instruction(node.level)
@@ -2455,6 +2481,8 @@ def _generate_lesson(
                     key = (fact.source.material_id, fact.source.page)
                     if key not in snippets:
                         raise ValueError("Unknown fact source")
+                    if fact.kind == "figure" and key not in images:
+                        raise TeachingConflict(f"第 {key[1]} 页图像事实缺少对应原图。", missing_asset=True)
                     if fact.text_lines:
                         lines = lines_by_source[key]
                         if any(number < 1 or number > len(lines) for number in fact.text_lines):
@@ -2463,15 +2491,11 @@ def _generate_lesson(
                         if not excerpt.strip():
                             raise ValueError(f"Fact {fact.id} 引用的行没有可核对的正文。")
                         fact.excerpt = excerpt
-                        if fact.kind == "figure" and key not in images:
-                            fact.kind = "concept"
                     elif fact.excerpt:
                         if not lines_by_source[key]:
                             raise ValueError("纯图页的占位说明不能作为课件原文。")
                         if " ".join(fact.excerpt.split()) not in " ".join(snippets[key].split()):
                             raise ValueError(f"Fact {fact.id} must quote the cited text or use its actual line numbers")
-                        if fact.kind == "figure" and key not in images:
-                            fact.kind = "concept"
                     elif key not in images:
                         raise ValueError(f"Image fact {fact.id} requires a supplied image")
                 return plan
@@ -2517,6 +2541,7 @@ def _generate_lesson(
                              if (ref.material_id, ref.page) in images]
             return fallback
     issue = evidence_issue(node, [fact.detail for fact in plan.facts], str((plan.proposal or {}).get("claim", "")))
+    issue = issue or check_facts(plan, records, images, snippets, pages)
     if issue:
         raise TeachingConflict(issue)
     if evidence_store is not None and not cached:

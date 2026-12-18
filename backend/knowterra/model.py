@@ -1461,6 +1461,14 @@ def _check_teaching(settings, definition, materials):
                     reason="修正出处后原页缺少对应目标，保留待核", sources=[dict(
                         id=n.id, title=n.title, refs=[r.model_dump()])]))
     link_orphan_examples(definition)
+    from .source_checks import formula_issue
+    for n in definition._nodes_by_id().values():
+        if n.teaching_role not in (None, "lesson"):
+            continue
+        if reason := formula_issue(n, pages):
+            n.teaching_role, n.teaching_reason = "review", reason
+            definition.outline_decisions.append(dict(action="review", target_id=n.id, reason=reason,
+                sources=[dict(id=n.id, title=n.title, refs=[r.model_dump() for r in n.source_refs])]))
     return definition
 
 

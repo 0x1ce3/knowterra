@@ -417,6 +417,18 @@ def _diagram_issue(page, trees, snippets):
                 if pop and output and left and output.start() < left.start() < pop.start():
                     yield "源码打印次序", "源码在左移前就打印，实验却在出栈后打印，请核对遍历方式。"
     for image in page.images:
+        for note in image.notes:
+            if not re.fullmatch("[红绿蓝]线右端", note.label):
+                continue
+            expected = re.search("实线右端在横轴(上方|下方|附近)", note.detail)
+            if not expected:
+                continue
+            for _, statement in prose(page):
+                if _WRONG.search(statement) or statement.endswith(("?", "？")):
+                    continue
+                for side in re.findall(note.label[0] + r"色?(?:实线|线|曲线)(?:的)?右端点?(?:位于|在)横轴(上方|下方|附近)", statement):
+                    if side != expected[1]:
+                        yield "坐标方位", note.detail
         data = image.reading
         if not data:
             continue

@@ -688,6 +688,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                          and candidate.lesson and candidate.lesson.goal},
                     )
             except TeachingConflict as error:
+                # A missing render can recover on retry. Never persist it as a content error.
+                if error.status == 424:
+                    raise HTTPException(error.status, str(error)) from error
                 # A rejected plan has no safe preview. Persist the stop across prefetch/restart.
                 latest = get_project_row(project_id)
                 checked = definition_of(latest)
