@@ -77,6 +77,59 @@ class PracticeLatencyTests(TestCase):
             self.assertEqual(failed.call_args.args[0].review_timeout, 9)
             self.assertTrue(lesson.practice_pending)
 
+    def test_resume_only_missing_half_of_a_split_derivation(self):
+        for missing in ("formal-2", "formal-2-continued"):
+            with self.subTest(missing=missing), TemporaryDirectory() as folder:
+                cfg = Settings(database=Path(folder) / "db", scripted_lessons=True)
+                store = Store(cfg.database)
+                store.initialize()
+                node, materials = _sample_node("m"), _sample_material("m")
+                definition = ProjectDefinition.model_validate(dict(title="网络", description="测试", regions=[
+                    dict(id="net", title="网络", summary="网络", nodes=[node])]))
+                pid = store.create_project(definition, materials)
+                respond = _make_mock_responder("m", 1, [])
+
+                def initial(settings, messages):
+                    item = json.loads(respond(settings, messages))
+                    if item.get("title") == "慢开始与门限切换规则":
+                        item["blocks"] = [
+                            dict(type="text", title=f"对照记录{i}", text="回看这一轮的初始窗口，再判断是否达到门限。" * 8)
+                            for i in range(5)
+                        ]
+                        item["blocks"][0 if missing == "formal-2" else -1]["text"] += "计算 3+2=8。"
+                    return json.dumps(item)
+
+                def run(service):
+                    with patch.object(gen, "complete", side_effect=service), patch(
+                            "knowterra.lesson_script.complete", side_effect=service):
+                        return gen.generate_lesson(cfg, pid, node, materials, {}, separate_practice=True,
+                                                   evidence_store=store)
+
+                partial = run(initial)
+                self.assertEqual([p.id for p in partial.pages if p.placeholder], [missing])
+                self.assertEqual(len(partial.pages), 6)
+                definition.regions[0].nodes[0].lesson = partial
+                self.assertTrue(store.update_definition(pid, store.get_project(pid)["definition"], definition,
+                                                        generation=(node.id, partial)))
+                node.lesson = partial
+                seen = []
+
+                def repair(settings, messages):
+                    seen.append(json.loads(messages[1]["content"])["同拍已核对屏"])
+                    item = json.loads(respond(settings, messages))
+                    item["title"] = "重新判断增长阶段"
+                    item["blocks"][0]["text"] += "计算 3+2=5。"
+                    return json.dumps(item)
+
+                result = run(repair)
+                self.assertEqual(result.status, "ready", result.review_flags)
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(result.generation_stats.resumed_pages, 5)
+                self.assertEqual([p.id for p in result.pages], [p.id for p in partial.pages])
+                self.assertEqual([p for p in result.pages if p.id != missing],
+                                 [p for p in partial.pages if p.id != missing])
+                self.assertIn("3+2=5", next(p for p in result.pages if p.id == missing).blocks[0].text)
+
     def test_two_held_pages_resume_from_sqlite_without_rewriting_healthy_pages(self):
         with TemporaryDirectory() as folder:
             cfg = Settings(database=Path(folder) / "db", scripted_lessons=True)

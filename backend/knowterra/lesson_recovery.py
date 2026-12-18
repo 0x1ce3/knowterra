@@ -72,16 +72,7 @@ def _fact_blocks(summary: str, excerpts: Iterable[str]) -> list[dict]:
         body = "\n".join(groups[label])
         if not body:
             continue
-        if len(body) <= 1800:
-            blocks.append(dict(type="text", title=label, text=body))
-            continue
-        # An unusually large source stays accessible through its original reference.
-        chunks = [body[i:i + 1700].strip() for i in range(0, min(len(body), 13600), 1700)]
-        if len(body) > 13600:
-            chunks[-1] += "\n其余原文见本页的课件出处。"
-        blocks.append(dict(type="steps", title=label, steps=[
-            {"title": label, "text": item} for item in chunks
-        ]))
+        blocks.append(dict(type="text", title=label, text=body))
     return blocks
 
 
@@ -160,7 +151,7 @@ def placeholder_page(
         introduction = f"回看{location}，指出下面的结论在哪些条件下可以使用。本页部分内容待完善。"
         main = next((line for excerpt in evidence for line in excerpt.splitlines()
                      if re.search(r"按.+(?:存储|编号|访问|遍历)|指向|仅当|当且仅当", line) and len(line) <= 100),
-                    source_text[:250]).strip("；;。")
+                    source_text).strip("；;。")
         conclusion = (
             f"结论：{main}。应用到新题时，先把题目的已知条件与课件逐项对照，"
             "再决定能用哪条规则；必要条件缺失时，先解释缺了什么，别直接沿用原例题的结果。"
@@ -172,21 +163,13 @@ def placeholder_page(
         blocks = _fact_blocks("" if evidence else summary, evidence)
         readable = next((block for block in blocks if block["type"] == "text"), None)
         if readable is None:
-            blocks = [dict(type="text", title=label, text=source_text[:1800]), *blocks[:3]]
+            blocks = [dict(type="text", title=label, text=source_text), *blocks]
     page = LessonPage(
         id=f"{kind}-{number}", stage=PAGE_STAGES[kind], kind=kind, title=labels[kind],
         introduction=introduction, sources=refs, blocks=blocks, degraded=True, placeholder=True,
         review_flags=[("由事实直接拼装" if from_facts else "使用可核对的原文或节点摘要"), f"W1 L3：{reason}"],
     )
-    from .lesson_quality import PAGE_BODY_LIMITS, page_body_size
-    limit = PAGE_BODY_LIMITS.get(kind)
-    if limit and page_body_size(page) > limit:
-        # A placeholder quotes a short verified passage and leaves the full source in the page links.
-        if kind != "hook":
-            page.blocks = [_BLOCKS.validate_python(dict(type="text", title="课件复习",
-                        text=source_text[:max(45, limit - len(page.introduction) - 12)]))]
-        else:
-            page.introduction = page.introduction[:30]
+    page = split_text_blocks(page)
     validate_recovery_page(page)
     return page
 
@@ -200,7 +183,7 @@ def unavailable_lesson(
              for index, kind in enumerate(("hook", "formal", "close"), 1)]
     for index, page in enumerate(pages):
         validate_recovery_page(page, pages[:index])
-    return Lesson(pages=pages, goal=node.summary[:160], status=LessonStatus.partial,
+    return Lesson(pages=pages, goal=node.summary, status=LessonStatus.partial,
                   review_flags=[f"这一节部分内容待完善：{reason}"])
 
 
@@ -289,7 +272,7 @@ def recover_page(
             page = require_page_content(prepare(draft))
             page = split_text_blocks(page)
             if budget is not None and page_body_size(page) > budget:
-                continue
+                local_changes.append("保留完整讲解，可滚动阅读")
             page.degraded = True
             validate(page)
         except ValueError:
@@ -311,7 +294,12 @@ def split_text_blocks(page: LessonPage) -> LessonPage:
         if not isinstance(block, TextBlock) or body_chars(block.text) <= 240:
             blocks.append(block)
             continue
-        sentences = re.split(r"(?<=[。！？；.!?;])|(?<=\n)", block.text)
+        # Never cut a formula, code sample or ASCII drawing into independent
+        # paragraphs. Keep periods inside decimals, file names and abbreviations.
+        if any(marker in block.text for marker in ("`", "$", "\\", "\n")):
+            blocks.append(block)
+            continue
+        sentences = re.split(r"(?<=[。！？；])|(?<=[!?;])(?=\s)", block.text)
         chunk = ""
         for sentence in sentences:
             if chunk.strip() and body_chars(chunk + sentence) > 240:
@@ -334,71 +322,142 @@ def _continuation_intro(title: str, limit: int) -> str:
     return "承接上一屏，继续看这里的要点。"
 
 
+def _reading_units(page: LessonPage, limit: int) -> list[list[Block]]:
+    """Keep questions with their setup, and successive equations together when possible."""
+    from .lesson_quality import block_body_size
+    units: list[list[Block]] = []
+    size = 0
+    for block in page.blocks:
+        cost = block_body_size(block.model_dump())
+        if block.type == "steps" and cost > limit and len(block.steps) >= 4:
+            # A steps block has at most eight items. Never leave a one-step orphan.
+            count = min(len(block.steps) // 2, (cost + limit - 1) // limit)
+            width, extra = divmod(len(block.steps), count)
+            start = 0
+            for i in range(count):
+                end = start + width + int(i < extra)
+                units.append([block.model_copy(update={"steps": block.steps[start:end]})])
+                start = end
+            size = block_body_size(units[-1][-1].model_dump())
+            continue
+        prev = units[-1][-1] if units else None
+        together = prev and (
+            (block.type == "formula" == prev.type and size + cost <= limit)
+            or (block.type == "prediction" and prev.type != "prediction")
+            or (prev.type == "text" and prev.text.rstrip().endswith(("：", ":")))
+        )
+        if together:
+            units[-1].append(block)
+            size += cost
+        else:
+            units.append([block])
+            size = cost
+    return units
+
+
+def _screen_breaks(units: list[list[Block]], intro: int, limit: int) -> list[list[Block]]:
+    """Prefer complete reasoning units and balance adjacent screens, never cut a unit to fit."""
+    from .lesson_quality import block_body_size
+    from .schema import text_block_role
+    costs = [sum(block_body_size(b.model_dump()) for b in unit) for unit in units]
+    roles = [text_block_role(unit[0]) if len(unit) == 1 else "core" for unit in units]
+    best = [0.0]
+    previous = []
+    for end in range(1, len(units) + 1):
+        size = 0
+        options = []
+        # Only inspect a bounded window of real blocks. A very large unit
+        # always survives intact even when its only safe option is scrolling.
+        for start in range(end - 1, -1, -1):
+            if roles[start] != roles[end-1]:
+                break
+            size += costs[start]
+            ratio = (size + (intro if not start else 20)) / limit
+            if ratio > 1.25 and start < end - 1:
+                break
+            score = best[start] + .45 + (ratio - .9) ** 2 + 6 * max(0., ratio - 1.) ** 2
+            if start:
+                before, after = units[start-1][-1], units[start][0]
+                # Avoid separating the lead-in and its derivation or observation.
+                if before.type == "text" and after.type in {"formula", "diagram"}:
+                    score += .16
+                if before.type == "text" and before.title == after.title:
+                    score += .12
+            options.append((score, start))
+        score, boundary = min(options)
+        best.append(score)
+        previous.append(boundary)
+    groups = []
+    end = len(units)
+    while end:
+        start = previous[end-1]
+        groups.append([block for unit in units[start:end] for block in unit])
+        end = start
+    return groups[::-1]
+
+
+def _place_media(page: LessonPage, screens: list[LessonPage]) -> None:
+    # Page-level media has no block pointer. Prefer a specific reference over a
+    # generic mention. A traversal's line highlights must always have their code.
+    bodies = [" ".join(str(b.model_dump()) for b in s.blocks) for s in screens]
+    def locate(pattern, refs=()):
+        explicit = next((i for i, body in enumerate(bodies) if any(r in body for r in refs)), None)
+        if explicit is not None:
+            return explicit
+        return next((i for i, body in enumerate(bodies) if re.search(pattern, body)), 0)
+
+    for image in page.images:
+        refs = (f"第{image.source.page}页", f"第 {image.source.page} 页", image.caption)
+        screens[locate("原图|图中|图示", refs)].images.append(image)
+    if page.code:
+        linked = [s for s in screens if any(getattr(b, "code_lines", None) for b in s.blocks)]
+        for screen in linked or [screens[locate("代码")]]:
+            screen.code = page.code
+    if page.trace:
+        screens[locate("二分|查找|追踪|搜索")].trace = page.trace
+
+
 def split_page(page: LessonPage, limit: int) -> list[LessonPage]:
-    """Return one unchanged screen or a balanced pair. Neither branch rewrites teaching content."""
+    """Paginate a newly written action, without repaginating saved screens or calling a model."""
     from .lesson_quality import body_chars, claim_similarity, page_body_size
 
     original_size = page_body_size(page)
-    if not 8 * limit < 5 * original_size <= 15 * limit:
+    if page.placeholder or page.continuation_of or not page.blocks or original_size <= 1.6 * limit:
         return [page]
-    # Include the navigation sentence in the actual rendered budget and character counts.
-    intro_limit = min(40, (original_size - 1) // 20)
-    if intro_limit < 15:
+    units = _reading_units(page, limit)
+    groups = _screen_breaks(units, body_chars(page.introduction), limit)
+    if len(groups) < 2:
         return [page]
-    candidates = []
-    for position in range(1, len(page.blocks)):
-        left, right = page.blocks[:position], page.blocks[position:]
-        claim = next(candidate for candidate in (
-            f"继续：{right[0].title}"[:80], "继续核对后续步骤。", "接着看下一部分。"
-        ) if claim_similarity(page.claim or "", candidate) < .75)
-        first = page.model_copy(update={
-            "blocks": left, "next_node_id": None, "degraded": False, "placeholder": False,
+    intro_limit = max(15, min(40, (original_size - 1) // (20 * (len(groups) - 1))))
+    screens = []
+    for index, blocks in enumerate(groups, 1):
+        screen = page.model_copy(update={
+            "blocks": blocks, "next_node_id": page.next_node_id if index == len(groups) else None,
+            "images": [], "code": None, "trace": None, "review_flags": list(page.review_flags),
         })
-        bridge = _continuation_intro(right[0].title, intro_limit)
-        if body_chars(bridge) > intro_limit:
-            continue
-        second = page.model_copy(update={
-            "id": continuation_page_id(page.id), "blocks": right, "claim": claim,
-            "introduction": bridge, "images": [], "code": None, "trace": None,
-            "degraded": False, "placeholder": False,
-        })
-        first_size, second_size = page_body_size(first), page_body_size(second)
-        if (100 * first_size > 115 * limit or 5 * second_size > 8 * limit
-                or 20 * (first_size + second_size - original_size) >= original_size):
-            continue
-        preferred = all(block.type in {"text", "steps"} for block in (left[-1], right[0]))
-        candidates.append(((not preferred, abs(first_size - second_size)), first, second))
-    if not candidates:
-        return [page]
-    _, first, second = min(candidates, key=lambda item: item[0])
-
-    # Page media has no block pointer. Follow explicit interactive links and topic-specific
-    # references. Keep unassociated material on the first screen with the original introduction.
-    mentions = (" ".join(str(block.model_dump()) for block in part.blocks) for part in (first, second))
-    left, right = mentions
-    first.images, second.images = [], []
-    for image in page.images:
-        refs = [f"第{image.source.page}页", f"第 {image.source.page} 页", image.caption]
-        first_matches = any(ref in left for ref in refs) or bool(re.search("原图|图中|图示", left))
-        second_matches = any(ref in right for ref in refs) or bool(re.search("原图|图中|图示", right))
-        (second if second_matches and not first_matches else first).images.append(image)
-    if page.code:
-        first_linked = any(getattr(block, "code_lines", None) for block in first.blocks)
-        second_linked = any(getattr(block, "code_lines", None) for block in second.blocks)
-        if second_linked or (not first_linked and "代码" in right and "代码" not in left):
-            second.code = page.code
-            if not first_linked:
-                first.code = None
-    if page.trace and not re.search("二分|查找|追踪|搜索", left) and re.search("二分|查找|追踪|搜索", right):
-        first.trace, second.trace = None, page.trace
-    return [first, second]
+        if index > 1:
+            screen.id = continuation_page_id(page.id, index)
+            screen.continuation_of = page.id
+            screen.introduction = _continuation_intro(blocks[0].title, intro_limit)
+            screen.claim = next(cue for cue in (
+                f"继续：{blocks[0].title}", "继续核对后续步骤。", "接着看下一部分。"
+            ) if claim_similarity(screens[-1].claim or "", cue) < .75)
+        screens.append(screen)
+    _place_media(page, screens)
+    return screens
 
 
 def _even_chunks(items: list, size: int) -> list[list]:
     """Split into the fewest chunks of at most ``size`` items, balanced and never shorter than two."""
     count = max(1, -(-len(items) // size))
-    per = max(2, -(-len(items) // count))
-    return [items[start:start + per] for start in range(0, len(items), per)]
+    per, remainder = divmod(len(items), count)
+    parts = []
+    start = 0
+    for i in range(count):
+        end = start + per + int(i < remainder)
+        parts.append(items[start:end])
+        start = end
+    return parts
 
 
 def split_steps_blocks(blocks: list[dict], flags: list[str]) -> list[dict]:

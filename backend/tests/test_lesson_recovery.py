@@ -215,7 +215,7 @@ class LessonRecoveryTests(unittest.TestCase):
                 self.assertIn("fact-2", lesson.pages[2].review_flags[0])
                 self.assertEqual([p for p in lesson.pages if p.id != "demo-3"], [p for p in drafts if p.id != "demo-3"])
 
-    def test_scripted_assembly_rejects_empty_blocks_and_page_count_over_limit(self):
+    def test_scripted_assembly_keeps_extra_beats_and_still_flags_empty_blocks(self):
         valid = self.generate(None)
         too_many = valid.model_dump()
         first = too_many["pages"][1]
@@ -223,8 +223,8 @@ class LessonRecoveryTests(unittest.TestCase):
         too_many["pages"].insert(2, {**first, "id": "formal-other"})
         too_many["pages"].insert(4, {**second, "id": "demo-other"})
         too_many["pages"].insert(1, {**first, "kind": "intuition", "id": "intuition-extra"})
-        with self.assertRaisesRegex(ValueError, "leaf"):
-            Node.model_validate({**self.node.model_dump(), "lesson": too_many})
+        loaded = Node.model_validate({**self.node.model_dump(), "lesson": too_many})
+        self.assertEqual(loaded.lesson.model_dump(), too_many)
         empty = valid.pages[1].model_copy(update={"blocks": []})
         self.assertIn("至少保留一个", " ".join(generation.validate_page_quality(empty, [], valid.goal, None)))
 
@@ -304,6 +304,19 @@ class LessonRecoveryTests(unittest.TestCase):
         with patch.object(quality, "complete", return_value=json.dumps({**result, "transfer": 9})):
             with self.assertRaises(ModelError):
                 quality.score_lesson(self.settings, lesson)
+
+    def test_rewrite_preserves_long_claim_and_conditions(self):
+        original = self.generate(None)
+        claim = ("在一棵从一开始按层序连续编号的完全二叉树中，只要目标结点不是根结点，"
+                 "就能把它的编号除以二并向下取整找到双亲，换成从零开始的编号时，"
+                 "即使树的形状完全相同，也必须先换算编号才能沿用这个判断。")
+        self.assertGreater(len(claim), 80)
+        payload = {"title": "换个编号再找双亲", "introduction": "先确认根的编号。",
+                   "claim": claim, "block_texts": {}}
+        with patch.object(quality, "complete", return_value=json.dumps(payload)) as complete:
+            revised = quality.regenerate_page(self.settings, original, "close-4")
+        self.assertNotIn("绝对上限 80 字", complete.call_args.args[1][0]["content"])
+        self.assertEqual(revised.pages[-1].claim, claim)
 
     def test_single_page_rewrite_is_atomic_and_exact_for_other_pages(self):
         original = self.generate(None)
@@ -478,7 +491,9 @@ class LessonRecoveryTests(unittest.TestCase):
     def test_w25_recovery_does_not_delete_repeated_source_text_to_fit_budget(self):
         statement = "位置编号从一开始，按从上到下、从左到右的顺序决定。"
         draft = self._w1_page("formal", [text("编号顺序", statement * 30)])
-        self.assertIsNone(self._w1_repair("formal", draft, budget=500))
+        repaired = self._w1_repair("formal", draft, budget=500)
+        self.assertEqual("".join(block.text for block in repaired.blocks), statement * 30)
+        self.assertIn("滚动阅读", " ".join(repaired.review_flags))
         result = self._w1_repair("formal", draft, budget=1000)
         self.assertEqual("".join(block.text for block in result.blocks), statement * 30)
 
@@ -516,17 +531,17 @@ class LessonRecoveryTests(unittest.TestCase):
     def test_w26_long_steps_are_split_into_balanced_blocks(self):
         from backend.knowterra.lesson_recovery import split_steps_blocks
 
-        for count, expected in ((9, [5, 4]), (16, [8, 8]), (17, [6, 6, 5])):
+        for count, expected in ((9, [5, 4]), (16, [8, 8]), (17, [6, 6, 5]), (57, [8] + [7] * 7)):
             flags = []
             steps = [{"title": f"第 {i} 步", "text": "核对课件原图。"} for i in range(count)]
             blocks = split_steps_blocks([{"type": "steps", "title": "跟做", "steps": steps}], flags)
             with self.subTest(count=count):
                 self.assertEqual([len(block["steps"]) for block in blocks], expected)
-                self.assertEqual(sum(len(block["steps"]) for block in blocks), count)
+                self.assertEqual([s for block in blocks for s in block["steps"]], steps)
                 self.assertTrue(blocks[-1]["title"].endswith("（续）") if len(blocks) > 1 else True)
                 self.assertEqual(flags, ["写页：步骤块已拆分"])
 
-    def test_w26_page_cap_keeps_oversize_close_screen_with_flag(self):
+    def test_no_split_destination_keeps_oversize_close_screen_with_flag(self):
         from backend.knowterra.lesson_quality import page_body_size
         from backend.knowterra.lesson_script import Beat
 
@@ -558,8 +573,10 @@ class ContinuationTests(unittest.TestCase):
                                 {"title": "条件一", "text": "乙" * 160},
                                 {"title": "条件二", "text": "丙" * 174},
                             ]}])
-        # The unbroken right block fits with the old two-character filler, but not the new bridge.
-        self.assertEqual(generation.split_page(source, 220), [source])
+        # Keep both steps together even if the resulting screen needs to scroll.
+        left, right = generation.split_page(source, 220)
+        self.assertEqual(left.blocks + right.blocks, source.blocks)
+        self.assertGreater(generation.page_body_size(right), 1.6 * 220)
         self.assertEqual(source.blocks[1].steps[0].text, "乙" * 160)
 
     def test_continuation_prefers_whole_phrase_or_generic_intro_over_a_truncated_word(self):

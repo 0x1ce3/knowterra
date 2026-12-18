@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from .schema import SourceRef
+from .source_corrections import correction_index, correction_issue
 
 REVISION = "teaching-2"
 _FOOTER = re.compile(r"(?:^|\n)[^\n]{0,65}?\s+(\d{1,5})\s*/\s*\d{1,5}\s*$")
@@ -17,6 +18,9 @@ _CONFLICT = re.compile(r"(?:本页|该页|此页|原文|课件|材料|出处|当
 
 
 def compact(text):
+    # Some PDF fonts emit the combining negation stroke before its equals sign.
+    # Keep inequality distinct from equality. Never rewrite the displayed source.
+    text = re.sub(r"(?<!\S)\u0338=", "≠", text)
     return re.sub(r"[\s，。、,:：;；“”‘’\\{}]", "", unicodedata.normalize("NFKC", text).casefold()).replace("−", "-")
 
 
@@ -141,6 +145,10 @@ def binding(node, pages):
 
 
 def evidence_issue(node, details, claim=""):
+    from .lesson_logic import logic_error
+    for statement in (node.title, node.summary, claim, *details):
+        if issue := logic_error(statement):
+            return issue
     if re.search(r"辨析|对比|区别|辨别|比较|区分", node.title):
         return ""
     if any(_CONFLICT.search(s) and compact(node.title) in compact(s) for s in [*details, claim]):
@@ -159,9 +167,15 @@ def classify(definition, pages):
     taught = {key(r) for n in nodes.values() if n.teaching_role == "lesson" and n.anchor
               for r in n.source_refs if key(r) in pages and compact(n.anchor) in compact(pages[key(r)].text)}
     references.update({key(r) for r in definition.reference_pages} - taught)
+    corrections = correction_index(definition.source_corrections)
+    references.difference_update(corrections)
     definition.reference_pages = [SourceRef(material_id=m, page=p) for m, p in sorted(references)]
     doubts = {}
     for n in nodes.values():
+        if reason := correction_issue(n, pages, corrections):
+            n.teaching_role = "review"
+            n.teaching_reason = reason
+            continue
         refs = [r for r in n.source_refs if key(r) not in references]
         if not refs and n.source_refs:
             n.teaching_role = "container" if n.id in parents else "reference"

@@ -149,7 +149,7 @@ class LessonScriptTests(unittest.TestCase):
                 self.assertEqual(request.call_count, 2)
                 self.assertEqual(outcome.model_dump(mode="json"), valid)
 
-    def test_domain_and_leaf_cannot_spend_reserved_continuation_on_an_extra_beat(self):
+    def test_domain_and_leaf_allow_separate_intuition_and_transfer(self):
         ref = SourceRef(**self.first)
         facts = {"rule": (ref, "编号从一开始。")}
         for level in ("domain", "leaf"):
@@ -160,7 +160,41 @@ class LessonScriptTests(unittest.TestCase):
                           "fact_ids": [] if action in {"hook", "close"} else ["rule"]} for action in actions]
                 draft = {**self.fixture, "beats": beats}
                 with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as request:
-                    with self.assertRaises(ModelError) as error:
-                        generate_script(self.settings, node, self.materials, self.neighbors, facts=facts)
-                self.assertEqual(request.call_count, 3)
-                self.assertIn("4–5 拍", str(error.exception.__cause__))
+                    script = generate_script(self.settings, node, self.materials, self.neighbors, facts=facts)
+                request.assert_called_once()
+                self.assertEqual([b.action for b in script.beats], list(actions))
+                self.assertIn("中间动作可按需要连续出现", request.call_args.args[1][0]["content"])
+
+    def test_long_script_keeps_goals_conditions_and_misconceptions_without_extra_requests(self):
+        facts = {"rule": (SourceRef(**self.first), "编号从一开始。")}
+        long_text = "编号从一开始，只有存在该孩子时才能读出对应位置。" * 13
+        actions = ["hook", "intuition", *(["formal"] * 8), *(["demo"] * 6), "counter", "transfer", "close"]
+        beats = [dict(action=a, purpose=f"步骤{i}。" + long_text, source_refs=[self.first],
+                      misconception=long_text, fact_ids=[] if a in {"hook", "close"} else ["rule"])
+                 for i, a in enumerate(actions)]
+        draft = dict(claim=long_text, exit_hook=long_text, prereq=[], beats=beats)
+        with patch("backend.knowterra.lesson_script.complete", return_value=json.dumps(draft)) as request:
+            script = generate_script(self.settings, self.node, self.materials, {}, facts=facts, require_counter=True)
+        request.assert_called_once()
+        self.assertEqual(script.model_dump()["beats"], beats)
+        self.assertEqual((script.claim, script.exit_hook), (long_text, long_text))
+        for broken, reason in (
+            ([beats[0], *beats], "最多出现"),
+            ([*beats, beats[-1]], "最多出现"),
+            ([*beats[:4], {**beats[4], "source_refs": [self.second]}, *beats[5:]], "缺少已核对的出处"),
+            ([b for b in beats if b["action"] != "counter"], "反例"),
+            ([*beats[:-1], beats[0]], "顺序"),
+        ):
+            with self.subTest(reason=reason), patch("backend.knowterra.lesson_script.complete",
+                    return_value=json.dumps({**draft, "beats": broken})), self.assertRaises(ModelError) as error:
+                generate_script(self.settings, self.node, self.materials, {}, facts=facts, require_counter=True)
+            self.assertIn(reason, str(error.exception.__cause__))
+
+    def test_fallback_partitions_references_without_slicing_away_facts(self):
+        facts = {f"rule-{i}": (SourceRef(material_id="book", page=i), f"规则{i}") for i in range(1, 42)}
+        script = fallback_script(self.node, facts, {}, {}, require_counter=True)
+        self.assertEqual({key for beat in script.beats for key in beat.fact_ids}, set(facts))
+        for beat in script.beats:
+            self.assertLessEqual(len(beat.source_refs), 12)
+            for key in beat.fact_ids:
+                self.assertIn(facts[key][0], beat.source_refs)

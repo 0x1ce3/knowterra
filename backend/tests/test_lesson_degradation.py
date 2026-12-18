@@ -125,28 +125,38 @@ class FullLessonFaultInjectionTests(unittest.TestCase):
         validate_page_quality(first, [], "总目标", None)
         validate_page_quality(second, [first], "总目标", None)
 
-    def test_split_text_keeps_every_sentence_and_rejects_unbreakable_long_sentence(self):
+    def test_split_text_keeps_every_sentence_and_warns_for_unbreakable_long_sentence(self):
         from backend.knowterra.lesson_quality import body_chars, validate_page_quality
         from backend.knowterra.schema import LessonPage
         body = ("甲" * 124 + "。") + ("乙" * 120 + "；")
         original = LessonPage(id="formal", kind="formal", title="规则", introduction="读一遍规则。",
                               blocks=[{"type": "text", "title": "位置规则", "text": body}])
-        with self.assertRaisesRegex(ValueError, "240 字"):
-            validate_page_quality(original, [], "", None)
+        self.assertIn("Q25", " ".join(validate_page_quality(original, [], "", None)))
         fitted = generation.split_text_blocks(original)
         self.assertEqual([block.title for block in fitted.blocks], ["位置规则", "位置规则"])
         self.assertEqual("".join(block.text for block in fitted.blocks), body)
         self.assertTrue(all(body_chars(block.text) <= 240 for block in fitted.blocks))
         validate_page_quality(fitted, [], "", None)
 
-    def test_suggested_budget_is_advisory_and_only_three_times_is_hard_ceiling(self):
+    def test_advisory_budget_even_above_three_times_target(self):
         from backend.knowterra.lesson_quality import validate_page_quality
         from backend.knowterra.schema import LessonPage
         blocks = [{"type": "text", "title": "结论", "text": "乙" * 95}]
         page = LessonPage(id="close", kind="close", title="规则", introduction="甲" * 150, blocks=blocks)
         self.assertTrue(any("Q05" in item for item in validate_page_quality(page, [], "", None)))
-        with self.assertRaisesRegex(ValueError, "超过建议预算的三倍"):
-            validate_page_quality(page.model_copy(update={"introduction": "甲" * 700}), [], "", None)
+        long_page = page.model_copy(update={"introduction": "甲" * 700})
+        self.assertIn("超过建议预算的三倍", " ".join(validate_page_quality(long_page, [], "", None)))
+
+    def test_split_preserves_decimals_math_and_code(self):
+        from backend.knowterra.schema import LessonPage
+        for value in ("本次读数是 3.14 米，换算成厘米为 314 厘米。", "$x=3.14,y=2$。", "`a.b();` 调用方法。",
+                      "先把树画出来。\n```tree\n A\n/ \\\nB C\n```"):
+            body = "甲" * 228 + value + "接着核对单位。"
+            original = LessonPage(id="demo", kind="demo", title="核对", introduction="看输入。",
+                                  blocks=[{"type": "text", "title": "读数", "text": body}])
+            fitted = generation.split_text_blocks(original)
+            self.assertTrue(any(value in block.text for block in fitted.blocks))
+            self.assertEqual("".join(b.text for b in fitted.blocks), body)
 
     def test_page_generation_splits_locally_and_moves_linked_original_code(self):
         code = "int search() { return 1; }"

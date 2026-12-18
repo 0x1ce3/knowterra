@@ -42,7 +42,55 @@ def curl(vector):
     return result
 
 
+def spectral_error(text):
+    """Check only the ordinary real expansion, never execute a teacher's formula.
+
+    pypdf emits the upper bound first after ˆ. A flattened ∫ without a
+    clear ordering is not evidence for changing a sign or a bound.
+    """
+    if not any(token in text for token in ("ˆ", "∫", "\\int", "间断", "跳跃")):
+        return
+    s = re.sub(r"[\s_{}]", "", text.translate(str.maketrans("−，₀⁺⁻", "-,0+-"))
+               .replace(r"\pi", "π").replace(r"\sin", "sin").replace(r"\cos", "cos")
+               .replace(r"\int", "∫").replace(r"\frac", "").replace(r"\left", "").replace(r"\right", "")
+               .replace(r"\,", "").replace("^", ""))
+    def excluded(start):
+        return re.search(r"误写|错误示范|错例|不能写|不应|并非|判断正误|是否",
+                         re.split("[。；]", s[max(0, start-36):start])[-1])
+
+    for m in re.finditer(r"([ab])n=([+-]?\d{1,4})/?([πlL])([ˆ∫])(-?[πlL0])(-?[πlL0])"
+                         r"f\(x\)(sin|cos)\(?n(π?x(?:/[lL]|[lL])?)\)?dx", s):
+        if excluded(m.start()):
+            continue
+        symbol, numerator, length, integral, low, high, basis, arg = m.groups()
+        if integral == "ˆ":
+            low, high = high, low
+        if (symbol, basis) not in {("b", "sin"), ("a", "cos")}:
+            continue
+        if arg not in ({"x"} if length == "π" else {"πx/" + length, "πx" + length}):
+            continue
+        if high != length or low not in {"-" + length, "0"}:
+            yield "bounds", "积分上下限和周期不匹配，请核对负号、上限与下限。"
+            continue
+        half = low == "0"
+        expected = 2 if half else 1
+        if int(numerator) != expected:
+            # Projection of a basis vector onto itself must give 1.
+            argument = "x" if length == "π" else f"πx/{length}"
+            yield "norm", (f"取 {basis}({argument}) 作输入，平方积分为 {length}{'/2' if half else ''}，"
+                           f"原式得到 {int(numerator)/expected:g}，应为 1。"
+                           f"全区间系数用 1/{length}，半区间用 2/{length}。")
+    for m in re.finditer(r"(?:间断点|跳跃点)([^。；]{0,48}?)f\(x0\)=(?:1/?2)?[\[(]"
+                         r"f\(x(?:0-|-0|0-0)\)\+f\(x(?:0\+|\+0|0\+0)\)[\])](?:/2)?", s):
+        if not excluded(m.start()) and not re.search(r"约定|规定|定义|取值为|令|指定|设定|重定",
+                                                    s[max(0, m.start()-12):m.start()] + m[1]):
+            yield "jump", ("有收敛保证时，左右极限平均给出级数和 S(x₀)。"
+                           "例如分段常数函数左右为 0 和 2，点值可取 7，级数仍收敛到 1。请核对是否另约定点值。")
+
+
 def derivation_error(text):
+    for _, reason in spectral_error(text):
+        return reason
     compact = re.sub(r"[\s*·]", "", text.translate(str.maketrans(
         {"，": ",", "（": "(", "）": ")", "−": "-", "²": "^2", "³": "^3"})))
     # A circle centre belongs to its plane. Limit this check to explicit

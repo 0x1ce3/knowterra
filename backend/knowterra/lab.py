@@ -1,9 +1,12 @@
 """Bounded, server-executed programs for interactive lesson demonstrations."""
 
 from collections import deque
+import json
 from typing import Annotated, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, model_validator
+
+from .interaction_coaching import InteractionSpec
 
 
 LabId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")]
@@ -198,16 +201,21 @@ class LabSpec(LabData):
 class LabBlock(LabData):
     type: Literal["lab"]
     title: LabLabel
-    spec: LabSpec
+    spec: Annotated[LabSpec | InteractionSpec, Field(discriminator="version")]
     _frames: list[LabFrame] = PrivateAttr(default_factory=list)
 
     @model_validator(mode="after")
     def compile_frames(self):
+        if isinstance(self.spec, InteractionSpec):
+            self.spec.compiled()
+            return self
         program = self.spec.program
         self._frames = _chain(program) if isinstance(program, ChainInsert) else _breadth_first(program)
         return self
 
     def public_payload(self) -> dict:
+        if isinstance(self.spec, InteractionSpec):
+            return json.loads(self.spec.compiled())
         program = self.spec.program
         return {"type": self.type, "title": self.title, "view": program.kind,
                 "directed": program.directed if isinstance(program, BreadthFirst) else True,

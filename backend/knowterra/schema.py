@@ -1,4 +1,6 @@
 import logging
+import re
+from hashlib import sha256
 from collections import Counter
 from collections.abc import Mapping
 from enum import Enum
@@ -19,34 +21,55 @@ NodeLevel = Literal["domain", "chapter", "section", "leaf"]
 NODE_LEVEL_ORDER: tuple[NodeLevel, ...] = ("domain", "chapter", "section", "leaf")
 _NODE_LEVEL_RANK = {level: rank for rank, level in enumerate(NODE_LEVEL_ORDER)}
 _LESSON_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(LessonPageKind))}
-_LESSON_PAGE_LIMITS: dict[NodeLevel, tuple[int, int]] = {
-    "domain": (3, 6),
-    "chapter": (4, 6),
-    "section": (6, 8),
-    "leaf": (3, 6),
-}
+# Level determines the minimum scaffolding. Screens and teaching actions
+# are independent of the number of kinds in LessonPageKind.
+_LESSON_PAGE_MINIMUMS: dict[NodeLevel, int] = {"domain": 3, "chapter": 4, "section": 6, "leaf": 3}
+TeachingText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+ReadingRole = Literal["core", "support", "extension"]
 
 
-def continuation_page_id(page_id: str) -> str:
-    return f"{page_id[:38]}-continued"
+def continuation_page_id(page_id: str, n: int = 2) -> str:
+    """Use the saved second-screen spelling and stable, non-chained IDs thereafter."""
+    if n < 2:
+        raise ValueError("续屏序号从 2 开始。")
+    suffix = "-continued" if n == 2 else f"-continued-{n}"
+    if len(page_id) + len(suffix) <= 48:
+        return page_id + suffix
+    # Different source IDs may share their first 38 characters.
+    digest = sha256(page_id.encode()).hexdigest()[:10]
+    return f"{page_id[:37 - len(suffix)]}-{digest}{suffix}"
 
 
 class TextBlock(BaseModel):
     type: Literal["text"]
     title: ShortText
-    text: BodyText
+    text: TeachingText
+
+
+def text_block_role(block) -> ReadingRole:
+    """Only an explicitly signposted, self-contained aside can leave the main path."""
+    if not isinstance(block, TextBlock) or re.search(
+        r"定义|定理|条件|前提|边界|限制|仅当|当且|必须|除非|不成立|推导|证明|假设|若|等式|公式|[=≤≥<>$\\]",
+        block.title + block.text,
+    ):
+        return "core"
+    if re.match(r"^(选学拓展|课外延伸|选读故事)(?:[ ·：:]|$)", block.title):
+        return "extension"
+    if re.match(r"^(打个比方|补充示例|换个角度|直观类比)(?:[ ·：:]|$)", block.title):
+        return "support"
+    return "core"
 
 
 class FormulaBlock(BaseModel):
     type: Literal["formula"]
     title: ShortText
-    latex: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=360)]
-    text: BodyText
+    latex: TeachingText
+    text: TeachingText
 
 
 class Step(BaseModel):
     title: ShortText
-    text: BodyText
+    text: TeachingText
 
 
 class StepsBlock(BaseModel):
@@ -87,10 +110,10 @@ class TreeRepresentationBlock(BaseModel):
 
 
 class Quiz(BaseModel):
-    question: BodyText
+    question: TeachingText
     options: Annotated[list[ShortText], Field(min_length=2, max_length=5)]
     answer_index: Annotated[int, Field(ge=0)]
-    explanation: BodyText
+    explanation: TeachingText
 
     @model_validator(mode="after")
     def valid_answer(self):
@@ -102,6 +125,7 @@ class Quiz(BaseModel):
 class PredictionBlock(Quiz):
     type: Literal["prediction"]
     title: ShortText
+    hints: list[TeachingText | None] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 TraversalPhase = Literal["enter", "visit", "after_left", "finish", "check", "pushed", "processed", "split"]
@@ -171,7 +195,7 @@ class SourceRef(BaseModel):
 
 class ImageNote(BaseModel):
     label: ShortText
-    detail: BodyText
+    detail: TeachingText
     x: Annotated[float, Field(ge=0, le=100)]
     y: Annotated[float, Field(ge=0, le=100)]
 
@@ -192,19 +216,19 @@ class DiagramReading(BaseModel):
 
 class LessonImage(BaseModel):
     source: SourceRef
-    caption: BodyText
+    caption: TeachingText
     notes: list[ImageNote] = Field(default_factory=list)
     reading: DiagramReading | None = None
 
 
 class CodeNote(BaseModel):
     line: Annotated[int, Field(ge=1)]
-    detail: BodyText
+    detail: TeachingText
 
 
 class LessonCode(BaseModel):
     source: SourceRef
-    text: BodyText
+    text: TeachingText
     first_line: Annotated[int, Field(ge=1)] | None = None
     notes: list[CodeNote] = Field(default_factory=list)
 
@@ -228,11 +252,13 @@ class BinarySearchTrace(BaseModel):
 
 class LessonPage(BaseModel):
     id: Identifier
+    continuation_of: Identifier | None = None
+    reading_role: ReadingRole = "core"
     title: ShortText
-    introduction: BodyText
+    introduction: TeachingText
     stage: Literal["why", "what", "how", "interact", "warning"] | None = None  # deprecated
     kind: LessonPageKind | None = None
-    claim: ShortText | None = None
+    claim: TeachingText | None = None
     sources: Annotated[list[SourceRef], Field(max_length=12)] = Field(default_factory=list)
     next_node_id: Identifier | None = None
     images: list[LessonImage] = Field(default_factory=list)
@@ -259,10 +285,19 @@ class LessonPage(BaseModel):
     @model_validator(mode="after")
     def valid_traversal_code_lines(self):
         for block in self.blocks:
+            if isinstance(block, LabBlock) and block.spec.version == 2:
+                allowed = {(ref.material_id, ref.page) for ref in self.sources}
+                if any((ref.material_id, ref.page) not in allowed for ref in block.spec.target.sources):
+                    raise ValueError("互动材料必须来自本页已核对的课件出处。")
             if isinstance(block, BinaryTraversalBlock) and block.code_lines:
                 if not self.code or max(block.code_lines.values()) > len(self.code.text.splitlines()):
                     raise ValueError("Traversal highlights must point to lines in the original code")
         return self
+
+
+def page_root_id(page: LessonPage) -> str:
+    """Prefer explicit membership, with a fallback for previously saved continuations."""
+    return page.continuation_of or re.sub(r"-continued(?:-[0-9]+)?$", "", page.id)
 
 
 PracticeSkill = Literal["概念辨析", "基础运算", "过程预测", "错误诊断", "条件变化", "情境迁移"]
@@ -270,10 +305,10 @@ PracticeSkill = Literal["概念辨析", "基础运算", "过程预测", "错误�
 
 class LessonQuestion(Quiz):
     review_page: Identifier
-    feedback: list[BodyText | None] = Field(default_factory=list)
+    feedback: list[TeachingText | None] = Field(default_factory=list)
     skill: PracticeSkill | None = None
-    evidence: BodyText | None = None
-    option_basis: list[BodyText] = Field(default_factory=list, max_length=5)
+    evidence: TeachingText | None = None
+    option_basis: list[TeachingText] = Field(default_factory=list, max_length=5)
 
     @model_validator(mode="after")
     def valid_feedback(self):
@@ -310,7 +345,7 @@ class GenerationStats(BaseModel):
     # Null when no split happened; aggregation must skip null instead of averaging in zero.
     body_chars_before: int | None = Field(default=None, ge=0)
     body_chars_after: int | None = Field(default=None, ge=0)
-    # Screens accepted above 1.6x the suggested budget because the lesson page cap left no split room.
+    # Screens accepted above 1.6x the suggested budget when a safe local split was unavailable.
     oversized_pages: int = Field(default=0, ge=0)
     strong_model_calls: int = Field(default=0, ge=0)
     fast_model_calls: int = Field(default=0, ge=0)
@@ -327,6 +362,8 @@ class GenerationStats(BaseModel):
     resumed_pages: int = Field(default=0, ge=0)
     verified_repairs: int = Field(default=0, ge=0)
     withheld_pages: int = Field(default=0, ge=0)
+    interaction_status: Literal["off", "not_proposed", "declined", "accepted", "resumed"] = "off"
+    interaction_ms: int = Field(default=0, ge=0)
 
 
 QualityDimension = Literal["restate", "exemplify", "distinguish", "predict", "transfer"]
@@ -366,12 +403,12 @@ class LessonQuality(BaseModel):
 class Lesson(BaseModel):
     # Commit recovery data with the matching project revision. Never expose it in payloads.
     _pending_checkpoint: tuple[str, str] | None = PrivateAttr(default=None)
-    pages: Annotated[list[LessonPage], Field(min_length=1, max_length=12)]
+    pages: Annotated[list[LessonPage], Field(min_length=1)]
     status: LessonStatus = LessonStatus.ready
     source: LessonSource = "legacy"
     generation_stats: GenerationStats = Field(default_factory=GenerationStats)
     quality: LessonQuality | None = None
-    goal: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)] | None = None
+    goal: TeachingText | None = None
     first_practice_revision: Annotated[int, Field(ge=0)] = 0
     practice_pending: bool = False
     reading_prerequisites: list[ShortText] = Field(default_factory=list, max_length=16)
@@ -389,20 +426,33 @@ class Lesson(BaseModel):
             raise ValueError("认知页型必须按规定顺序排列。")
         # A generated continuation adds a screen, not another cognitive beat.
         beats = []
-        for index, page in enumerate(self.pages):
-            previous = self.pages[index - 1] if index else None
-            continuation = (
-                previous and not previous.id.endswith("-continued") and page.kind == previous.kind
-                and page.id == continuation_page_id(previous.id) and page.sources == previous.sources
-                and all(not p.placeholder or (self.status == LessonStatus.partial and p.degraded and p.review_flags)
-                        for p in (previous, page))
+        first, position = None, 0
+        for page in self.pages:
+            continuation = first is not None and (
+                page.id == continuation_page_id(first.id, position + 1)
+                or (not page.continuation_of and position == 1 and page.id == first.id[:38] + "-continued")
             )
-            if page.kind is not None and not continuation:
+            if page.continuation_of and (not continuation or page.continuation_of != first.id):
+                raise ValueError("续屏必须按顺序紧跟对应的教学动作。")
+            if continuation:
+                same_action = (
+                    page.kind == first.kind and page.sources == first.sources
+                    and all(not p.placeholder or (self.status == LessonStatus.partial and p.degraded and p.review_flags)
+                            for p in (first, page))
+                )
+                if not same_action and page.continuation_of:
+                    raise ValueError("续屏必须保留本教学动作的页型、出处及待核状态。")
+                # Legacy authors could use a suffix for an independent page
+                # with its own sources. Only infer a continuation on a match.
+                if same_action:
+                    position += 1
+                    continue
+            first, position = page, 1
+            if page.kind is not None:
                 beats.append(page.kind)
-        for kind, count in Counter(beats).items():
-            maximum = 2 if kind in {"formal", "demo"} else 1
-            if count > maximum:
-                raise ValueError(f"认知页型 {kind} 最多出现 {maximum} 次。")
+        for kind in ("hook", "close"):
+            if beats.count(kind) > 1:
+                raise ValueError(f"认知页型 {kind} 最多出现 1 次。")
         return self
 
     @model_validator(mode="after")
@@ -420,7 +470,7 @@ class Lesson(BaseModel):
 
 class LessonAnswers(BaseModel):
     options: Annotated[list[Annotated[int, Field(ge=0, le=4)]], Field(min_length=1, max_length=20)]
-    visited_pages: list[Identifier] = Field(default_factory=list, max_length=12)
+    visited_pages: list[Identifier] = Field(default_factory=list)
 
 
 from .ponder import PonderScene
@@ -467,15 +517,15 @@ class Node(BaseModel):
     @model_validator(mode="after")
     def valid_lesson_page_count(self):
         if self.lesson and any(page.kind is not None for page in self.lesson.pages):
-            minimum, maximum = _LESSON_PAGE_LIMITS[self.level]
+            minimum = _LESSON_PAGE_MINIMUMS[self.level]
             fact_edition = (
                 self.lesson.status == LessonStatus.partial
                 and [page.kind for page in self.lesson.pages] == ["hook", "formal", "close"]
                 and all(page.placeholder and page.review_flags and (page.blocks or page.kind == "hook")
                         for page in self.lesson.pages)
             )
-            if not fact_edition and not minimum <= len(self.lesson.pages) <= maximum:
-                raise ValueError(f"{self.level} 层微课须有 {minimum}–{maximum} 页。")
+            if not fact_edition and len(self.lesson.pages) < minimum:
+                raise ValueError(f"{self.level} 层微课至少须有 {minimum} 页。")
         return self
 
     @model_validator(mode="after")
@@ -536,7 +586,18 @@ class ExplorationMap(BaseModel):
 MAX_SPATIAL_DEPTH = 12
 
 
+class SourceCorrection(SourceRef):
+    """Exact source text, never a replacement for the original or a grading key."""
+    line: int = Field(ge=1)
+    quote: str
+    before: str
+    after: str
+    standalone: bool
+    status: Literal["review"] = "review"
+
+
 class ProjectDefinition(BaseModel):
+    source_corrections: list[SourceCorrection] = Field(default_factory=list)
     lecture_order: dict[str, int] = Field(default_factory=dict)
     reference_pages: list[SourceRef] = Field(default_factory=list)
     generation_model: str | None = Field(default=None, max_length=120)
