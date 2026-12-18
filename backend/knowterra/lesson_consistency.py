@@ -3,12 +3,16 @@ import re
 from fractions import Fraction
 
 from .lesson_derivations import derivation_error
+from .lesson_logic import logic_error, endpoint_error
 
 
 def teaching_checks(topic, action):
     guide = ("写推导时先固定对象、变化量和前提，每一步说清用了什么、为何允许、代回如何检查。"
              "逐式对照显式变量与间接约束。充分条件不要倒推必要性，改变一个条件后用具体输入验证，"
              "讲解与预测题使用同一约定。")
+    if re.search(r"量词|存在|任意|极限|否定|收敛|充分|必要|∀|∃", topic):
+        guide += ("按顺序写明任取量、固定量与允许依赖的量。否定时逐层翻转量词和末尾谓词，"
+                  "换序或改变范围须检验反例。换例时重述假设，端点代回原式。")
     if action == "counter":
         guide += "同时展示最接近的仍成立例和失效例。"
     if re.search("磁量子数|氢原子|球坐标薛定谔", topic) and re.search("分离|角向|径向|Θ", topic):
@@ -142,6 +146,8 @@ def repair_drift(original, corrected):
 
 def explanation_error(text, question, *, option=None):
     from .lesson_checks import arithmetic
+    if problem := logic_error(text) or endpoint_error(text):
+        return problem
     for claim in assertions(text or ""):
         if reason := condition_error(claim, question.question) or derivation_error(claim):
             return reason
@@ -172,8 +178,12 @@ def product_check(question, body):
 
 
 def quiz_error(question, basis, *, explanation=True, body=""):
-    if problem := premise_error(question.question):
+    if problem := premise_error(question.question) or logic_error(question.question):
         return problem
+    # Distractors and requests to identify a false proposition are not assertions.
+    if not re.search("错误|不正确|不成立|不符合|不可能|反例|为假|不能|有误", question.question):
+        if problem := logic_error(question.options[question.answer_index]):
+            return problem
     if body and (reason := product_check(question, body)):
         return reason
     value = numeric_choice(question)

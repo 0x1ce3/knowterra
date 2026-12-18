@@ -56,7 +56,10 @@ _BOUND = re.compile(r"(?:≤|<=|\uf0a3|不超过|至多)([^。；;]{0,65})")
 
 def outline_issue(node, pages):
     """Flag unsupported transitions from a bound to an attained state. Never solve by guessing."""
+    from .lesson_logic import logic_error
     subject = node.title + "。" + node.summary
+    if issue := logic_error(subject):
+        return issue
     if issue := _action_issue(subject):
         return issue
     for ref in node.source_refs:

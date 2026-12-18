@@ -8,6 +8,7 @@ import operator
 import re
 
 from .lesson_derivations import derivation_error
+from .lesson_logic import logic_error, endpoint_error
 from .lesson_consistency import condition_error, symbol_error, premise_error, quiz_error, checked_hints, dependency_error
 
 _NUM = r"[+-]?\d{1,12}(?:\.\d{1,8})?"
@@ -606,4 +607,12 @@ def inspect_page(page, snippets, prior=()):
                                       needs_judgment=True))
     if conflict := dependency_error(statements):
         issues.append(Concern("claim", "变量依赖", "原式冲突", conflict))
+    # A heading such as "常见误解" does not make the author's subsequent
+    # explanation exempt. Inspect the full field before trusting a summary.
+    for field, text in prose(page):
+        if issue := endpoint_error(text):
+            issues.append(Concern(*(field, text), "端点代入", issue))
+        for sentence in re.split(r"(?<=[。！？\n])", text):
+            if reason := logic_error(sentence):
+                issues.append(Concern(*(field, sentence), "量词推理", reason))
     return issues

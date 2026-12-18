@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .lesson_checks import inspect_page, prose, ratios
+from .lesson_logic import dependent, endpoint_error, localize, location_payload, logic_error, pending, scoped_claims
 from .lesson_consistency import assertions, condition_error
 from .lesson_quality import validate_page_quality
 from .lesson_recovery import placeholder_page, record_block
@@ -82,10 +83,13 @@ def conditions(screens):
         # A proposition under explicit challenge is not an assertion by the teacher.
         text = re.sub(r"(?:检验|反驳|质疑|若认定|如果认定|误以为|错误地认为)"
                       r"[「“][^」”\n]{1,64}[」”](?:或[「“][^」”\n]{1,64}[」”])?", "", text)
-        return re.search(strong, text)
-    return list(dict.fromkeys(claim for screen in screens for _, text in prose(screen)
-                              for sentence in re.split(r"(?<=[。！？\n])", text)
-                              if asserted(sentence) for claim in separate_alternatives(sentence.strip())))
+        return re.search(strong, text) or re.search(
+            r"(?:量词|任意|存在|所有|∀|∃).{0,45}(?:交换顺序|互换|等价于|条件变强|条件变弱)|"
+            r"(?:足以|只能|即可|就能)推出|(?:所以|因此|从而).{0,18}(?:处处|对于所有|必定)", text)
+    # The same words may have different premises in two examples.
+    return [claim for screen in screens for _, text in prose(screen)
+            for sentence in re.split(r"(?<=[。！？\n])", text)
+            if asserted(sentence) for claim in separate_alternatives(sentence.strip())]
 
 
 def proof_task(sentence):
@@ -147,9 +151,14 @@ def categorical_claim(screens):
 
 class Challenge(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    id: int | None = Field(default=None, ge=1)
     case: str = Field(min_length=4, max_length=220)
     result: str = Field(min_length=4, max_length=240)
     supported: bool
+
+    def reasoning_error(self):
+        # A substitution may be split between the proposed input and its result.
+        return logic_error(self.result) or endpoint_error(self.case + "。" + self.result)
 
 
 def checked_verdict(raw, count):
@@ -163,14 +172,22 @@ def checked_verdict(raw, count):
             # claims retain the exact positional mapping required by the prompt.
             if not isinstance(checks, list) or not (len(checks) == count or count == 1 and 2 <= len(checks) <= 5):
                 raise ValueError("Missing counterexample check")
-            for item in checks:
+            for index, item in enumerate(checks, 1):
                 test = Challenge.model_validate(item)
+                marker = re.match(r"^断言\s*(\d+)\s*[:：]", test.case)
+                if (test.id is not None and test.id != index) or (marker and int(marker[1]) != index):
+                    raise ValueError("Claim order changed")
+                if error := test.reasoning_error():
+                    raise ValueError(error)
                 if not test.supported or min(len(test.case.strip()), len(test.result.strip())) < 4:
                     raise ValueError("Unverified condition")
                 for sentence in assertions(test.case + "，" + test.result + "。" + str(data.get("basis", ""))):
                     if error := condition_error(sentence, test.case + test.result):
                         raise ValueError(error)
-    return Verdict.model_validate(data)
+    verdict = Verdict.model_validate(data)
+    if verdict.decision == "pass" and (logic_error(verdict.basis) or endpoint_error(verdict.basis)):
+        raise ValueError("Invalid reasoning in review")
+    return verdict
 
 
 class Verification:
@@ -179,6 +196,7 @@ class Verification:
         self.stats = stats
         self.flags = flags
         self.reserves: set[tuple[str, str]] = set()
+        self.disputes = None
 
     def _judge(self, page, field, quote, sources, *, repair_allowed):
         if not self.settings.configured or self.stats.verification_calls >= MAX_CALLS or not sources:
@@ -250,6 +268,8 @@ class Verification:
             self.flags.append(f"{prefix} · 待核 · {details} · {reason}")
             return None
 
+        if any(i.rule in {"端点代入", "量词推理"} for i in issues):
+            return hold("前提、量词或代入结果需要复查。")
         if conflict:
             return hold("保留原文与讲解供比对，不自动改写引文。")
         if multiple_screens or len({(i.field, i.quote) for i in issues}) > 1:
@@ -289,8 +309,9 @@ class Verification:
         except (ValueError, ModelError, TypeError) as error:
             return hold(f"复核未完成（{type(error).__name__}）。")
 
-    def verify_application(self, screens, snippets, goal, *, retained_ids=None):
+    def verify_application(self, screens, snippets, goal, *, retained_ids=None, incomplete=False):
         """Review the entire worked example once, including any continuation before first display."""
+        self.disputes = None
         refs = dict.fromkeys((r.material_id, r.page) for screen in screens for r in screen.sources)
         material = [snippets.get(key, "") for key in refs]
         application = screens[0].kind == "transfer"
@@ -298,7 +319,7 @@ class Verification:
         # Only search the current node's allowed excerpts, never the project at large.
         # A changed reference must survive serialization and be visible to the reader.
         extras = {}
-        if claims and not retained_ids and all(len(s.sources) < 12 for s in screens):
+        if claims and not retained_ids and not incomplete and all(len(s.sources) < 12 for s in screens):
             known = "".join(material)
             missing = {m for c in claims for m in re.findall(r"(?=([一-鿿]{3}))", c) if m not in known}
             # A definition can reuse the same nouns as the worked example; score
@@ -338,8 +359,10 @@ class Verification:
             "原文说组合就允许元素重复，包括全部相同。"
             "未经原文证明就排除等值或重复是增加限制，应判uncertain。"
             "区分明确标注的学生错法与作者结论。任何一条反例成立或无法证明即 uncertain。"
-            'JSON 最先给 checks 数组，每条断言按顺序恰好一项，格式为'
-            '{"case":"固定条件与假设或实际测试的新输入","result":"代数推导或反例及判断","supported":true或false}，再给其余字段。'
+            "按断言位置查阅同一例题内的前置片段，先核实前提是否已建立，再核对后续引文。换例、换材料不能继承。"
+            "逐个检查量词次序、正负及对哪些变量有依赖。不能因结尾未重述已证前提而否定，也不能以主结论正确放过中间推论。"
+            "JSON 最先给 checks 数组，每条断言按顺序恰好一项，写明断言id，不确定也逐条返回。格式为"
+            '{"id":1,"case":"固定条件与假设或实际测试的新输入","result":"代数推导或反例及判断","supported":true或false}，再给其余字段。'
         ) if claims else ""
         check = ("独立审校讲解中每一句的条件。区分充分、必要、可能和必然。主动构造零值、相等、重复或等价的反例。"
                  "区分原定理的适用条件、必要条件与核对步骤。逻辑上无法从充分性推出必要性，说不能据此推出是合理的。若原文只描述组合，不能要求各项互异。若描述比值，检查等比缩放。不能把建议说成普遍规律。"
@@ -355,7 +378,9 @@ class Verification:
         reserve = application or (claims and kind in {"formal", "demo", "counter", "close"})
         shared = self.stats.verification_calls < MAX_CALLS
         unproven = unsupported_converse(claims, "".join(material))
-        if unproven:
+        if incomplete and application:
+            reason = "迁移任务依赖未通过的步骤，保留待核。"
+        elif unproven:
             reason = unproven
         elif equates_positive_counts(claims):
             reason = "发生次数同为正数不能保证次数相等。1/2 与 2/4 频率相等，总次数不同。"
@@ -369,12 +394,17 @@ class Verification:
             self.stats.strong_model_calls += 1
             try:
                 payload = dict(goal=goal, sources=material, example=[dict(prose(s)) for s in screens])
+                rows = scoped_claims(screens, claims, separate_alternatives) if claims else []
+                if incomplete:
+                    check += "本组有未通过核验的缺页。不能假设缺页提供了前提，依赖缺失步骤的断言请单列待核。"
                 if claims:
                     # Keep the problem data for references to an earlier example.
                     payload = {"sources": material, "教学目标（仅辅助理解任务，不作证明）": goal,
                                "断言条数": len(claims), "待证断言": [proof_task(s) for s in claims]}
-                    if len(screens) > 1 or any(re.search(r"方向|约定|同时|日期|上述|该例|材料|第.{1,3}[份组项]|例[子题]|判[错断]|作答", c) for c in claims):
-                        payload["页内情境（待核，不可作证据）"] = [dict(prose(s)) for s in screens]
+                    if rows:
+                        payload["断言定位"] = location_payload(rows)
+                    if len(screens) > 1 or any(row[-1] for row in rows) or any(re.search(r"方向|约定|同时|日期|上述|该例|材料|第.{1,3}[份组项]|例[子题]|判[错断]|作答", c) for c in claims):
+                        payload["页内情境（待核，不可作证据）"] = [dict(prose(s), id=s.id) for s in screens]
                         check += ("虚构例题可以提供新输入，不必在课件中出现同一例子。只用原文规则独立验证例题。"
                                   "把学生如何作答与客观结论分开。例如本题要求先标注再比较，是操作步骤。"
                                   "只有在断言对象本身必须满足某条件、或声称其他解法均无效时，才要求证明必要性。")
@@ -395,9 +425,13 @@ class Verification:
                         '只输出一个 JSON 对象，公用字段为 {"decision":"pass或uncertain","basis":"简述实际核算结果或问题",'
                         '"evidence":"从sources逐字复制连续4至12字，选纯文字短语，原样保留OCR重字，禁止改写拼接","replacement":null}。')},
                     {"role":"user","content":json.dumps(payload, ensure_ascii=False)}])
+                # Keep unrelated screens only with a grounded, complete
+                # per-claim audit. An unlocated/global failure stays closed.
+                if rows and not application and not retained_ids:
+                    self.disputes = _disputed_fields(raw, claims, rows, material[:len(refs)])
                 verdict = checked_verdict(raw, len(claims))
                 quote = verdict.evidence.strip()
-                if (verdict.decision == "pass" and verdict.replacement is None and len(quote) >= 4
+                if (not self.disputes and verdict.decision == "pass" and verdict.replacement is None and len(quote) >= 4
                         and any(quote in text for text in material)):
                     if extras:
                         key = next(iter(extras))
@@ -410,16 +444,42 @@ class Verification:
                     return True
                 reason = verdict.basis if verdict.decision != "pass" else "复核依据无法定位"
             except (ValueError, ModelError, TypeError) as error:
-                reason = "复核未完成 " + type(error).__name__
+                reason = ("独立复核依据存在矛盾，局部待核" if self.disputes
+                          else "复核未完成 " + type(error).__name__)
         rule = "迁移条件" if application else "结论条件"
         record_block(self.stats, "正文复核", rule)
         self.stats.withheld_pages += len(screens)
         if len(screens) > 1 and claims:
-            locations = [s.id for s in screens if conditions([s])]
+            locations = list(self.disputes) if self.disputes else [s.id for s in screens if conditions([s])]
             if locations:
                 reason += " · 断言所在屏 " + "、".join(locations)
         self.flags.append(f"{screens[0].id}：正文复核 · {rule} · 待核 · {reason}")
         return False
+
+    def isolate(self, screens, node, number, retained_ids):
+        """verify_application counted a rejected action. Count only affected
+        screens after a trustworthy per-claim attribution is available."""
+        result = []
+        dependency = None
+        for page in screens:
+            targets = (self.disputes or {}).get(page.id, [])
+            if page.id in retained_ids or page.placeholder:
+                result.append(page)
+                dependency = page if pending(page) else None
+                self.stats.withheld_pages -= 1
+                continue
+            follows = dependent(dependency, page)
+            if self.disputes and not targets and not follows:
+                self.stats.withheld_pages -= 1
+                result.append(page)
+                dependency = page if pending(page) else None
+                continue
+            if pending(page):
+                self.stats.withheld_pages -= 1
+            part = localize(page, targets) if targets and not follows else None
+            result.append(part or self.withheld(page, node, number))
+            dependency = page
+        return result
 
     def screen(self, page, snippets, prior, goal, node, number):
         result = self.check(page, snippets, prior, goal)
@@ -430,8 +490,7 @@ class Verification:
     def screens(self, screens: list[LessonPage], snippets, prior, goal, node, number,
                 *, retained_ids: set[str]) -> list[LessonPage]:
         """Preflight one action. Splitting must not turn multiple risks into multiple repairs."""
-        if len(screens) == 1 and screens[0].id not in retained_ids:
-            return [self.screen(screens[0], snippets, prior, goal, node, number)]
+        # Keep local contradictions separate from ordinary model repairs.
         # A single procedure may have attached its code beside another part of the same action.
         code = _procedure_code(screens)
         findings = {}
@@ -451,6 +510,16 @@ class Verification:
             if page.id not in retained_ids:
                 checked = self.check(page, snippets, context, goal, issues=findings[page.id],
                                      multiple_screens=multiple, siblings=screens)
+                if checked is None and findings[page.id] and all(
+                        issue.rule == "量词推理" for issue in findings[page.id]):
+                    checked = localize(page, [(i.field, i.quote, i.reason) for i in findings[page.id]])
+                    if checked and _screen_issues(checked, snippets, context, siblings=screens):
+                        checked = None
+                if checked is not None and result and pending(result[-1]) and dependent(screens[len(result)-1], page):
+                    if not pending(checked):
+                        self.stats.withheld_pages += 1
+                    self.flags.append(f"{page.id}：正文复核 · 依赖前屏待核推理")
+                    checked = None
                 page = checked if checked is not None else self.withheld(page, node, number)
             context.append(page)
             result.append(page)
@@ -463,6 +532,54 @@ class Verification:
         fallback.continuation_of, fallback.reading_role = page.continuation_of, page.reading_role
         fallback.title = "本页推理待核对"
         return fallback
+
+
+def _disputed_fields(raw, claims, rows, sources):
+    """Only localized failures with explicit IDs and usable evidence may
+    leave siblings readable. Never let a positional guess approve content."""
+    data = decode_object(raw)
+    checks = data.pop("checks", None)
+    if data.get("replacement") == "":
+        data["replacement"] = None
+    verdict = Verdict.model_validate(data)
+    quote = verdict.evidence.strip()
+    if (verdict.replacement is not None or len(quote) < 4 or not any(quote in text for text in sources)
+            or not isinstance(checks, list) or len(checks) != len(claims)
+            or {r[0] for r in rows} != set(range(1, len(claims)+1))
+            or endpoint_error(verdict.basis) or logic_error(verdict.basis)):
+        return None
+    disputes = {}
+    rejected = set()
+    if any(not isinstance(item, dict) for item in checks):
+        return None
+    for index, item in enumerate(checks, 1):
+        test = Challenge.model_validate(item)
+        marker = re.match(r"^断言\s*(\d+)\s*[:：]", test.case)
+        if (test.id is None and not marker) or (marker and int(marker[1]) != index) or test.id not in (None, index):
+            return None
+        if min(len(test.case.strip()), len(test.result.strip())) < 4:
+            return None
+        reason = test.reasoning_error()
+        if not reason:
+            reason = next((e for s in assertions(test.case + "，" + test.result)
+                           if (e := condition_error(s, test.case + test.result))), None)
+        if reason or not test.supported:
+            # Do not present private reviewer examples as student inputs.
+            reason = "复核示例的推算存在冲突，请对照原定义确认这一步。" if reason else None
+            rejected.add(index)
+            for i, pid, path, sentence, _ in rows:
+                if i == index:
+                    disputes.setdefault(pid, []).append((path, sentence, reason or "请核对适用条件与推导依据。"))
+    if not rejected or verdict.decision not in ("pass", "uncertain"):
+        return None
+    # Do not use the other claims as if they were independent proofs
+    # when a disputed prerequisite is needed downstream.
+    blocked = {(pid, path) for pid, targets in disputes.items() for path, _, _ in targets}
+    for _, pid, path, sentence, scope in rows:
+        if blocked.intersection(scope) and (pid, path) not in blocked:
+            disputes.setdefault(pid, []).append((path, sentence, "所用前提仍待核对。"))
+            blocked.add((pid, path))
+    return disputes
 
 
 def _procedure_code(screens):

@@ -1473,6 +1473,7 @@ def _check_teaching(settings, definition, materials):
                     reason="修正出处后原页缺少对应目标，保留待核", sources=[dict(
                         id=n.id, title=n.title, refs=[r.model_dump()])]))
     link_orphan_examples(definition)
+    from .lesson_logic import logic_error
     from .source_checks import formula_issue, outline_issue
     edits = correction_index(definition.source_corrections)
     for n in definition._nodes_by_id().values():
@@ -1480,13 +1481,15 @@ def _check_teaching(settings, definition, materials):
         check = formula_issue if n.teaching_role in (None, "lesson") else outline_issue
         reason = correction_issue(n, pages, edits) or check(n, pages)
         if reason:
-            prior_summary = n.summary
+            prior_summary, prior_title = n.summary, n.title
+            if logic_error(prior_title):
+                n.title = f"待核主题 · 第 {n.source_refs[0].page} 页" if n.source_refs else "待核主题"
             n.teaching_role, n.teaching_reason = "review", reason
             n.summary = "原件待核 · " + reason
             n.ponder = None
             definition.outline_decisions.append(dict(action="review", target_id=n.id, reason=reason,
                 previous_summary=prior_summary,
-                sources=[dict(id=n.id, title=n.title, refs=[r.model_dump() for r in n.source_refs])]))
+                sources=[dict(id=n.id, title=prior_title, refs=[r.model_dump() for r in n.source_refs])]))
     return definition
 
 

@@ -145,6 +145,10 @@ def binding(node, pages):
 
 
 def evidence_issue(node, details, claim=""):
+    from .lesson_logic import logic_error
+    for statement in (node.title, node.summary, claim, *details):
+        if issue := logic_error(statement):
+            return issue
     if re.search(r"辨析|对比|区别|辨别|比较|区分", node.title):
         return ""
     if any(_CONFLICT.search(s) and compact(node.title) in compact(s) for s in [*details, claim]):

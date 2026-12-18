@@ -24,6 +24,7 @@ from .lesson_reading import READING, clean_labels, reading_guidance, refresh_rea
 from . import lesson_transfer
 from .lesson_verification import MAX_CALLS as VERIFICATION_LIMIT, Verification, categorical_claim
 from .lesson_checks import cofactor_guide, inspect_page, operator_conflict, operator_rows
+from .lesson_logic import pending
 from .lesson_consistency import teaching_checks, quiz_error, explanation_error, checked_hints, repair_drift
 from .lesson_media import VISION_GUIDANCE, bind_media, source_line
 from .lesson_practice import (
@@ -65,7 +66,7 @@ class TeachingConflict(ModelError):
 
 
 # Invalidate generated output independently of the much more expensive source extraction.
-LESSON_VERSIONS = ("script-d6", "pages-d22", "checks-d29", "practice-d27")
+LESSON_VERSIONS = ("script-d6", "pages-d22", "checks-d30", "practice-d27")
 _CALL_STATS_LOCK = Lock()
 
 
@@ -963,7 +964,7 @@ def generate_page(
         siblings, slot = repair_slot
         payload["同拍已核对屏"] = [
             {"屏序": i + 1, **s.model_dump(include={"title", "claim", "introduction", "blocks"})}
-            for i, s in enumerate(siblings) if i != slot and not s.placeholder
+            for i, s in enumerate(siblings) if i != slot and not pending(s)
         ]
         prompt += (f"\n本拍共 {len(siblings)} 屏。仅补第 {slot + 1} 屏，衔接两侧已核对内容，保留条件、推导和结论。"
                    "所有屏共同覆盖本拍全部事实，fact_ids 仍返回本拍完整清单。")
@@ -1539,6 +1540,8 @@ def _repair_practice_question(
 
 def generate_lesson_practice(settings: Settings, lesson: Lesson, goal: str) -> Lesson:
     """Generate and independently verify asynchronous practice sets for a ready scripted lesson."""
+    if lesson.generation_stats.withheld_pages or any(pending(p) for p in lesson.pages):
+        raise ModelError("正文推理尚待核对，暂不生成练习。", 409)
     stats = lesson.generation_stats or LessonGenerationStats()
     started = monotonic()
     passed = {}
@@ -1781,7 +1784,7 @@ def _checkpoint_digest(lesson, context):
 def _resume_script(previous, cached, context):
     if not previous or not cached or previous.status != LessonStatus.partial:
         return None
-    if previous.published_at or previous.reviewed_by_teacher or not any(p.placeholder for p in previous.pages):
+    if previous.published_at or previous.reviewed_by_teacher or not any(pending(p) for p in previous.pages):
         return None
     checkpoint = json.loads(cached).get("checkpoint")
     if not isinstance(checkpoint, dict) or checkpoint.get("digest") != _checkpoint_digest(previous, context):
@@ -1895,7 +1898,7 @@ def _generate_scripted_lesson(
     for number, beat in enumerate(script.beats, 1):
         pid = f"{beat.action}-{number}"
         saved = by_action.get(pid, [])
-        kept = {s.id for s in saved if not s.placeholder}
+        kept = {s.id for s in saved if not pending(s)}
         if kept:
             stats.resumed_pages += len(kept)
             prefixes = tuple(key + "：" for key in kept)
@@ -1919,7 +1922,7 @@ def _generate_scripted_lesson(
             while True:
                 screens = saved.copy() if kept else []
                 for slot in range(len(saved) if kept else 1):
-                    if kept and not saved[slot].placeholder:
+                    if kept and not pending(saved[slot]):
                         continue
                     offset = len(review_flags)
                     overflow: list[LessonPage] = []
@@ -1965,13 +1968,15 @@ def _generate_scripted_lesson(
                     any(b.type == "formula" for s in screens for b in s.blocks)
                     or any(set(modes) & {"formula", "proof", "physics", "engineering"}
                            for modes in teaching.modes.values()))
-                if (node.teaching_role == "lesson" and supports_maas_lesson_streaming(settings)
+                readable = [s for s in screens if not s.placeholder]
+                if (readable and node.teaching_role == "lesson" and supports_maas_lesson_streaming(settings)
                         and beat.action in {"formal", "demo", "counter", "transfer", "close"}
-                        and not any(s.placeholder for s in screens)
-                        and (revision_reason or check_example or categorical_claim(screens))):
-                    if not verification.verify_application(screens, snippets, script.claim, retained_ids=kept):
+                        and (revision_reason or check_example or categorical_claim(readable))):
+                    if not verification.verify_application(readable, snippets, script.claim,
+                                                           retained_ids=kept, incomplete=len(readable) < len(screens)):
                         reason = review_flags[-1]
-                        if (not revision_reason and beat.action == "formal" and not throttled.is_set()
+                        if (not verification.disputes and not revision_reason and beat.action == "formal"
+                                and not any(pending(s) for s in screens) and not throttled.is_set()
                                 and stats.verification_calls < VERIFICATION_LIMIT and "复核未完成" not in reason
                                 and "预算不足" not in reason):
                             revision_reason = reason
@@ -1982,14 +1987,14 @@ def _generate_scripted_lesson(
                             (stats.split_pages, stats.body_chars_before,
                              stats.body_chars_after, stats.oversized_pages) = split_baseline
                             continue
-                        stats.withheld_pages -= len(kept)
-                        screens = [s if s.id in kept else verification.withheld(s, node, number) for s in screens]
+                        reviewed = {p.id: p for p in verification.isolate(readable, node, number, kept)}
+                        screens = [reviewed.get(s.id, s) for s in screens]
                 break
             if active_demo:
                 lesson_interactions.attach(active_demo, screens, pages, node, script.claim, stats, review_flags)
         pages.extend(screens)
         page = screens[0]
-        if not any(s.placeholder for s in screens):
+        if not any(pending(s) for s in screens):
             terms = {s.id: review_terms(practice_page_content(s)) for s in screens}
             owners = set()
             for fact_id in beat.fact_ids:
@@ -2011,7 +2016,7 @@ def _generate_scripted_lesson(
         previous_summary = (re.split(r"(?<=[。！？!?])\s*", page.claim, maxsplit=1)[0]
                             if page.claim and not page.placeholder else None)
     try:
-        partial = any(page.placeholder for page in pages)
+        partial = any(pending(page) for page in pages)
         if partial:
             review_flags.insert(0, "这一节部分内容待完善。")
         draft = Lesson(goal=script.claim, pages=pages, practice_pending=separate_practice and not partial,
@@ -2048,7 +2053,7 @@ def _generate_scripted_lesson(
     refresh_reading(draft)
     if resume:
         current = {page.id: page for page in draft.pages}
-        if any(current.get(pid) != page for pid, page in previous.items() if not page.placeholder):
+        if any(current.get(pid) != page for pid, page in previous.items() if not pending(page)):
             raise ModelError("续写会改变已通过的讲解，保留原版本。", 409)
         draft.first_practice_revision = node.lesson.first_practice_revision
         draft.review_flags = list(dict.fromkeys(draft.review_flags))
@@ -2373,7 +2378,7 @@ def repair_lesson_draft(settings, project_id, node, materials, neighbors, *, sav
     """
     old = node.lesson
     if (not old or old.status != LessonStatus.partial or old.reviewed_by_teacher or old.published_at
-            or old.practice or not any(page.placeholder for page in old.pages)):
+            or old.practice or not any(pending(page) for page in old.pages)):
         raise ValueError("只可补写未发布、未审定且没有测验的缺页讲解。")
     plan = EvidencePlan.model_validate_json(saved_plan)
     script = LessonScript.model_validate(json.loads(saved_plan)["checkpoint"]["script"])
