@@ -6,6 +6,7 @@ from typing import get_args
 
 from .lesson_derivations import ambiguous_scaling, application_error, derivation_error, topology_error
 from .lesson_checks import arithmetic, equation_answers, ratios
+from .lesson_consistency import quiz_error
 from .lesson_reading import _defined
 from .schema import BinaryTraversalBlock, LessonQuestion, PracticeSkill
 
@@ -115,6 +116,8 @@ def bind_solution(question, body, quote, skill, verdicts):
     if roots is not None and roots != [question.answer_index]:
         raise ValueError("逐项代入原方程后，满足条件的选项不唯一或与答案不符。")
     basis = [row["basis"] for row in verdicts]
+    if issue := quiz_error(question, basis, body=body):
+        raise ValueError(issue)
     for text in (question.question, *question.options, question.explanation, *question.feedback, *basis):
         if any(set(names) & {"前者", "后者"} for names, _, _ in ratios(text)) or (
                 re.search(r"(?:前者|后者).{0,16}倍", text) and not list(ratios(text))):

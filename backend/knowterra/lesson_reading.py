@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .schema import Lesson, continuation_page_id
+from .schema import Lesson, page_root_id
 from .lesson_checks import reversed_pointer, unjustified_root
 
 READING = (
@@ -103,15 +103,20 @@ def _body(page):
 
 
 def _groups(pages):
+    """Read all screens of one action together, never across an unverified gap."""
     groups = []
+    root = None
     for p in pages:
         if p.degraded or p.placeholder:
+            root = None
             continue
-        if (groups and p.id == continuation_page_id(groups[-1][0].id)
+        current = page_root_id(p)
+        if (root == current
                 and p.kind == groups[-1][0].kind and p.sources == groups[-1][0].sources):
             groups[-1].append(p)
         else:
             groups.append([p])
+            root = current
     return groups
 
 

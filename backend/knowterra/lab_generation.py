@@ -49,7 +49,7 @@ def generate_lab(settings: Settings, title: str, kind: LabKind, sources: list[st
     for attempt in range(2):
         try:
             candidate = LabBlock.model_validate(decode_object(complete(config, messages)))
-            if candidate.spec.program.kind != kind:
+            if candidate.spec.version != 1 or candidate.spec.program.kind != kind:
                 raise ValueError(f"实验类型必须是 {kind}。")
             return candidate
         except ValueError as error:

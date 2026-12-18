@@ -19,9 +19,11 @@ from backend.knowterra.tree_course import TREE_ID
 
 def lesson(score, weak_pages):
     return {
-        "pages": [{"id": "rule", "stage": "what", "title": "拥塞窗口的规则", "introduction": "定位窗口。"}],
+        "pages": [{"id": "rule", "stage": "what", "title": "拥塞窗口的规则", "introduction": "先观察发送窗口的大小。"}],
         "quality": {
             **dict.fromkeys(("restate", "exemplify", "distinguish", "predict", "transfer"), score),
+            "evidence": {k: [{"page_id": "rule", "quote": "先观察发送窗口的大小。"}]
+                         for k in ("restate", "exemplify", "distinguish", "predict", "transfer")},
             "total": 5 * score, "weak_pages": weak_pages, "reason": "需要更明确的调节条件。",
         },
         "practice": [[{
@@ -134,6 +136,25 @@ class TeacherWorkbenchTests(unittest.TestCase):
                 self.assertTrue(saved.reviewed_by_teacher)
                 self.assertEqual(saved.published_at, published["published_at"])
 
+    def test_stale_evidence_and_incomplete_scores_are_never_complete_assessments(self):
+        self.store.initialize()
+        graph = definition()
+        tcp, flow, _ = graph.regions[0].nodes
+        tcp.lesson.pages[0].introduction = "已改为不同的讲解，原始评分证据不再成立。"
+        flow.lesson.quality.transfer = flow.lesson.quality.total = None
+        flow.lesson.quality.evidence.pop("transfer")
+        flow.lesson.quality.weak_pages = ["rule"]
+        pid = self.store.create_project(graph, [])
+        with TestClient(create_app(self.settings)) as client:
+            base = f"/api/projects/{pid}"
+            data = client.get(base + "/analytics").json()
+            self.assertEqual([(r["quality_status"], r["quality_total"]) for r in data["node_heatmap"]],
+                             [("stale", None), ("incomplete", None), ("unscored", None)])
+            self.assertEqual([p["node_id"] for p in data["low_quality_pages"]], ["flow"])
+            self.assertEqual(data["low_quality_lessons"], [])
+            self.assertIsNone(client.get(base + "/nodes/tcp/lesson-quality").json()["quality"])
+            self.assertIsNone(client.get(base).json()["regions"][0]["nodes"][0]["lesson"]["quality"])
+
     def test_unresolved_reasoning_blocks_publication_without_changing_other_nodes(self):
         self.store.initialize()
         graph = definition()
@@ -192,11 +213,17 @@ class TeacherWorkbenchTests(unittest.TestCase):
             "node_id": "tcp", "title": "拥塞控制", "level": "leaf",
             "explored_count": 2, "mastered_count": 1, "explored_rate": 0.5, "mastered_rate": 0.25,
             "avg_attempts": 1.0, "wrong_count": 10, "quality_total": 20,
+            "content_status": "ready", "quality_status": "scored", "practice_pending": False, "practice_only": False,
             "reviewed_by_teacher": True, "published_at": published["published_at"],
         })
         self.assertEqual(data["node_heatmap"][-1]["avg_attempts"], 0.0)
         self.assertEqual([(page["node_id"], page["page_id"], page["quality_total"]) for page in data["low_quality_pages"]],
-                         [("flow", "rule", 15), ("tcp", "rule", 20)])
+                         [("tcp", "rule", 20)])
+        self.assertEqual(data["low_quality_lessons"], [{
+            "node_id": "flow", "node_title": "流量控制", "quality_total": 15, "reason": "需要更明确的调节条件。",
+        }])
+        self.assertEqual(data["node_heatmap"][-1]["content_status"], "missing")
+        self.assertEqual(data["node_heatmap"][-1]["quality_status"], "unscored")
         mistakes = data["top_misconceptions"]
         self.assertEqual(len(mistakes), 5)
         self.assertEqual(mistakes[0], {"node_id": "tcp", "node_title": "拥塞控制", "review_page": "rule",

@@ -201,13 +201,13 @@ def _make_mock_responder(material_id: str, page: int, seen_models: list[str]):
 
 
 class MaaSRoutingAndCacheTests(unittest.TestCase):
-    def test_multiline_formula_source_must_be_complete_and_bounded(self):
+    def test_multiline_formula_source_retains_long_proof_and_rejects_out_of_range_lines(self):
         cfg = Settings(scripted_lessons=True)
-        for length, accepted in ((199, True), (200, False)):
+        for length, last, accepted in ((199, 9, True), (200, 9, True), (200, 10, False)):
             mats = _sample_material("m")
             mats[0].pages[0].text = "\n".join(["式" * length] * 9)
             fact = dict(id="eq", kind="formula", detail="逐行推导", source=dict(material_id="m", page=1),
-                        text_lines=list(range(1, 10)))
+                        text_lines=list(range(1, last + 1)))
             with patch.object(lesson_generation, "complete", return_value=json.dumps(dict(facts=[fact]))), patch.object(
                     lesson_generation, "_generate_scripted_lesson", return_value=lesson_generation.Lesson.model_construct(
                         pages=[], practice=[], status=LessonStatus.ready)) as writer:

@@ -7,6 +7,7 @@ import re
 from typing import TypedDict
 
 from .lesson_quality import claim_similarity, latex_fingerprint, normalized_text
+from .lesson_status import effective_status
 from .schema import FormulaBlock, LessonStatus, Node, ProjectDefinition, TextBlock
 
 
@@ -22,7 +23,7 @@ class ChapterContext(TypedDict):
 
 
 def is_ready(node: Node) -> bool:
-    return node.lesson is not None and node.lesson.status == LessonStatus.ready
+    return node.lesson is not None and effective_status(node.lesson) == LessonStatus.ready
 
 
 def chapter_nodes(project: ProjectDefinition, chapter_id: str) -> list[Node]:

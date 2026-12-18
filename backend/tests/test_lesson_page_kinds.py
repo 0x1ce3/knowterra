@@ -14,10 +14,10 @@ def pages(*kinds: LessonPageKind | None) -> list[dict]:
 
 
 class LessonPageKindTests(unittest.TestCase):
-    def test_requires_kind_order_and_limits_repeated_kinds(self):
+    def test_requires_kind_order_and_single_opening_and_close(self):
         with self.assertRaisesRegex(ValidationError, "按规定顺序"):
             Lesson.model_validate({"pages": pages("formal", "hook", "demo")})
-        for repeated in (("hook", "hook"), ("formal", "formal", "formal"), ("demo", "demo", "demo")):
+        for repeated in (("hook", "hook"), ("close", "close")):
             with self.subTest(repeated=repeated), self.assertRaisesRegex(ValidationError, "最多出现"):
                 Lesson.model_validate({"pages": pages(*repeated)})
         lesson = Lesson.model_validate({"pages": pages("formal", "formal", "demo", "demo")})
@@ -37,18 +37,18 @@ class LessonPageKindTests(unittest.TestCase):
                 self.assertEqual(page.claim, "先理解编号。")
             self.assertIn("含公式或 LaTeX", log.output[0])
 
-    def test_new_lessons_enforce_level_page_ranges_and_legacy_lessons_still_load(self):
+    def test_long_lessons_keep_level_minima_and_legacy_lessons_still_load(self):
         base = {"id": "index", "title": "下标", "summary": "通过下标看父子关系。",
                 "source_refs": [{"material_id": "slides", "page": 3}]}
-        kinds = ("hook", "intuition", "formal", "formal", "demo", "demo", "counter", "transfer", "close")
-        for level, minimum, maximum in (("domain", 3, 6), ("chapter", 4, 6), ("section", 6, 8), ("leaf", 3, 6)):
+        kinds = ("hook", *["intuition"] * 2, *["formal"] * 6, *["demo"] * 4,
+                 "counter", "counter", "transfer", "transfer", "close")
+        for level, minimum in (("domain", 3), ("chapter", 4), ("section", 6), ("leaf", 3)):
             with self.subTest(level=level):
-                for size in (minimum, maximum):
+                for size in (minimum, len(kinds)):
                     node = Node.model_validate({**base, "level": level, "lesson": {"pages": pages(*kinds[:size])}})
-                    self.assertEqual(len(node.lesson.pages), size)
-                for size in (minimum - 1, maximum + 1):
-                    with self.assertRaisesRegex(ValidationError, f"{level} 层微课须有 {minimum}–{maximum} 页"):
-                        Node.model_validate({**base, "level": level, "lesson": {"pages": pages(*kinds[:size])}})
+                    self.assertEqual([p.kind for p in node.lesson.pages], list(kinds[:size]))
+                with self.assertRaisesRegex(ValidationError, f"{level} 层微课至少须有 {minimum} 页"):
+                    Node.model_validate({**base, "level": level, "lesson": {"pages": pages(*kinds[:minimum-1])}})
         legacy = {"lesson": {"pages": [{**pages(None)[0], "stage": "why"}]}}
         old_node = Node.model_validate({**base, **legacy})
         self.assertEqual(old_node.level, "leaf")

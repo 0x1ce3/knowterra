@@ -6,13 +6,18 @@ import logging
 
 from .model import ModelError, Settings, complete, decode_object, supports_maas_lesson_streaming
 from .lesson_content import normalize_page_math, prose_advisories
-from .lesson_generation import _validate_page_action, _validate_practice, verify_single_answer
+from .lesson_generation import (
+    PAGE_PLAYBOOKS, _repair_prediction, _validate_page_action, _validate_page_media, _validate_practice,
+    collect_lesson_sources, verify_single_answer,
+)
+from .lesson_recovery import require_page_content
+from .lesson_status import protected_lesson
 from .lesson_practice import practice_page_content
 from .lesson_quality import validate_page_quality
 from .lesson_reading import READING, clean_labels, refresh_reading
 from .lesson_verification import Verification
 from .schema import (
-    QUALITY_DIMENSIONS, FormulaBlock, GenerationStats, Lesson, LessonPage, LessonQuality, Node, QualityQuote, TextBlock,
+    QUALITY_DIMENSIONS, FormulaBlock, GenerationStats, Lesson, LessonPage, LessonQuality, LessonStatus, Node, PredictionBlock, QualityQuote, TextBlock, page_root_id,
 )
 from .store import MaterialRecord
 
@@ -52,6 +57,8 @@ _HIDDEN_FIELDS = {"answer", "answer_index", "explanation", "feedback", "expected
 
 def _without_answers(value):
     if isinstance(value, dict):
+        if value.get("type") == "lab" and value.get("spec", {}).get("version") == 2:
+            return {"type": "lab", "title": value["title"], "goal": value["spec"]["target"]["goal"]}
         return {key: _without_answers(item) for key, item in value.items() if key not in _HIDDEN_FIELDS}
     if isinstance(value, list):
         return [_without_answers(item) for item in value]
@@ -94,6 +101,12 @@ def _validated_evidence(raw: object, pages: list[dict]) -> dict[str, list[Qualit
                 approved.append(entry)
         if approved:
             result[dimension] = approved
+    hook_intro = {page["id"]: " ".join(page["introduction"].split()) for page in pages if page.get("kind") == "hook"}
+    if hook_intro:
+        restate = result.get("restate", [])
+        if not (any(item.page_id in hook_intro and " ".join(item.quote.split()) in hook_intro[item.page_id] for item in restate)
+                and any(item.page_id not in hook_intro for item in restate)):
+            result.pop("restate", None)
     return result
 
 
@@ -101,8 +114,14 @@ def has_current_score(lesson: Lesson) -> bool:
     score = lesson.quality
     if score is None or score.source != lesson.source:
         return False
-    return all(getattr(score, key) is None or bool(score.evidence.get(key))
-               for key in QUALITY_DIMENSIONS)
+    # A saved score is meaningful only while every citation remains visible
+    # before answering and all named weak pages still exist in this lesson.
+    if set(score.weak_pages) - {page.id for page in lesson.pages}:
+        return False
+    if any(getattr(score, key) is not None and not score.evidence.get(key) for key in QUALITY_DIMENSIONS):
+        return False
+    expected = {key: entries for key, entries in score.evidence.items() if entries}
+    return not expected or _validated_evidence(expected, review_pages(lesson)) == expected
 
 
 def score_lesson(settings: Settings, lesson: Lesson, *, comparison: bool = False) -> LessonQuality:
@@ -127,12 +146,6 @@ def score_lesson(settings: Settings, lesson: Lesson, *, comparison: bool = False
         ])
         draft = decode_object(response)
         evidence = _validated_evidence(draft.pop("evidence", None), pages)
-        hook_intro = {page.id: " ".join(page.introduction.split()) for page in lesson.pages if page.kind == "hook"}
-        if hook_intro:
-            restate = evidence.get("restate", [])
-            if not (any(item.page_id in hook_intro and " ".join(item.quote.split()) in hook_intro[item.page_id] for item in restate)
-                    and any(item.page_id not in hook_intro for item in restate)):
-                evidence.pop("restate", None)
         scores = {key: draft.get(key) if key in evidence else None for key in QUALITY_DIMENSIONS}
         total = sum(scores.values()) if all(type(value) is int for value in scores.values()) else None
         result = LessonQuality.model_validate({**draft, **scores, "total": total,
@@ -151,10 +164,42 @@ def regenerate_page(
     neighbors: dict[str, str] | None = None,
 ) -> Lesson:
     """Replace the requested page only after validating a detached candidate."""
+    return _rewrite_page(settings, lesson, page_id, node=node, materials=materials, neighbors=neighbors)
+
+
+def repair_degraded_pages(settings: Settings, project_id: str, node: Node, materials: list[MaterialRecord],
+                          neighbors: dict[str, str]) -> Lesson:
+    """Recheck readable W1 recoveries. Never turn a missing source or a placeholder into a prose fix."""
+    old = node.lesson
+    if (not old or old.status != LessonStatus.ready or protected_lesson(old)
+            or old.generation_stats.withheld_pages or any(p.placeholder for p in old.pages)):
+        raise ModelError("当前讲解需要按原脚本补页，原稿已保留。", 409)
+    targets = [p for p in old.pages if p.degraded]
+    if not targets or any(not any(f.startswith(("W1 L1", "W1 L2")) for f in p.review_flags) for p in targets):
+        raise ModelError("缺少页级修复依据，原稿已保留。", 409)
+    # Restrict the source check to the requested pages. A different page
+    # having an image is not a reason to fetch or regenerate the whole lesson.
+    refs = [ref for target in targets for ref in target.sources]
+    if not refs or any(ref not in node.source_refs for ref in refs):
+        raise ModelError("待补页出处与节点不一致，原稿已保留。", 409)
+    scoped = node.model_copy(update={"source_refs": refs})
+    _, snippets, images, _, _ = collect_lesson_sources(settings, project_id, scoped, materials)
+    candidate = old.model_copy(deep=True)
+    for target in targets:
+        try:
+            _validate_page_media(target, snippets, images, neighbors, lock_to_page=True)
+        except ValueError as error:
+            raise ModelError(f"请先核对课件出处，原稿已保留。{error}", 409) from error
+        candidate = _rewrite_page(settings, candidate, target.id, node=node, materials=materials,
+                                  neighbors=neighbors, repair=True)
+    return candidate
+
+
+def _rewrite_page(settings, lesson, page_id, *, node, materials, neighbors, repair=False):
     original = next((page for page in lesson.pages if page.id == page_id), None)
     if original is None:
         raise ModelError("找不到要重写的讲解页。", 404)
-    if original.placeholder or original.degraded:
+    if original.placeholder or (original.degraded and not repair):
         raise ModelError("请先重试生成待补充的讲解页。", 409)
     refs = {(source.material_id, source.page) for source in original.sources}
     snippets = {
@@ -167,9 +212,21 @@ def regenerate_page(
         "全节目标": lesson.goal,
         "待重写页": _without_answers(original.model_dump(mode="json")),
         "初读核对": [s for s in lesson.review_flags if s.startswith(f"{page_id}：初读核对 · ")],
-        "本页课件": [{"课件": key[0], "页": key[1], "内容": value[:4000]} for key, value in snippets.items()],
+        "本页课件": [{"课件": key[0], "页": key[1], "内容": value} for key, value in snippets.items()],
         "自检意见": lesson.quality.reason if lesson.quality and page_id in lesson.quality.weak_pages else None,
     }
+    siblings = [s for s in lesson.pages if page_root_id(s) == page_root_id(original)]
+    if len(siblings) > 1:
+        position = siblings.index(original)
+        payload["同一推理的前后文"] = [
+            _without_answers(s.model_dump(mode="json")) for s in siblings[max(0, position-1):position+2]
+            if s is not original and not s.placeholder
+        ]
+    if repair:
+        if not snippets or not all(text.strip() for text in snippets.values()):
+            raise ModelError("待补页没有足够的课件原文，原稿已保留。", 409)
+        payload["本页补全要求"] = PAGE_PLAYBOOKS.get(original.kind, "核对课件并补齐原页。")
+        payload["原降级原因"] = original.review_flags
     messages = [
         {"role": "system", "content": (
             "只重写这一页的文字，保留事实、知识动作、术语和原文里的每项适用条件。"
@@ -177,10 +234,10 @@ def regenerate_page(
             '只返回 JSON 对象 {"title":"...","introduction":"...","claim":"...",'
             '"block_texts":{"0":"指定索引的 text 或 formula 块的新正文"}}。'
             "对于 steps 或 diagram 块，该索引的值可为与原条目等长的正文字符串数组，逐项补充理由，顺序和对象不变。"
-            "block_texts 可空，索引从 0 开始。claim 用 35–60 字，绝对上限 80 字。"
+            "block_texts 可空，索引从 0 开始。claim 清楚说明判断及其成立前提，正文保留完整依据和推导，不能为缩短篇幅删减内容。"
             "收束页的 claim 用一句可执行判断，只讲一个当前页结论。需要完整列举的规则留在引言，别在 claim 堆公式。"
             "结论或引言一旦提规则，带上课件中的适用条件。如课件限定非根结点，提到父结点公式时写明只对非根有效。"
-            "标题也不超过 80 字。针对初读核对意见修正文字，保留原文和补充内容的区分。" + READING
+            "标题不超过 80 字。针对初读核对意见修正文字，保留原文和补充内容的区分。" + READING
         )},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
     ]
@@ -205,6 +262,15 @@ def regenerate_page(
             if not isinstance(original.blocks[index], (TextBlock, FormulaBlock)):
                 raise ValueError("该块包含结构化内容，请保留原样。")
             candidate["blocks"][index]["text"] = content
+        if repair:
+            changed = LessonPage.model_validate(candidate)
+            if " ".join(practice_page_content(original).split()) == " ".join(practice_page_content(changed).split()):
+                raise ValueError("未补充正文。")
+            predictions = [i for i, block in enumerate(original.blocks) if isinstance(block, PredictionBlock)]
+            if any("预测题未通过" in reason for reason in original.review_flags) and not predictions:
+                raise ValueError("原题已缺失，需按原脚本补题。")
+            for index in predictions:
+                candidate["blocks"][index] = _repair_prediction(settings, original.blocks[index]).model_dump()
         clean_labels(candidate)
         raw_page = LessonPage.model_validate(candidate)
         advisories = list(dict.fromkeys(
@@ -213,6 +279,11 @@ def regenerate_page(
         candidate["review_flags"] = [
             flag for flag in raw_page.review_flags if not flag.startswith(("R5 ", "R6 "))
         ] + advisories
+        # Only normalise editable prose. A comparison operator in an original
+        # snippet must remain byte-for-byte identical to the cited material.
+        for index, block in enumerate(original.blocks):
+            if block.type == "lab":
+                candidate["blocks"][index] = block
         normalize_page_math(candidate)
         replacement = LessonPage.model_validate(candidate)
         # Keep all original media metadata. Verify code against the supplied source text.
@@ -224,8 +295,18 @@ def regenerate_page(
         flags = [flag for flag in lesson.review_flags if not flag.startswith(f"{page_id}：")]
         goal = lesson.goal or "学习课件中的这一节。"
         review = Verification(settings, GenerationStats(), flags)
-        if review.check(replacement, snippets, pages[:pages.index(replacement)], goal, allow_repair=False) is None:
+        group = [replacement if s.id == page_id else s for s in siblings]
+        if review.check(replacement, snippets, pages[:pages.index(replacement)], goal,
+                        allow_repair=False, siblings=group) is None:
             raise ValueError(flags[-1])
+        if repair:
+            require_page_content(replacement)
+            retained = {s.id for s in siblings if s.id != page_id}
+            if not review.verify_application(group, snippets, goal, retained_ids=retained):
+                raise ValueError("课件依据或推演未通过独立复核。")
+            replacement.degraded = False
+            replacement.review_flags = [flag for flag in replacement.review_flags
+                                        if not flag.startswith(("W1 L1", "W1 L2", "预测题未通过"))]
         for index, page in enumerate(pages):
             if page.kind is None:
                 continue
@@ -242,7 +323,7 @@ def regenerate_page(
             # Check the changed context even when the original quote is still present.
             for group in checked.practice:
                 for question in group:
-                    if question.review_page == page_id and question.evidence:
+                    if question.review_page == page_id and (question.evidence or repair):
                         reviewed = question.model_copy(deep=True)
                         verify_single_answer(settings, reviewed, body=practice_page_content(replacement))
                         if reviewed.skill != question.skill:

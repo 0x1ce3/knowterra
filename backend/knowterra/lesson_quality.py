@@ -11,6 +11,7 @@ from hashlib import sha256
 from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints, TypeAdapter
 
 from .lesson_recovery import validate_recovery_page
+from .lesson_consistency import quiz_error
 from .schema import FormulaBlock, LessonPage, Quiz, TextBlock
 
 logger = logging.getLogger(__name__)
@@ -75,16 +76,18 @@ def body_chars(text: str) -> int:
     return len(re.sub(r"\s+", "", text))
 
 
-def page_body_size(page: LessonPage) -> int:
-    texts = [page.introduction]
-    for block in page.model_dump()["blocks"]:
-        texts.extend(block[key] for key in ("title", "text", "question") if isinstance(block.get(key), str))
-        for step in (*block.get("steps", []), *block.get("items", [])):
-            texts.extend(step[key] for key in ("title", "text") if isinstance(step.get(key), str))
-        texts.extend(block.get("options", []))
-        if prediction := block.get("prediction"):
-            texts.extend([prediction["question"], *prediction["options"]])
+def block_body_size(block: dict) -> int:
+    texts = [block[key] for key in ("title", "text", "question") if isinstance(block.get(key), str)]
+    for step in (*block.get("steps", []), *block.get("items", [])):
+        texts.extend(step[key] for key in ("title", "text") if isinstance(step.get(key), str))
+    texts.extend(block.get("options", []))
+    if prediction := block.get("prediction"):
+        texts.extend([prediction["question"], *prediction["options"]])
     return sum(map(body_chars, texts))
+
+
+def page_body_size(page: LessonPage) -> int:
+    return body_chars(page.introduction) + sum(map(block_body_size, page.model_dump()["blocks"]))
 
 
 def matches_next_node(text: str, node_id: str | None, title: str) -> bool:
@@ -128,11 +131,11 @@ def validate_page_quality(
     if limit := PAGE_BODY_LIMITS.get(page.kind):
         size = page_body_size(page)
         if size > 3 * limit:
-            raise ValueError(f"{page.kind} 页正文 {size} 字，超过建议预算的三倍 {3 * limit} 字。")
-        if size > limit:
+            warnings.append(f"Q05 {page.kind} 页正文 {size} 字，超过建议预算的三倍 {3 * limit} 字，建议分屏。")
+        elif size > limit:
             warnings.append(f"Q05 {page.kind} 页正文 {size} 字，建议 {limit} 字。")
     if any(isinstance(block, TextBlock) and body_chars(block.text) > 240 for block in page.blocks):
-        raise ValueError("文字块正文超过 240 字，且未拆成合规的续写块。")
+        warnings.append("Q25 文字块正文超过 240 字，保留完整语义，建议分步呈现。")
     if page.placeholder:
         validate_recovery_page(page, prior)
         return warnings
@@ -149,7 +152,9 @@ def validate_page_quality(
         similarity = claim_similarity(prior[-1].claim or "", page.claim or "")
         if similarity >= 0.8:
             warnings.append(f"本页 claim 与上一页相似度为 {similarity:.3f}，请核对两页的判断是否各有侧重。")
-    issues = page_issues(page.model_dump(), [earlier.model_dump() for earlier in prior],
+    # The cross-page title check reads only these two fields, never the full
+    # text or media of every preceding page.
+    issues = page_issues(page.model_dump(), [{"kind": p.kind, "title": p.title} for p in prior],
                          node_title=node_title, next_title=next_title, next_claim=next_claim)
     warnings.extend(f"{rule} {reason}" for level, rule, _, reason in issues if level == "ADVISORY" and rule not in {"R5"} and not reason.startswith("正文引用"))
     seen = {
@@ -247,3 +252,5 @@ def validate_quiz_verdicts(question: Quiz, raw_verdicts: object) -> None:
         raise QuizVerdictError("独立核题结果和出题答案不一致。", verdicts)
     if len({_option_key(option) for option in question.options}) != len(question.options):
         raise QuizVerdictError("题目有重复或等价选项。", verdicts)
+    if reason := quiz_error(question, [v.basis for v in verdicts], explanation=False):
+        raise QuizVerdictError(reason, verdicts)
