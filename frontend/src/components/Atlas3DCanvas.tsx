@@ -10,7 +10,7 @@ import {
 } from '@/lib/atlas-3d-scene'
 
 export interface Atlas3DCanvasHandle {
-  prefetchZone?: (coasts:import('@/lib/island-plan').Island[], gates:import('@/lib/atlas-portals').Portal[])=>void
+  prefetchZone?: (gates:import('@/lib/atlas-portals').Portal[])=>void
   changeZone?: (commit:()=>void)=>void
   teleport?: (path:string[], id:string, title:string, arrive:()=>void, assets:import('@/lib/world-view').TravelAssets) => boolean
   ascend: (onDone: () => void) => void

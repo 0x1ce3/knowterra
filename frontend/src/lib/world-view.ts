@@ -15,26 +15,19 @@ import whale from '../asset-lab/models/realm-whale.glb?url'
 import loop from '../asset-lab/models/realm-loop.glb?url'
 import seedPod from '../asset-lab/models/realm-seed.glb?url'
 import { innerLandscape, motes, perch, threshold, type Realm } from './inner-landscape'
-import { radius } from './world-recipe'
 import { mountedWonder } from '../asset-lab/wonders'
-import { flightStep, bearing, magnification, portalProgress, viewKey, readView } from './atlas-flight'
+import { flightStep, bearing, magnification, portalProgress, viewKey, readView, chartLayout } from './atlas-flight'
 import { clearingLight } from './clearing-light'
 import { lit, reward } from './study-route'
-import { starRay } from './star-ray'
-import { cloudSea, sunrise } from './cloud-sea'
-import { placeCoast } from './island-drift'
-import { skyDial, worldLook } from './island-motion'
+import { sunrise } from './cloud-sea'
+import { chartIsland, chartRoute, chartWater } from './chart-island'
+import { chartPitch, worldLook } from './island-motion'
 import type { Island, District } from './island-plan'
 import {
   regrowth,
   terrainLife,
-  detailAt,
-  type Detail,
   coastalReefs,
   relief,
-  seaCurrent,
-  overviewIsland,
-  overviewModels,
   surfaceModels,
   overviewScale,
   islandPosition,
@@ -90,7 +83,6 @@ type Item = {
   root: T.Group
   groundHeight?: number
   quality?: boolean
-  detail?: Detail
   busy?: boolean
   failed?: boolean
 }
@@ -142,9 +134,6 @@ export function createWorld(
   renderer.toneMappingExposure = 1.31
   const camera = new T.OrthographicCamera(-10, 10, 10, -10, 0.1, 600)
   const scene = new T.Scene()
-  const air = new T.Fog(0x859cd4, 0, 1)
-  const wildlife = starRay(scene)
-  const floats = new Map<T.Group, ReturnType<typeof placeCoast>>()
   const controls = new OrbitControls(camera, canvas)
   controls.mouseButtons = { LEFT: T.MOUSE.PAN, MIDDLE: T.MOUSE.DOLLY, RIGHT: T.MOUSE.ROTATE }
   controls.touches = { ONE: T.TOUCH.PAN, TWO: T.TOUCH.DOLLY_ROTATE }
@@ -215,18 +204,13 @@ export function createWorld(
     outer = false
   const overviewClock = { value: 0 }
   let sky: HTMLCanvasElement | undefined
-  let skyDrift: Animation | undefined
   let skySeed: number | undefined
   const orientations = new Map<string, number>()
   const upAxis = new T.Vector3(0, 1, 0)
   const lens = new T.PerspectiveCamera(30, 1, 0.1, 600)
-  let clouds: ReturnType<typeof cloudSea> | undefined
-  const dial = skyDial()
-  scene.add(dial)
-  lens.layers.enable(1)
   let viewCamera: T.Camera = camera
-  // Retain the orbit target and pan/zoom semantics. Use a real perspective
-  // projection for the archipelago, including picking and label projection.
+  // The chart is always orthographic, including picking and label placement.
+  // A short perspective dolly is reserved for interior portal transitions.
   function projectWorld() {
     camera.updateMatrixWorld()
     if(!outer && passage?.inner && !reduce.matches){
@@ -244,32 +228,7 @@ export function createWorld(
       viewCamera=lens
       return
     }
-    if (!outer) {
-      viewCamera = camera
-      return
-    }
-    const baseDistance = immersive()
-      ? Math.max(16, height / (2 * scale * camera.zoom * Math.tan((21 * Math.PI) / 180)))
-      : (width < 640 ? 118 : 76) * Math.max(1, home(true).zoom / camera.zoom)
-    // Flatten perspective gradually as the globe meets the local orthographic camera.
-    const distance = T.MathUtils.lerp(baseDistance, 175, horizon)
-    // Start at the orbit pivot so whichever coast rotates away recedes into blue.
-    air.near = distance - 1
-    air.far = distance + (width < 640 ? 54 : 26) + horizon * 160
-    lens.aspect = width / height
-    lens.fov = T.MathUtils.radToDeg(2 * Math.atan(height / (2 * scale * camera.zoom * distance)))
-    lens.position.copy(camera.position).sub(controls.target).setLength(distance).add(controls.target)
-    lens.quaternion.copy(camera.quaternion)
-    lens.updateProjectionMatrix()
-    lens.updateMatrixWorld()
-    if (sky) {
-      const s = new T.Spherical().setFromVector3(camera.position.clone().sub(controls.target))
-      const x = Math.sin(s.theta - Math.atan2(15, 85)) * 8 - controls.target.x * 0.12
-      const y = (s.phi - 0.99) * -11 - controls.target.z * 0.14
-      sky.style.scale = '1.22'
-      sky.style.translate = T.MathUtils.clamp(x, -11, 11) + '% ' + T.MathUtils.clamp(y, -10, 10) + '%'
-    }
-    viewCamera = lens
+    viewCamera = camera
   }
   const landscape = new T.Group()
   scene.add(landscape)
@@ -463,22 +422,6 @@ export function createWorld(
     for (const group of previews) freeInstance(group)
     previews.clear()
   }
-  const parentModels = new Map<string, string[]>()
-  async function warmReturn(island: Island, trip: object) {
-    // The example island supplies the shared wind, cloud and reef programs.
-    const probe = new GLTFLoader()
-    probe.loadAsync = async url => {
-      const model = await prepare(url)
-      return {...model, scene: previewCopy(model.scene)}
-    }
-    const sample = await overviewIsland(island,overviewClock,query.get('weather')!=='off','far',undefined,probe)
-    if (disposed || passage !== trip) {
-      freeInstance(sample)
-      return
-    }
-    previews.add(sample)
-    await renderer.compileAsync(sample,lens,scene)
-  }
   function prepare(url: string) {
     if (!prepared.has(url)) prepared.set(url, readModel(url))
     return prepared.get(url)!
@@ -505,12 +448,9 @@ export function createWorld(
     {eager:true,query:'?url',import:'default'})
   // Intent-only prefetch. Browser HTTP cache, two files at most, no decoder,
   // scene graph or GPU allocations until the neighbouring sector is opened.
-  function prefetchZone(coasts:Island[], gates:Portal[]) {
+  function prefetchZone(gates: Portal[]) {
     if (disposed || passage || document.hidden || (navigator as Navigator & {connection?:{saveData:boolean}}).connection?.saveData) return
-    const urls = [
-      ...coasts.map(i=>overviewModels[i.relief ?? i.landmark ?? i.climate]),
-      ...gates.map(g=>portalFiles['../asset-lab/models/gate-'+g+'.glb']),
-    ]
+    const urls = gates.map(g => portalFiles['../asset-lab/models/gate-' + g + '.glb'])
     for(const url of new Set(urls.slice(0,2))) {
       if(!url || hints.has(url))continue
       hints.add(url)
@@ -834,15 +774,16 @@ export function createWorld(
     }
   }
   const poses = new Map<string, CameraPose>()
+  let layout = ''
   function remember(id:string,p:CameraPose){
     if(!id)return
-    const key=viewKey(projectId ?? '',id,width<640)
+    const key = viewKey(projectId ?? '', id, width < 640, layout)
     poses.set(key,p)
     if(!projectId)return
     try{sessionStorage.setItem(key,JSON.stringify([...p.target.toArray(),...p.eye.toArray(),p.zoom]))}catch{/* private tab */}
   }
   function recall(id:string){
-    const key=viewKey(projectId ?? '',id,width<640)
+    const key = viewKey(projectId ?? '', id, width < 640, layout)
     const previous=poses.get(key)
     if(previous)return previous
     if(!projectId)return
@@ -865,12 +806,10 @@ export function createWorld(
   let items: Item[] = [],
     roads: {
       edge: Atlas3DEdgeInput
-      line: Line | ReturnType<typeof seaCurrent>
-      follow: () => void
+      line: Line | ReturnType<typeof chartRoute>
       lit: boolean
-      curve: T.QuadraticBezierCurve3
     }[] = []
-  // One clock for input and wildlife. Carry the fractional remainder on
+  // One clock for input and water. Carry the fractional remainder on
   // high-refresh displays; never replay missed frames after a suspended tab.
   const frameMs = 1000 / 60
   let nextWorldFrame = 0
@@ -879,12 +818,11 @@ export function createWorld(
     last = 0,
     locked = false,
     viewChanged = false
-  let passage: { original: CameraPose; source: string; direct?:string; inner:boolean; altitude:number; forward: boolean; depart: boolean } | null = null
+  let passage: { original: CameraPose; source: string; direct?:string; inner:boolean; forward: boolean; depart: boolean } | null = null
   let arrival: { target: CameraPose; focus?: string } | null = null
   let blend: HTMLCanvasElement | undefined
-  let horizon = 0
   let handoff: (() => void) | undefined
-  let flight: { horizon:number; elapsed: number; last: number; duration: number; from: CameraPose; to: CameraPose; end: () => void } | null =
+  let flight: { elapsed: number; last: number; duration: number; from: CameraPose; to: CameraPose; end: () => void } | null =
     null
   let previousPoint: PointerEvent | null = null
   const point = new T.Vector3()
@@ -923,7 +861,7 @@ export function createWorld(
       changed()
       return
     }
-    flight = { horizon, elapsed: 0, last: performance.now(), duration, from: pose(), to, end }
+    flight = { elapsed: 0, last: performance.now(), duration, from: pose(), to, end }
     controls.enabled = false
     request()
   }
@@ -946,13 +884,6 @@ export function createWorld(
       const lift=route.arc*(passage?.depart ? .42 : .22)
       target.y+=lift
       eye.y+=lift
-    }
-    if (passage && outer) horizon = passage.depart ? v : 1-v
-    else if (horizon) horizon = flight.horizon * (1-v)
-    if (passage?.depart && outer) {
-      const coast = items.find(i=>i.site.id===passage?.source)
-      if (coast) target.y += v * (coast.root.position.y - passage.altitude)
-      eye.y = target.y + Math.cos(tilt) * T.MathUtils.lerp(a.radius,b.radius,v)
     }
     if (passage && !passage.depart && blend && !passage.inner) {
       const fade=ease(Math.min(1,fraction*2.6))
@@ -1014,19 +945,10 @@ export function createWorld(
         drift.rotation.y=realm==='region'?.012*Math.cos(clock.value):clock.value*.068
       }
       lights?.tick(clock?.value ?? 0)
-      wildlife.update(now / 1000, liveWorld && !flight && query.get('wildlife') !== 'off')
       if (outer) {
         if (liveWorld) overviewClock.value = now / 1000
         if (reduce.matches) overviewClock.value = 0
-        const time =
-          reduce.matches || query.get('float') === 'off' || query.get('weather') === 'off'
-            ? null
-            : overviewClock.value
-        for (const place of floats.values()) place(time)
-        if (time === null) delete host.dataset.drift
-        else host.dataset.drift = String(floats.size)
         host.dataset.worldTime = overviewClock.value.toFixed(3)
-        clouds?.update(overviewClock.value)
       }
       render()
       last = now
@@ -1044,27 +966,35 @@ export function createWorld(
         Math.max(0, delay - (performance.now() - last) - 4),
       )
   }
-  function immersive() {
-    return (
-      outer &&
-      width >= 800 &&
-      width / height >= 1.18 &&
-      items.length === 4 &&
-      items.every(({site}) => site.island && (site.island.coastSlot ?? 0) < 4)
-    )
+  function chartHome(overview: boolean): CameraPose {
+    const bearing = Math.atan2(15, 85)
+    const pitch = overview ? .48 : .74
+    const bounds = new T.Box3()
+    for (const { root } of items) {
+      const { x, z } = root.position.clone().applyAxisAngle(upAxis, -bearing)
+      const r = root.scale.x
+      bounds.expandByPoint(new T.Vector3(x - 5.28 * r, 0, z - 4.9 * r))
+      bounds.expandByPoint(new T.Vector3(x + 5.28 * r, 0, z + 4.9 * r))
+    }
+    const center = bounds.getCenter(new T.Vector3())
+    const size = bounds.getSize(new T.Vector3())
+    const top = width < 640 ? 16 : 76
+    const bottom = 74
+    const fit = Math.max(1, Math.min(
+      (width - (width < 640 ? 18 : 56)) / Math.max(8, size.x),
+      (height - top - bottom) / Math.max(7, size.z * Math.cos(pitch) + .6),
+    )) * (overview ? .89 : 1)
+    center.y = .3
+    center.z += (bottom - top) / (2 * fit * Math.cos(pitch))
+    center.applyAxisAngle(upAxis, bearing)
+    return {
+      target: center,
+      eye: new T.Vector3().setFromSphericalCoords(106, pitch, bearing).add(center),
+      zoom: fit / scale,
+    }
   }
   function home(overview = false): CameraPose {
-    if (outer && !overview && !immersive() && width >= 800 && width / height >= 1.18) {
-      const all = home(true)
-      all.eye.copy(all.target).add(new T.Vector3(15, 61, 85))
-      all.zoom *= items.length <= 3 ? 1.27 : 1.11
-      return all
-    }
-    if (immersive() && !overview) {
-      const target = new T.Vector3(0, 0.34, 0.65)
-      const zoom = Math.min(width / 31.2, height / 20.8) / scale
-      return { target, eye: target.clone().add(new T.Vector3(15, 58, 85)), zoom }
-    }
+    if (outer) return chartHome(overview)
     if (clay) {
       if (realm) {
         const target = new T.Vector3(0,1.14,0)
@@ -1116,10 +1046,7 @@ export function createWorld(
     for (const { root, site } of items) {
       const dx = site.terrain ? 5.15 * root.scale.x : 2.4,
         dz = site.terrain ? 6.9 * root.scale.x : 4.25
-      const { x, z: depth } = outer
-        ? root.position.clone().applyAxisAngle(new T.Vector3(0, 1, 0), -Math.atan2(15, 85))
-        : root.position
-      const z = outer ? depth - root.position.y * 1.12 : depth
+      const { x, z } = root.position
       bounds.expandByPoint(new T.Vector3(x - dx, 0, z - dz))
       bounds.expandByPoint(new T.Vector3(x + dx, 0, z + dz))
     }
@@ -1130,12 +1057,11 @@ export function createWorld(
       (width - 32) / Math.max(7, size.x),
       (height - top - (width < 640 ? 154 : 67)) / Math.max(6, size.z * 0.64 + 3),
     )
-    const zoom = (Math.max(1, fit) / scale) * (immersive() ? 0.85 : 1)
-    if (outer) mid.applyAxisAngle(new T.Vector3(0, 1, 0), Math.atan2(15, 85))
+    const zoom = Math.max(1, fit) / scale
     mid.z -= (top - (width < 640 ? 145 : 45)) / (2 * 0.64 * zoom * scale)
     return {
       target: mid,
-      eye: mid.clone().add(outer ? new T.Vector3(15, 77, 85) : new T.Vector3(0, 72, 86)),
+      eye: mid.clone().add(new T.Vector3(0, 72, 86)),
       zoom,
     }
   }
@@ -1157,26 +1083,16 @@ export function createWorld(
         const slot = fixed ? site.island!.coastSlot! : i
         const count = fixed ? 4 : items.length
         root.position.copy(islandPosition(slot, count, width < 640, seed))
-        floats.set(root, placeCoast(root, site.id, seed))
         root.scale.setScalar(site.island ? relief(slot % count, count, width < 640) : 1)
       })
-      // Bound each silhouette by half the nearest horizontal distance.
-      // Only shrink the wide coasts. Authored camera poses and drift stay intact.
-      if(items.length>1) for(const item of items){
-        const coast=item.site.island
-        if(!coast?.composed) continue
-        const {x,z}=item.root.position
-        let gap=Infinity
-        for(const other of items) if(item!==other)
-          gap=Math.min(gap,Math.hypot(x-other.root.position.x,z-other.root.position.z))
-        const limit=(gap-.24)/(2*overviewScale*radius[coast.relief??coast.climate])
-        item.root.scale.setScalar(Math.min(item.root.scale.x,limit))
+      // Allow neighbouring land masses to rotate independently without overlap.
+      for (const { root } of items) {
+        let gap = Infinity
+        for (const other of items) {
+          if (root !== other.root) gap = Math.min(gap, root.position.distanceTo(other.root.position))
+        }
+        root.scale.setScalar(Math.min(root.scale.x, (gap - .24) / (2 * 5.25)))
       }
-      if (items.length)
-        wildlife.route(
-          items.map((item) => item.root),
-          width < 640,
-        )
       return
     }
     let row = 0,
@@ -1201,7 +1117,6 @@ export function createWorld(
     }
   }
   function adjust() {
-    const wasImmersive = immersive()
     const mobile = width < 640
 
     width = host.clientWidth
@@ -1217,7 +1132,7 @@ export function createWorld(
     camera.updateProjectionMatrix()
     if (canvas.width!==Math.floor(width*renderer.getPixelRatio()) ||
         canvas.height!==Math.floor(height*renderer.getPixelRatio()))renderer.setSize(width,height,false)
-    if (items.length && (mobile !== width < 640 || wasImmersive !== immersive())) {
+    if (items.length && mobile !== (width < 640)) {
       // Each viewport class retains independent camera bookmarks.
       arrange()
       trails()
@@ -1229,7 +1144,6 @@ export function createWorld(
   const bridges = new T.Group()
   scene.add(bridges)
   function clean() {
-    floats.clear()
     showcase?.dispose()
     showcase = undefined
     delete host.dataset.crystals
@@ -1263,29 +1177,15 @@ export function createWorld(
     items = []
     roads = []
   }
-  async function populate(item: Item, far: boolean, detail: Detail) {
+  async function populate(item: Item, far: boolean) {
     const token = epoch
     item.busy = true
     const { site, root } = item
-    let replacing=false
     try {
-      const obj = site.island
-        ? await overviewIsland(
-            site.island,
-            overviewClock,
-            query.get('weather') !== 'off',
-            detail,
-            bursts.get(site.island.id),
-            loader,
-            key=>{
-              replacing=true
-              if(!disposed && token===epoch) unavailable(key)
-            },
-          )
-        : await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
-            status: site.status,
-            id: site.family ?? 'K02',
-          })
+      const obj = await lib.compose(site.kit ?? initial, site.terrain ? 'world' : 'crystal', far, {
+        status: site.status,
+        id: site.family ?? 'K02',
+      })
       if (disposed || token !== epoch) {
         freeInstance(obj)
         return
@@ -1300,15 +1200,9 @@ export function createWorld(
       else if (!site.island) obj.rotation.y = -0.21
       root.add(obj)
       item.quality = far
-      if (site.island) item.detail = detail
     } catch {
       if (token === epoch && !disposed) {
-        if(replacing) return
         item.failed = true
-        if (site.island && item.detail) {
-          host.dataset.lodError = site.id
-          return
-        }
         host.dataset.assetError = site.id
         fail('asset')
       }
@@ -1331,7 +1225,7 @@ export function createWorld(
     const shown = new Set<HTMLButtonElement>()
     const drawn: { x: number; y: number; w: number; h: number }[] = []
     const hud = host.parentElement?.parentElement
-      ?.querySelector('.terra-hud .terra-glass')
+      ?.querySelector('[data-map-hud]')
       ?.getBoundingClientRect()
     const rect = host.getBoundingClientRect()
     projectWorld()
@@ -1342,32 +1236,21 @@ export function createWorld(
         if (target === selected) related.add(source)
       }
     let routeCount = 0
-    for (const { edge, line, lit, follow } of roads) {
+    for (const { edge, line, lit } of roads) {
       const focus = edge.source === selected || edge.target === selected
       if (outer) {
         line.visible = selected ? focus : routeCount++ < Math.min(5, items.length)
-        if (line.visible) follow()
       }
       if (focus) {
         related.add(edge.source)
         related.add(edge.target)
       }
       line.material.color.set(
-        focus
-          ? edge.target === selected
-            ? '#ffd886'
-            : '#72ffdf'
-          : outer
-            ? lit
-              ? '#45ffd7'
-              : edge.recommended
-                ? '#ffce77'
-                : '#5cc5ff'
-            : lit
-              ? '#6eebbd'
-              : edge.recommended
-                ? '#ffda87'
-                : '#8ebbd4',
+        outer
+          ? focus ? edge.target === selected ? '#c56c2d' : '#17665d'
+            : lit ? '#388575' : edge.recommended ? '#b57032' : '#508696'
+          : focus ? edge.target === selected ? '#ffd886' : '#72ffdf'
+            : lit ? '#6eebbd' : edge.recommended ? '#ffda87' : '#8ebbd4',
       )
       line.material.opacity = focus
         ? 0.99
@@ -1387,16 +1270,14 @@ export function createWorld(
           Number(b.site.next) - Number(a.site.next),
       )
     const labelledClearings = new Set<number>()
+    const chartWidth = 8.7 * scale * camera.zoom
+    const size = chartWidth < 109 ? 'tiny' : chartWidth < 237 ? 'small' : 'large'
     let pending = 0
     for (const item of active) {
       const { site, root } = item
       const label = labels.get(site.id)
       const focus = selected === site.id
       const extent =
-        (outer
-          ? lens.position.distanceTo(controls.target) /
-            Math.max(1, -point.copy(root.position).applyMatrix4(lens.matrixWorldInverse).z)
-          : 1) *
         scale *
         camera.zoom *
         (site.terrain && !clay ? 8.7 * root.scale.x : district?.region !== undefined || district?.island.clusterSizes ? 1.62 : 3.6)
@@ -1407,16 +1288,10 @@ export function createWorld(
       root.visible = visible
 
       if (!visible) continue
-      // The atlas always uses the compact baked silhouette. Detailed terrain
-      // belongs to loadGround() after entry, never to the end of a drag.
-      const detail: Detail = site.island ? 'far' : detailAt(extent, item.detail)
-      const far = site.island
-        ? true
-        : (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
-      const needs = site.island ? item.detail !== detail : item.quality !== far
-      if (!clay && !item.failed && needs) {
-        if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far, detail)
-        if (!site.island || item.detail !== detail) pending++
+      const far = (width < 640 && items.length > 2) || extent < (item.quality ? 416 : 385)
+      if (!clay && !site.island && !item.failed && item.quality !== far) {
+        if (!item.busy && items.filter((it) => it.busy).length < 4) void populate(item, far)
+        pending++
       }
       if (!outer)
         root.scale.setScalar(
@@ -1458,7 +1333,12 @@ export function createWorld(
         ? clearingFor(site.district.island, site.district.index).slot : undefined
       if (cluster !== undefined && labelledClearings.has(cluster)) continue
       const routeWidth = (site.studyStep ? 22 : 0) + (site.parallel ? 34 : 0)
-      const w = clay
+      if (site.island && label.dataset.size !== size) label.dataset.size = size
+      const w = site.island
+        ? Math.min(width - 12, size === 'large' ? 246 : size === 'tiny' ? 139 : 154,
+            Math.max(size === 'large' ? 164 : 88,
+              site.title.length * (size === 'large' ? 18 : 13) + routeWidth + 22))
+        : clay
         ? Math.min(
             width - 12,
             Math.max(
@@ -1473,28 +1353,17 @@ export function createWorld(
         : Math.min(
             width - 12,
             site.terrain ? 238 : 176,
-            Math.max(
-              84,
-              site.island
-                ? site.title.length * 12 + routeWidth +
-                    (site.next ? 102 : 58) +
-                    (selected && related.has(site.id) && !focus ? 38 : 0)
-                : Math.max(extent * 1.08,site.title.length*12+routeWidth+(site.next ? 72 : 28)),
-            ),
+            Math.max(84, extent * 1.08, site.title.length * 12 + routeWidth + (site.next ? 72 : 28)),
           )
-      const h = focus ? 50 : 34
+      const h = site.island ? size === 'large' ? 96 : size === 'small' ? 64 : 40 : focus ? 50 : 34
       const anchorX =
         district?.region !== undefined && items.length > 2 && width < 640
           ? x < width / 2
             ? width * 0.25
             : width * 0.75
-          : site.island && width < 640 && items.length > 2
-            ? x < width / 2
-              ? width * 0.25
-              : width * 0.75
-            : clay && width < 640 && site.title.length > 7 && (site.district?.index === 3 || !site.district)
+          : clay && width < 640 && site.title.length > 7 && (site.district?.index === 3 || !site.district)
               ? x - w * 0.33
-              : x
+            : x
       let left = Math.max(6, Math.min(width - w - 6, anchorX - w / 2))
       const y = realm ? center + extent*.54 :
         district?.region !== undefined
@@ -1510,10 +1379,9 @@ export function createWorld(
               : center + (cluster !== undefined ? extent * .61 : Math.min(34, extent * 0.18))
             : clay
               ? center - h / 2
-              : center + extent * (site.island && width >= 800
-                  ? (immersive() ? .244 : .294) + .064 * T.MathUtils.smoothstep(center / height, .4, .65)
-                  : site.terrain ? .399 : .322)
-      let top = Math.max(4, Math.min(height - h - (immersive() ? 25 : 6), y))
+              : site.island ? center - h / 2 - extent * .022
+              : center + extent * (site.terrain ? .399 : .322)
+      let top = Math.max(4, Math.min(height - h - 6, y))
       // Reserve both controls even when a foreground coast extends out of frame.
       if (outer && top + h > height - 158) left = Math.max(6, Math.min(left, width - w - 74))
       if (outer && left < 210) top = Math.min(top, height - h - 66)
@@ -1545,7 +1413,7 @@ export function createWorld(
       label.style.width = w + 'px'
       label.style.transform = 'translate3d(' + Math.round(left) + 'px,' + Math.round(top) + 'px,0)'
       label.style.pointerEvents = passage ? 'none' : ''
-      label.style.opacity = passage ? '0' : selected && !related.has(site.id) ? '.49' : '1'
+      label.style.opacity = passage ? '0' : selected && !related.has(site.id) ? outer ? '.74' : '.49' : '1'
       label.style.zIndex = focus ? '4' : '1'
       if (label.hidden) label.hidden = false
       shown.add(label)
@@ -1561,10 +1429,7 @@ export function createWorld(
       if (level === 'loading') pending++
     }
     // Keep the previous complete frame while the next ground is in transit.
-    if (
-      !waitingForGround && !(arrival && pending) &&
-      !(outer && pending && items.some((it) => it.root.visible && it.quality === undefined && !it.failed))
-    ) {
+    if (!waitingForGround && !(arrival && pending)) {
       if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr)
       renderer.render(scene, viewCamera)
       // Count presented draws only, never a callback waiting on a GLB.
@@ -1597,15 +1462,9 @@ export function createWorld(
         if (reduce.matches) queueMicrotask(changed)
       }
     }
-    // Pause only the infinite pan. CSS transitions must reach the new sky colour.
-    if (skyDrift) {
-      const pause = !outer || reduce.matches || dialogOpen || document.hidden
-      if (pause && skyDrift.playState === 'running') skyDrift.pause()
-      else if (!pause && skyDrift.playState === 'paused') skyDrift.play()
-    }
     host.dataset.detail = items
       .filter((it) => it.site.island)
-      .map((it) => (it.root.visible ? it.detail : 'off'))
+      .map((it) => (it.root.visible ? 'chart' : 'off'))
       .join('/')
     host.dataset.angles = outer ? items.map((i) => i.root.rotation.y.toFixed(3)).join('/') : ''
     host.dataset.lens = viewCamera===lens ? 'perspective' : 'orthographic'
@@ -1633,7 +1492,6 @@ export function createWorld(
   function finishPassage(focus?: string) {
     blend?.remove()
     blend = undefined
-    horizon = 0
     handoff = undefined
     passage = arrival = null
     locked = false
@@ -1656,11 +1514,9 @@ export function createWorld(
   function cancelTravel() {
     if (!passage?.depart) return
     const {original,source} = passage
-    const previous = horizon
     flight = null
     finishPassage(source)
-    horizon = previous
-    tween(original, 340, () => { horizon = 0 })
+    tween(original, 340)
   }
   function escapeFlight(e: KeyboardEvent) {
     if (locked && flight && !passage && !dialogOpen && e.key==='Enter') {
@@ -1675,7 +1531,7 @@ export function createWorld(
     gesture.cancel()
     locked = true
     const inner = direct !== undefined || (source ? !!items.find(i=>i.site.id===source)?.site.gateway : !!realm)
-    const trip = passage = {original:pose(), source, direct, inner, altitude:items.find(i=>i.site.id===source)?.root.position.y ?? 0, forward:!!source || !!direct, depart:true}
+    const trip = passage = {original:pose(), source, direct, inner, forward:!!source || !!direct, depart:true}
     remember(map,trip.original)
     if(source)via.set(map,source)
     navigating(title)
@@ -1684,7 +1540,6 @@ export function createWorld(
     if(destination && targetMap && !bare)assets.push(warmDestination(trip,destination,targetMap))
     else if (island && !bare) assets.push(warmCoast(island,trip,urls[0]))
     else if (source && !bare) assets.push(loadCrystals())
-    else if (!source && district && urls.length) assets.push(warmReturn(district.island,trip))
     const approach = new Promise<void>(resolve => tween(target, direct ? 350 : inner ? (source ? 760 : 510) : source ? 740 : 480,resolve))
     Promise.all([...assets,approach]).then(() => {
       if (disposed || passage !== trip) return
@@ -1719,8 +1574,6 @@ export function createWorld(
         urls.push(island.relief ? surfaceModels[island.relief] : terrainURL(island.climate,island.landmark))
         if (island.landmark) urls.push(studies[island.landmark][width<640 ? 1 : 0])
       }
-      if (outer && island) parentModels.set(island.id,items.flatMap(i=>
-        i.site.island ? [overviewModels[i.site.island.relief ?? i.site.island.landmark ?? i.site.island.climate]] : []))
       const approach = site.gateway ? gatewayPose(item,pose()) : zoomed(id, 1.65)
       if (outer) {
         // Aim just above the shore, along the user's current meridian.
@@ -1788,12 +1641,10 @@ export function createWorld(
       finishPassage()
     }
     if (locked) return
-    const layer = district?.island
-    const urls = layer && district?.region === undefined ? parentModels.get(layer.id) ?? [] : []
     const target = home()
     target.eye.copy(camera.position).sub(controls.target).add(target.target)
     target.zoom = realm ? camera.zoom*.66 : target.zoom*(district?.region === undefined ? .83 : .62)
-    depart('', '上层地图', target, urls, done)
+    depart('', '上层地图', target, [], done)
     if (interrupted) remember(map,interrupted)
   }
   let paths: Atlas3DEdgeInput[] = []
@@ -1866,29 +1717,16 @@ export function createWorld(
           }
         }
       }
-      const lift = new T.Vector2()
       const line = outer
-        ? seaCurrent(
-            curve,
-            lift,
-            overviewClock,
-            items.map(({ root }) => ({ center: root.position, radius: 4.12 * root.scale.x })),
-            width < 640,
-            (start.site.island?.ecology?.stage ?? 0) >= 2 ? 1.38 : 1,
-          )
+        ? chartRoute(curve, overviewClock, width < 640)
         : new T.Line(
             new T.BufferGeometry().setFromPoints(curve.getPoints(40)),
             new T.LineDashedMaterial({ transparent: true, dashSize: 0.36, gapSize: 0.21 }),
           ).computeLineDistances()
       scene.add(line)
-      // Only the endpoint heights change. Keep the route mesh on the GPU.
       roads.push({
-        follow() {
-          lift.set(start.root.position.y - a.y, end.root.position.y - b.y)
-        },
         edge,
         line,
-        curve,
         lit:
           start.site.status === 'complete' ||
           start.site.status === 'explored' ||
@@ -1910,7 +1748,9 @@ export function createWorld(
     }
     gesture.cancel()
     signature = next
-    const same = map === id
+    const nextLayout = chartLayout(sites)
+    const same = map === id && layout === nextLayout
+    layout = nextLayout
     const former = map,
       from = pose(),
       fromDistrict = district
@@ -1985,43 +1825,25 @@ export function createWorld(
         sites.every((site) => !site.terrain && clearings.has(site.id)))
     renderer.toneMapping = (meadow && clay) || outer ? T.NeutralToneMapping : T.AgXToneMapping
     renderer.toneMappingExposure = (meadow && clay) || outer ? 0.87 : 1.31
-    controls.minPolarAngle = outer ? 0.25 : clay ? 0.001 : 0.53
-    controls.maxPolarAngle = outer ? 1.31 : 1.15
-    scene.fog = outer && query.get('weather') !== 'off' ? air : null
-    dial.visible = outer && query.get('weather') !== 'off'
-    if (clouds) clouds.group.visible = false
-    if ((outer || profile) && query.get('weather') !== 'off') {
-      const seed = profile?.seed ?? sites.find((s) => s.island)?.island?.seed ?? 0
-      if (outer && query.get('clouds') !== 'off') {
-        if (!clouds || clouds.seed !== seed) {
-          clouds?.dispose()
-          clouds = cloudSea(seed)
-          scene.add(clouds.group)
-        }
-        clouds.group.visible = true
-      }
+    controls.minPolarAngle = outer ? chartPitch.min : clay ? 0.001 : 0.53
+    controls.maxPolarAngle = outer ? chartPitch.max : 1.15
+    if (outer) {
+      scene.background = new T.Color(0xffffff)
+      landscape.add(chartWater(overviewClock))
+    } else scene.background = null
+    if (profile && query.get('weather') !== 'off') {
+      const seed = profile.seed
       if (!sky || seed !== skySeed) {
         sky?.remove()
         sky = skyRiver(seed)
         skySeed = seed
         host.prepend(sky)
-        skyDrift = sky.animate([{ transform: 'translate3d(-2%,1%,0)' }, { transform: 'translate3d(2%,-1%,0)' }], {
-          duration: 21000,
-          iterations: Infinity,
-          direction: 'alternate',
-          easing: 'ease-in-out',
-        })
       }
     }
     if (sky) {
-      if (!outer) {
-        sky.style.translate = ''
-        sky.style.scale = ''
-      }
-      sky.style.transition = reduce.matches ? '' : 'opacity 680ms ease, filter 680ms ease, scale 680ms ease'
-      sky.hidden = !outer && !profile
-      sky.style.opacity = outer ? '1' : realm ? '.66' : '.37'
-      sky.style.filter = outer ? 'brightness(.62) saturate(.86)' : realm==='sanctuary' ? 'hue-rotate(54deg)' : realm ? 'hue-rotate(-30deg)' : ''
+      sky.hidden = !profile
+      sky.style.opacity = realm ? '.66' : '.37'
+      sky.style.filter = realm==='sanctuary' ? 'hue-rotate(54deg)' : realm ? 'hue-rotate(-30deg)' : ''
     }
 
     if (clay) void loadGround(epoch)
@@ -2030,6 +1852,7 @@ export function createWorld(
       const root = new T.Group()
       root.position.set(site.x, 0, site.z)
       if (outer) root.rotation.y = orientations.get(site.id) ?? 0
+      if (site.island) root.add(chartIsland(site.island))
       if (!clay && !site.terrain) root.add(shelf(site, tone))
       scene.add(root)
       const item = { site, root }
@@ -2069,7 +1892,6 @@ export function createWorld(
           zoom: from.zoom * ratio,
         }
       } else if (leaving) {
-        floats.get(leaving)?.(reduce.matches || query.get('float') === 'off' || query.get('weather') === 'off' ? null : performance.now()/1000)
         const ratio = overviewScale * leaving.scale.x
         const global = from.target
           .clone()
@@ -2098,7 +1920,6 @@ export function createWorld(
         passage.depart = false
         controls.enabled = false
         locked = true
-        horizon = outer && !reduce.matches ? 1 : 0
         arrival = { target, focus: passage.direct ?? (passage.forward ? undefined : backTo) }
       } else tween(target, 400)
     } else if (!flight) apply(target)
@@ -2158,14 +1979,20 @@ export function createWorld(
     const id = at(e)
     if (id) travel(id)
   }
+  // With a portrait viewport, a quarter turn brings the long axis across
+  // the narrow edge. Keep an overview framed without undoing a manual zoom.
+  let orbitZoom = 0
   const gesture = worldLook(
     canvas,
     camera,
     controls.target,
     (e) => {
-      if (!outer || locked || flight || !controls.enabled || viewCamera !== lens) return undefined
+      if (!outer || locked || flight || !controls.enabled) return undefined
       previousPoint = null
       const id = e.shiftKey ? at(e) : null
+      const base = chartHome(false)
+      orbitZoom = controls.target.distanceTo(base.target) < .01 && camera.zoom <= base.zoom + .001
+        ? base.zoom : 0
       hover(null)
       return items.find((it) => it.site.id === id)?.root ?? null
     },
@@ -2173,7 +2000,22 @@ export function createWorld(
       if (root) {
         const item = items.find((it) => it.root === root)
         if (item) orientations.set(item.site.id, root.rotation.y)
-      } else controls.update()
+      } else {
+        if (orbitZoom) {
+          const angle = new T.Spherical().setFromVector3(camera.position.clone().sub(controls.target))
+          let zoom = orbitZoom
+          for (const { root } of items) {
+            const p = point.copy(root.position).sub(controls.target).applyAxisAngle(upAxis, -angle.theta)
+            const r = root.scale.x * 5.1
+            const dx = Math.abs(p.x) + r
+            const dy = (Math.abs(p.z) + r) * Math.cos(angle.phi) + .55
+            zoom = Math.min(zoom, (width - 16) / (2 * dx * scale), (height - 92) / (2 * dy * scale))
+          }
+          camera.zoom = Math.max(controls.minZoom, zoom)
+          camera.updateProjectionMatrix()
+        }
+        controls.update()
+      }
       moved()
     },
   )
@@ -2273,10 +2115,6 @@ export function createWorld(
       release(lastShell)
       release(incoming)
       lastShell=incoming=undefined
-      wildlife.dispose()
-      clouds?.dispose()
-      dial.geometry.dispose()
-      dial.material.dispose()
       lib.dispose()
       renderer.dispose()
 

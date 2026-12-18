@@ -1,5 +1,7 @@
 import * as T from 'three'
 
+export const chartPitch = { min: .43, max: .96 }
+
 type Turn = {
   pointer: number
   x: number
@@ -54,10 +56,9 @@ export function worldLook(
     if (turn.island) {
       turn.island.rotation.y = turn.angle + dx * Math.PI * 2
     } else {
-      // Keep the user's panned pivot fixed. The eye travels around it, so
-      // near and far coasts exchange places even across repeated full turns.
+      // Rotate around the panned target; avoid an edge-on view of a flat map.
       const yaw = turn.bearing - dx * Math.PI * 2
-      const pitch = T.MathUtils.clamp(turn.polar - dy * 2.35, 0.25, 1.31)
+      const pitch = T.MathUtils.clamp(turn.polar - dy * 2.35, chartPitch.min, chartPitch.max)
       camera.position.setFromSphericalCoords(turn.radius, pitch, yaw).add(target)
     }
     change(turn.island)
@@ -93,37 +94,4 @@ export function worldLook(
       window.removeEventListener('blur', cancel)
     },
   }
-}
-
-// World-space markings give the eye a fixed reference as the camera orbits.
-export function skyDial() {
-  const points: number[] = []
-  const segment = (a: number, b: number, r: number, s: number) => {
-    points.push(Math.cos(a) * r, -2.8, Math.sin(a) * r, Math.cos(b) * s, -2.8, Math.sin(b) * s)
-  }
-  const unit = Math.PI / 180
-  for (let i = 0; i < 360; i++) {
-    const angle = i * unit
-    for (const radius of [15.8, 16.1, 20.6, 27.5]) {
-      if (radius === 20.6 && i % 90 > 65) continue
-      segment(angle, angle + unit, radius, radius)
-    }
-    if (i % 2 === 0) segment(angle, angle, 16.1, 16.1 + (i % 30 === 0 ? 1 : i % 10 === 0 ? 0.48 : 0.17))
-    if (i % 45 === 0) segment(angle, angle, 19, 28.4)
-  }
-  const geometry = new T.BufferGeometry()
-  geometry.setAttribute('position', new T.Float32BufferAttribute(points, 3))
-  const dial = new T.LineSegments(
-    geometry,
-    new T.LineBasicMaterial({
-      color: 0xffecbf,
-      transparent: true,
-      opacity: 0.39,
-      depthWrite: false,
-      toneMapped: false,
-    }),
-  )
-  dial.layers.set(1)
-  dial.renderOrder = -10
-  return dial
 }

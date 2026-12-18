@@ -387,6 +387,7 @@ function KnowTerraShell() {
   const masteredCount = quizNodes.filter(item => project.progress[item.id]?.mastered).length
   const quizCount = quizNodes.length
   const progressPercent = allNodes.length ? (exploredCount / allNodes.length) * 100 : 0
+  const onMap = Boolean(project.exploration_map && !openEntry)
 
   const mainWorkspace = (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -467,10 +468,10 @@ function KnowTerraShell() {
       </SheetContent>
 
       <main className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background">
-        <header className="terra-world-header dark flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 text-foreground sm:px-4">
+        <header className={`flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 text-foreground sm:px-4 ${onMap ? 'bg-background' : 'terra-world-header dark'}`}>
           <div className="flex min-w-0 items-center gap-2">
             <SheetTrigger asChild>
-              <Button ref={bagTrigger} variant="ghost" size="icon-sm" className="terra-bag-trigger -ml-1"
+              <Button ref={bagTrigger} variant="ghost" size="icon-sm" className={onMap ? '-ml-1 bg-[#245b69] text-white hover:bg-[#174856] hover:text-white dark:hover:bg-[#174856]' : 'terra-bag-trigger -ml-1'}
                 aria-label="打开行囊" title="行囊">
                 <Backpack aria-hidden="true" />
               </Button>
@@ -591,7 +592,7 @@ function KnowTerraShell() {
           <Collapsible className="contents" open={tutorOpen} onOpenChange={changeTutorOpen}>
             <div className="terra-tutor-anchor" data-lesson-open={openEntry ? true : undefined}>
               <CollapsibleTrigger asChild>
-                <Button ref={tutorTrigger} size="icon" className="terra-tutor-trigger" title="AI 助教"
+                <Button ref={tutorTrigger} size="icon" className={onMap ? 'size-12 rounded-full border border-white/75 bg-[#245b69] text-white shadow-md hover:bg-[#174856]' : 'terra-tutor-trigger'} title="AI 助教"
                   aria-label={tutorOpen ? '收起 AI 助教' : '打开 AI 助教'}>
                   <MessageSquare aria-hidden="true" />
                 </Button>

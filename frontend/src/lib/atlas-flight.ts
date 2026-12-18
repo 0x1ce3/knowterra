@@ -27,8 +27,15 @@ export function portalProgress(t:number, entering:boolean, departure:boolean) {
 
 // Web Storage is optional. A malformed pose or a very different viewport
 // must not strand the learner off the map.
-export function viewKey(project:string,map:string,portrait:boolean){
-  return 'kt-view-1:'+JSON.stringify([project,map,portrait])
+// Appending chapters can change the number of coasts in a sector while its
+// map ID stays the same. A bookmark from that layout can crop the new shores.
+export function chartLayout(sites: readonly { id: string; island?: { seed: number; coastSlot?: number } }[]) {
+  if (!sites.some(s => s.island)) return ''
+  return JSON.stringify(sites.map(({id, island}) => [id, island?.seed, island?.coastSlot]))
+}
+export function viewKey(project: string, map: string, portrait: boolean, layout = ''){
+  return layout ? 'kt-chart-1:' + JSON.stringify([project, map, portrait, layout])
+    : 'kt-view-1:' + JSON.stringify([project,map,portrait])
 }
 export function readView(raw:string|null) {
   if(!raw)return

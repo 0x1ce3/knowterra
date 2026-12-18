@@ -3,6 +3,7 @@ import { Scan, ListTree, LocateFixed, Plus, Minus, ChevronRight } from 'lucide-r
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { cn } from '@/lib/utils'
 import { createWorld, type Site } from '@/lib/world-view'
 import { directions } from '@/lib/study-route'
 import { families, states } from '@/lib/crystal-kind'
@@ -35,6 +36,36 @@ const weather = {
   C07: ['#347e94', '#0d3455', '#7bcfc2'],
   C08: ['#544880', '#161838', '#a299d5'],
 }
+
+function IslandCaption({ site, focus, linked }: { site: Site; focus: boolean; linked: boolean }) {
+  const color = site.next ? 'text-[#d86630]' : site.status === 'complete' ? 'text-[#20846d]' : 'text-[#33667b]'
+  return (
+    <>
+      <svg viewBox="0 0 52 45" aria-hidden="true" className={cn(
+        'size-11 overflow-visible group-data-[size=small]:size-6 group-data-[size=tiny]:hidden', color,
+      )}>
+        <ellipse cx="28" cy="41" rx="10" ry="3" fill="#81581e" opacity=".18" />
+        <ellipse cx="24" cy="39.5" rx="5" ry="2" fill="#fffaf0" />
+        <path d="M24 39V4" fill="none" stroke="#37454a" strokeWidth="2.6" strokeLinecap="round" />
+        <path d="M25 6Q32 3 38 6Q44 9 50 7L45 14L50 21Q43 23 37 20Q31 17 25 20Z" fill="currentColor" />
+        <path d="M37 6Q41 8 44 8L40 21L36 19Z" fill="white" opacity=".22" />
+        <path d="M25 6Q31 3 37 6L34 6L25 8Z" fill="white" opacity=".26" />
+        <circle cx="24" cy="3" r="2.3" fill="#37454a" />
+      </svg>
+      <span className="flex max-w-full items-center gap-1 font-semibold tracking-wide group-data-[size=small]:text-xs group-data-[size=tiny]:text-xs">
+        {site.studyStep && <span className="font-mono text-[.8em] text-[#506161]">{String(site.studyStep).padStart(2, '0')}</span>}
+        <span className="truncate">{site.title}</span>
+      </span>
+      <span className="flex max-w-full items-center gap-1.5 text-xs leading-4 font-medium text-[#49565a] tabular-nums group-data-[size=small]:text-[10px] group-data-[size=tiny]:text-[10px]">
+        {site.next && <span className="font-semibold text-[#913b15]">{site.studyStep === 1 ? '起点' : '下一站'}</span>}
+        {linked && <span className="text-[#1a6468]">关联</span>}
+        {focus ? <span className="truncate">{site.countText}</span> : <span>{site.percent}%</span>}
+        {site.weakCount > 0 && <span className="text-[#923d1d]">• {site.weakCount}</span>}
+      </span>
+    </>
+  )
+}
+
 export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   { sites, edges, onOpenSite, projectId, mapId, ground, gains, onUnavailable, located, goal },
   ref,
@@ -53,6 +84,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   const directoryButton = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const {from,next,to} = directions(sites,edges)
+  const chart = sites.some(s => s.island) && sites.every(s => s.terrain)
   const current = sites.find((s) => s.id === focus)
   const output = current?.output
   const orderHint = current?.order && {
@@ -96,7 +128,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   useImperativeHandle(
     ref,
     () => ({
-      prefetchZone(coasts,gates){ engine.current?.prefetchZone(coasts,gates) },
+      prefetchZone(gates) { engine.current?.prefetchZone(gates) },
       changeZone(commit){
         setDirectory(false)
         if(engine.current)engine.current.changeZone(commit)
@@ -184,12 +216,12 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
   )
   return (
     <div
-      className="relative isolate flex min-h-0 flex-1 overflow-hidden text-white"
+      className={cn('relative isolate flex min-h-0 flex-1 overflow-hidden', chart ? 'bg-white text-slate-800' : 'text-white')}
       data-world={mapId.split('::zone:')[0]}
       data-fallback-count={fallback ? sites.length : 0}
-      style={{ background: 'radial-gradient(ellipse at 50% 40%,' + fog + ' 0%, ' + sky + ' 66%,#070f1f)' }}
+      style={chart ? undefined : { background: 'radial-gradient(ellipse at 50% 40%,' + fog + ' 0%, ' + sky + ' 66%,#070f1f)' }}
     >
-      <svg className="pointer-events-none absolute inset-0 size-full" aria-hidden="true">
+      {!chart && <svg className="pointer-events-none absolute inset-0 size-full" aria-hidden="true">
         <defs>
           <pattern id="sky-dust" width="421" height="359" patternUnits="userSpaceOnUse">
             {Array.from({ length: 43 }, (_, i) => (
@@ -205,7 +237,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
           </pattern>
         </defs>
         <rect width="100%" height="100%" fill="url(#sky-dust)" />
-      </svg>
+      </svg>}
       {fallback ? (
         <div className="relative mx-auto flex min-w-0 max-w-lg flex-1 flex-col p-3 sm:pt-[33vh]">
           <p className="mb-2 text-sm" role="status">
@@ -218,7 +250,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
           <div
             ref={host}
             className="absolute inset-0 cursor-grab active:cursor-grabbing"
-            aria-label="知识群岛三维地图"
+            aria-label={chart ? '知识群岛海图' : '知识群岛三维地图'}
           />
           {sites.map((s) => (
             <Button
@@ -254,7 +286,9 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               onPointerLeave={() => highlight(null)}
               onFocus={() => highlight(s.id)}
               onBlur={() => highlight(null)}
-              className="absolute top-0 left-0 h-auto min-h-8 max-w-[calc(100%-12px)] flex-col gap-0.5 rounded-xl border border-sky-100/15 bg-[#081627]/85 px-2 py-1.5 text-xs text-sky-50 shadow-md transition-opacity hover:bg-[#102a43] hover:text-white focus-visible:ring-2 focus-visible:ring-sky-200 data-[status=complete]:border-emerald-300/65 data-[status=active]:border-sky-300/70 data-[next=true]:border-amber-200 data-[next=true]:bg-[#382508]/95 data-[located=true]:ring-2 data-[located=true]:ring-sky-200 data-[located=true]:ring-offset-2 data-[located=true]:ring-offset-sky-950/60"
+              className={s.island
+                ? 'group absolute top-0 left-0 h-24 flex-col gap-1 rounded-xl px-1 py-0 text-[17px] leading-5 text-[#28383d] transition-colors hover:bg-white/65 hover:text-[#183942] focus-visible:bg-white/85 focus-visible:ring-[#317485] has-[>svg]:px-1 data-[size=small]:h-16 data-[size=small]:gap-0 data-[size=tiny]:h-10 data-[size=tiny]:gap-0 data-[size=tiny]:bg-white/85 dark:hover:bg-white/65'
+                : 'absolute top-0 left-0 h-auto min-h-8 max-w-[calc(100%-12px)] flex-col gap-0.5 rounded-xl border border-sky-100/15 bg-[#081627]/85 px-2 py-1.5 text-xs text-sky-50 shadow-md transition-opacity hover:bg-[#102a43] hover:text-white focus-visible:ring-2 focus-visible:ring-sky-200 data-[status=complete]:border-emerald-300/65 data-[status=active]:border-sky-300/70 data-[next=true]:border-amber-200 data-[next=true]:bg-[#382508]/95 data-[located=true]:ring-2 data-[located=true]:ring-sky-200 data-[located=true]:ring-offset-2 data-[located=true]:ring-offset-sky-950/60'}
             >
               {gains?.has(s.id) && (
                 <span
@@ -262,15 +296,11 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                   className="pointer-events-none absolute inset-0 rounded-xl border-2 border-emerald-200 motion-safe:animate-[ping_1.2s_ease-out_2]"
                 />
               )}
+              {s.island ? (
+                <IslandCaption site={s} focus={focus === s.id} linked={!!focus && edges.some(e =>
+                  (e.source === s.id && e.target === focus) || (e.source === focus && e.target === s.id))} />
+              ) : <>
               <span className="flex w-full min-w-0 items-center justify-center gap-1.5">
-                {s.island &&
-                  focus &&
-                  focus !== s.id &&
-                  (edges.some((e) => e.source === s.id && e.target === focus) ? (
-                    <span className="text-amber-200">关联</span>
-                  ) : edges.some((e) => e.source === focus && e.target === s.id) ? (
-                    <span className="text-teal-200">关联</span>
-                  ) : null)}
                 {s.id===located && <LocateFixed className="size-3 shrink-0 text-sky-100" />}
                 {s.next && (
                   <span className="text-amber-200" aria-label="推荐下一站">
@@ -298,6 +328,7 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                   {s.countText}
                 </span>
               )}
+              </>}
             </Button>
           ))}
           {destination && (
@@ -309,20 +340,23 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
             </Button>
           )}
           {next && !directory && !destination && (
-            <nav aria-label="推荐学习路径" className="terra-glass absolute bottom-3 right-3 z-[5] flex h-11 max-w-[calc(100%-12rem)] items-center gap-1 rounded-xl px-2 text-xs text-sky-100 md:left-1/2 md:right-auto md:max-w-[55%] md:-translate-x-1/2">
-              <span className="hidden shrink-0 px-2 text-amber-100 md:block">{next.studyStep===1 ? '从这里开始' : '继续学习'}</span>
+            <nav aria-label="推荐学习路径" className={cn(
+              'absolute right-3 bottom-3 z-[5] flex h-11 max-w-[calc(100%-13.5rem)] max-[399px]:max-w-[calc(100%-12.5rem)] items-center gap-1 rounded-xl px-1.5 text-xs md:left-1/2 md:right-auto md:max-w-[45%] md:-translate-x-1/2',
+              chart ? 'border border-slate-200 bg-white/95 text-slate-700 shadow-md shadow-slate-900/5' : 'terra-glass text-sky-100',
+            )}>
+              <span className={cn('hidden shrink-0 px-2 md:block', !chart && 'text-amber-100')}>{next.studyStep===1 ? '从这里开始' : '继续学习'}</span>
               {from && <>
-                <Button variant="ghost" size="sm" className="hidden min-w-0 max-w-36 text-xs text-emerald-200 md:flex" title={from.title} onClick={()=>select(from.id)}>
+                <Button variant="ghost" size="sm" className={cn('hidden min-w-0 max-w-36 text-xs md:flex', chart ? 'text-teal-800' : 'text-emerald-200')} title={from.title} onClick={()=>select(from.id)}>
                   ✓ <span className="truncate">{from.title}</span>
                 </Button>
                 <ChevronRight className="hidden size-3 shrink-0 md:block" />
               </>}
-              <Button size="sm" className="min-w-0 max-w-48 bg-amber-200 text-xs text-amber-950 hover:bg-amber-100" title={next.title} onClick={()=>select(next.id)}>
-                <span className="shrink-0 md:hidden">{next.studyStep===1 ? '开始' : '下一站'}</span><span className="truncate">{next.title}</span>
+              <Button size="sm" className={cn('min-w-0 max-w-48 text-xs', chart ? 'bg-[#245b69] text-white hover:bg-[#174856]' : 'bg-amber-200 text-amber-950 hover:bg-amber-100')} title={next.title} onClick={()=>select(next.id)}>
+                <span className="shrink-0 max-[359px]:hidden md:hidden">{next.studyStep===1 ? '开始' : '下一站'}</span><span className="truncate">{next.title}</span>
               </Button>
               {next.terrain && goal && goal!==next.title && <>
-                <ChevronRight className="hidden size-3 shrink-0 text-sky-200/60 md:block" />
-                <span className="hidden max-w-40 truncate px-1 text-sky-100 md:block" title={goal}>{goal}</span>
+                <ChevronRight className="hidden size-3 shrink-0 opacity-60 md:block" />
+                <span className="hidden max-w-40 truncate px-1 md:block" title={goal}>{goal}</span>
               </>}
               {to && !next.terrain && <>
                 <ChevronRight className="hidden size-3 shrink-0 md:block" />
@@ -333,7 +367,10 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
               </>}
             </nav>
           )}
-          <div className="terra-glass absolute bottom-3 left-3 z-[5] flex rounded-xl p-1">
+          <Card className={cn(
+            'absolute bottom-3 left-3 z-[5] flex-row gap-0 rounded-xl p-1',
+            chart ? 'border-slate-200 bg-white/95 text-slate-700 shadow-md shadow-slate-900/5' : 'terra-glass text-white',
+          )}>
             {(
               [
                 ['放大视角', Plus, () => engine.current?.zoom(1.25)],
@@ -354,12 +391,12 @@ export default forwardRef<Atlas3DCanvasHandle, Props>(function WorldCanvas(
                 title={name}
                 aria-label={name}
                 onClick={run}
-                className="size-9 hover:bg-white/10 hover:text-white"
+                className={cn('size-9 max-[399px]:size-8', chart ? 'hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-100' : 'hover:bg-white/10 hover:text-white')}
               >
                 <Icon />
               </Button>
             ))}
-          </div>
+          </Card>
           {current?.family && !directory && (output?.length || current.goal) ? (
             <Card className="terra-glass pointer-events-none absolute bottom-16 left-3 z-[5] max-w-[min(80%,25rem)] gap-1 px-3 py-2 text-xs text-sky-50">
               <span className="text-sky-200">{families[current.family]} · {orderHint ??

@@ -4,6 +4,7 @@ import { chooseRealm, themes } from '@/lib/realm-themes'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, Compass, MapPin, Navigation, Route } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
 import { clearance, composeWorld, edition, savedEdition } from '@/lib/world-recipe'
 import { Badge } from '@/components/ui/badge'
@@ -490,9 +491,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   function hintZone(number:number) {
     const area=sheet.zones[number]
     if(!area?.children.length)return
-    const coasts=current===root ? area.children.flatMap(m=>livingIslands.get(m.id) ?? []) : []
-    const gates=island ? [...gatesAt({...current,children:area.children},island).values()] : []
-    atlasRef.current?.prefetchZone?.(coasts,gates)
+    if (island) atlasRef.current?.prefetchZone?.([...gatesAt({...current,children:area.children},island).values()])
   }
   function showZone(number:number) {
     if (!sheet.zones[number] || number===zoneNumber) return
@@ -640,10 +639,13 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const handleOpenSite = useCallback((id: string) => {
     actions.get(id)?.()
   }, [actions])
+  const chart = world && sites3D.some(s => s.island) && sites3D.every(s => s.terrain)
+  const chartBar = chart && !hudExpanded
 
   return (
     <div
-      className="terra-world relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      className={cn('relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden', chart ? 'bg-white text-slate-800' : 'terra-world')}
+      data-chart={chart || undefined}
       data-sectors={sheet.zones.length}
       data-sector={zoneNumber+1}
       data-placed={sites3D.length}
@@ -656,8 +658,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         active={zoneNumber} recommended={recommended} hint={hintZone} visit={showZone} />}
       <Suspense
         fallback={
-          <div className="flex flex-1 items-center justify-center bg-[#060b14] text-sm text-sky-200/80">
-            正在展开 3D 探索星海…
+          <div className={cn('flex flex-1 items-center justify-center text-sm', chart ? 'bg-white text-slate-600' : 'bg-[#060b14] text-sky-200/80')}>
+            正在加载地图…
           </div>
         }
       >
@@ -675,10 +677,17 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
         />
       </Suspense>
 
-      <div className={current===root && sheet.zones.length>1
-        ? 'terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 lg:absolute lg:top-0 lg:left-0 lg:w-[min(46vw,44rem)] lg:p-4'
-        : 'terra-hud pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0 sm:absolute sm:inset-x-0 sm:top-0 sm:p-4'}>
-        <Card className="terra-glass pointer-events-auto dark max-h-[42dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2 text-slate-100 sm:max-h-[66dvh] sm:w-fit sm:max-w-full sm:px-3 sm:py-2">
+      <div className={cn(
+        'pointer-events-none relative z-10 order-first min-w-0 shrink-0 p-2 pb-0',
+        !chartBar && 'terra-hud',
+        current===root && sheet.zones.length>1
+          ? 'lg:absolute lg:top-0 lg:left-0 lg:w-[min(46vw,44rem)] lg:p-4'
+          : 'sm:absolute sm:inset-x-0 sm:top-0 sm:p-4',
+      )}>
+        <Card data-map-hud className={cn(
+          'pointer-events-auto max-h-[42dvh] w-full min-w-0 gap-2 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl p-2 sm:max-h-[66dvh] sm:w-fit sm:max-w-full sm:px-3 sm:py-2',
+          chartBar ? 'border-slate-200 bg-white/95 text-slate-700 shadow-md shadow-slate-900/5' : 'terra-glass dark text-slate-100',
+        )}>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <nav className={path.length>1 ? "flex min-w-0 basis-full items-center gap-0.5 sm:flex-1" : "flex min-w-0 flex-1 items-center gap-0.5"} aria-label="地图层级">
               {path.length > 1 && <Button size="icon-sm" variant="ghost" className="size-7 shrink-0" aria-label="返回上层地图"
@@ -687,7 +696,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                 {path.map((map, index) => (
                   <Fragment key={map.id}>
                   {index>0 && <ChevronRight aria-hidden className="size-3 shrink-0 text-sky-200/55" />}
-                  <Button variant="ghost" size="sm" className="h-7 max-w-[min(10rem,100%)] shrink-0 justify-start px-1.5 text-xs"
+                  <Button variant="ghost" size="sm" className={cn('h-7 max-w-[min(10rem,100%)] shrink-0 justify-start px-1.5 text-xs', chartBar && 'bg-[#ecf4f5] text-[#245b69] hover:bg-[#e2eff1] hover:text-[#183942] dark:hover:bg-[#e2eff1]')}
                     title={map.title} aria-current={map.id === current.id ? 'page' : undefined}
                     onClick={() => navigateToPath(path.slice(0, index + 1))}><span className="truncate">{map.title}</span></Button>
                   </Fragment>
@@ -696,16 +705,16 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
             </nav>
 
             <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] tabular-nums sm:border-l sm:border-sky-200/15 sm:pl-2">
-              <span className="text-sky-200" title="已探索进度">探索 {metrics.percent}%</span>
-              <span className="text-emerald-300" title="已掌握进度">掌握 {metrics.masteredPercent}%</span>
-              {metrics.weakCount > 0 && <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200">薄弱 {metrics.weakCount}</span>}
-              <Journey index={index} entries={entries} route={route} project={project}
+              <span className={chartBar ? 'text-slate-700' : 'text-sky-200'} title="已探索进度">探索 {metrics.percent}%</span>
+              <span className={chartBar ? 'text-emerald-800' : 'text-emerald-300'} title="已掌握进度">掌握 {metrics.masteredPercent}%</span>
+              {metrics.weakCount > 0 && <Badge variant="secondary" className={cn('bg-amber-500/20 px-1.5 py-0.5 text-[10px]', chartBar ? 'text-amber-900' : 'text-amber-200')}>薄弱 {metrics.weakCount}</Badge>}
+              <Journey chartBar={chartBar} index={index} entries={entries} route={route} project={project}
                 weakCounts={weakCounts} goTo={goTo} />
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-6 gap-1 px-1.5 text-[11px] text-slate-300 hover:text-white"
+                className={cn('h-6 gap-1 px-1.5 text-[11px]', chartBar ? 'text-slate-700 hover:text-slate-900 dark:hover:bg-slate-100' : 'text-slate-300 hover:text-white')}
                 aria-expanded={hudExpanded}
                 onClick={() => setHudExpanded(open => !open)}
               >
@@ -1005,10 +1014,10 @@ function ArchipelagoNav({ zones, active, recommended, visit, hint }: {
   return (
     <nav aria-label="群岛航线"
       className="relative z-[8] mx-2 mt-1.5 min-w-0 shrink-0 lg:absolute lg:top-4 lg:right-4 lg:m-0 lg:w-[min(52vw,39rem)]">
-      <Card className="terra-glass dark flex-row items-center gap-1 rounded-2xl p-1 text-sky-50">
+      <Card className="flex-row items-center gap-1 rounded-2xl border-slate-200 bg-white/95 p-1 text-slate-700 shadow-md shadow-slate-900/5">
         <Button size="icon-sm" variant="ghost" aria-label="上一分区" disabled={!active}
           onPointerEnter={() => hint(active-1)} onFocus={() => hint(active-1)} onClick={() => visit(active-1)}
-          className="rounded-full text-sky-100 enabled:hover:bg-sky-200/15"><ArrowLeft /></Button>
+          className="rounded-full text-slate-600 enabled:hover:bg-slate-100 enabled:hover:text-slate-900"><ArrowLeft /></Button>
         <div ref={rail} className="terra-breadcrumb relative flex min-w-0 flex-1 gap-1 overflow-x-auto">
           {zones.map(({children, leaves}, i) => {
             const current = active === i
@@ -1018,15 +1027,15 @@ function ArchipelagoNav({ zones, active, recommended, visit, hint }: {
               <Button key={i} variant="ghost" aria-current={current ? 'location' : undefined}
                 title={names} onPointerEnter={() => !current && hint(i)} onFocus={() => !current && hint(i)}
                 onClick={() => visit(i)} aria-label={label+' '+(i+1)+'，'+names}
-                className="h-auto min-h-14 min-w-0 basis-[calc(50%-0.125rem)] flex-col items-start gap-0.5 rounded-xl border border-sky-200/15 bg-sky-950/60 px-2 py-1.5 text-left text-sky-50 hover:border-sky-100/60 hover:bg-sky-800/60 hover:text-white aria-[current=location]:border-cyan-200/70 aria-[current=location]:bg-cyan-800/60 focus-visible:ring-inset sm:px-3">
+                className="h-auto min-h-14 min-w-0 basis-[calc(50%-0.125rem)] flex-col items-start gap-0.5 rounded-xl border border-transparent px-2 py-1.5 text-left text-slate-700 hover:bg-slate-100 hover:text-slate-950 aria-[current=location]:border-[#b6d5da] aria-[current=location]:bg-[#edf6f6] dark:hover:bg-slate-100 focus-visible:ring-inset sm:px-3">
                 <span className="flex w-full items-center gap-1.5 text-xs font-semibold tracking-wide sm:text-sm">
-                  {current ? <MapPin className="size-3.5 text-cyan-200" /> : <Navigation className="size-3.5 text-amber-200" />}
+                  {current ? <MapPin className="size-3.5 text-[#245b69]" /> : <Navigation className="size-3.5 text-slate-500" />}
                   {label} {i+1}
-                  <span className={current ? 'ml-auto text-[11px] text-cyan-100' : 'ml-auto text-[11px] text-amber-100'}>
+                  <span className={current ? 'ml-auto text-[11px] text-[#245b69]' : 'ml-auto text-[11px] text-slate-600'}>
                     {current ? '当前' : recommended===i ? '推荐前往' : '前往'}
                   </span>
                 </span>
-                <span className="line-clamp-2 w-full text-[11px] leading-4 whitespace-normal text-sky-50/90 sm:text-xs">
+                <span className="line-clamp-2 w-full text-[11px] leading-4 whitespace-normal text-slate-600 sm:text-xs">
                   {children.length ? children.map((m, j) => <Fragment key={m.id}>
                     {j > 0 && ' · '}<span className="inline-block max-w-full truncate align-bottom">{m.title}</span>
                   </Fragment>) : names}
@@ -1037,7 +1046,7 @@ function ArchipelagoNav({ zones, active, recommended, visit, hint }: {
         </div>
         <Button size="icon-sm" variant="ghost" aria-label="下一分区" disabled={active===zones.length-1}
           onPointerEnter={() => hint(active+1)} onFocus={() => hint(active+1)} onClick={() => visit(active+1)}
-          className="rounded-full text-sky-100 enabled:hover:bg-sky-200/15"><ArrowRight /></Button>
+          className="rounded-full text-slate-600 enabled:hover:bg-slate-100 enabled:hover:text-slate-900"><ArrowRight /></Button>
         <span className="sr-only" aria-live="polite">当前第 {active+1} 组，共 {zones.length} 组</span>
       </Card>
     </nav>

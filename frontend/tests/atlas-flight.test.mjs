@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bearing, magnification, flightStep, portalProgress, viewKey, readView } from '../src/lib/atlas-flight.ts'
+import { bearing, magnification, flightStep, portalProgress, viewKey, readView, chartLayout } from '../src/lib/atlas-flight.ts'
 
 test('crossing north takes the short arc in both directions', () => {
   assert.equal(bearing(Math.PI-.1, -Math.PI+.1, .5), Math.PI)
@@ -39,4 +39,14 @@ test('camera bookmarks isolate courses, maps and mobile; corrupted values ignore
   assert.deepEqual(readView(JSON.stringify(valid)),valid)
   for(const raw of ['bad','{}','[]','[0,0,0,0,0,0,1]','[0,0,0,1,3,9,-2]','[1,1,1,1,3,8,1e400]'])
     assert.equal(readView(raw),undefined)
+})
+
+test('chart bookmarks follow the actual islands, independent of learning progress', () => {
+  const islands = ['a', 'b', 'c'].map((id, coastSlot) => ({id, island:{seed:5, coastSlot}}))
+  const key = sites => viewKey('course', 'root', false, chartLayout(sites))
+  assert.equal(key(islands), key(islands.map(s => ({...s, percent: 50}))))
+  assert.notEqual(key(islands), key(islands.slice(0, 2)))
+  assert.notEqual(key(islands), key(islands.map(s => ({...s, island:{...s.island,seed:33}}))))
+  assert.notEqual(key(islands), viewKey('course', 'root', false))
+  assert.equal(key([{id:'lesson'}]), viewKey('course', 'root', false))
 })
