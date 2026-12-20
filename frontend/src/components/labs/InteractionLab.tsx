@@ -73,6 +73,15 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
   function act(action: Parameters<typeof updateAttempt>[2]) {
     remember({ ...session, [practice ? 'extra' : 'main']: updateAttempt(lab, attempt, action) })
     question.current?.focus({ preventScroll: true })
+    // Updating a reading can insert the entire derivation above the question.
+    // Keep feedback within reach without moving the world behind the reader.
+    requestAnimationFrame(() => {
+      const target = question.current
+      const reader = target?.closest('[data-lesson-scroll]')
+      if (!target || !reader) return
+      const bounds = reader.getBoundingClientRect(), box = target.getBoundingClientRect()
+      if (box.top < bounds.top || box.bottom > bounds.bottom - 96) reader.scrollTop += box.top - bounds.top - 18
+    })
   }
 
   function switchTask() {
@@ -87,7 +96,7 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
         <Button type="button" size="sm" variant="outline" onClick={switchTask}>回看原题</Button>
       </div>}
       <div className="grid min-w-0 items-start gap-4 @[43rem]/task:grid-cols-[minmax(0,1.06fr)_minmax(0,1fr)] @[43rem]/task:gap-6">
-        <div className="min-w-0 space-y-3" aria-label="实验操作" role="group">
+        <div className="min-w-0 space-y-3 @[43rem]/task:sticky @[43rem]/task:top-4" aria-label="实验操作" role="group">
           <p className="text-[15px] leading-7">{lab.goal}</p>
           <div className="grid min-w-0 gap-3">
             {sources.map((source, index) => (
@@ -247,7 +256,8 @@ function RangeExplorer({ activity, index, setIndex }: { activity: RangeActivity;
           <dd className="text-base font-semibold text-primary">{output} {output_unit}</dd>
         </div>
       </dl>
-      <LabSlider label={input_label} min={0} max={values.length - 1} step={1} value={index} onChange={setIndex} />
+      <LabSlider label={input_label} min={0} max={values.length - 1} step={1} value={index}
+        valueText={`${input_label} ${input} ${input_unit}，${output_label} ${output} ${output_unit}`} onChange={setIndex} />
       <div className="flex flex-wrap gap-2">
         <StudyButton type="button" size="sm" variant="outline" disabled={index === 0}
           onClick={() => setIndex(index - 1)}>前一格</StudyButton>

@@ -343,7 +343,7 @@ export function BinaryTraversal({ block, onTraversal, codeText, firstLine, entry
             !awaiting && !height && !rebuilt && '当前输出 ' + (frame.output.join(' ') || '空'),
           ].filter(Boolean).join('，')} />
           <StepControls key={order+String(swapped)+JSON.stringify(submitted)} playback step={activeIndex} length={frames.length}
-            onChange={move} nextDisabled={awaiting} lastReachable={checkpoint >= 0 && answer === null ? checkpoint : undefined} />
+            onChange={move} nextDisabled={awaiting} waitingForAnswer={awaiting} lastReachable={checkpoint >= 0 && answer === null ? checkpoint : undefined} />
         </div>
       </div>
       </div>

@@ -1,6 +1,6 @@
 import { useReadingState } from '@/components/ReadingMemory'
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { StudyButton as Button } from '@/components/StudyGlass'
 import { LabSlider } from './LabSlider'
@@ -11,11 +11,14 @@ interface StepControlsProps {
   onChange: (step: number) => void
   nextDisabled?: boolean
   lastReachable?: number
+  waitingForAnswer?: boolean
   onReset?: () => void
   playback?: boolean
 }
 
-export function StepControls({ step, length, onChange, nextDisabled, lastReachable, onReset, playback }: StepControlsProps) {
+export function StepControls({ step, length, onChange, nextDisabled, lastReachable, waitingForAnswer, onReset, playback }: StepControlsProps) {
+  const gateId = useId()
+  const gate = lastReachable !== undefined && (lastReachable < length - 1 || nextDisabled && waitingForAnswer)
   const root = useRef<HTMLDivElement>(null)
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useReadingState('StepControls.speed', 1)
@@ -62,7 +65,8 @@ export function StepControls({ step, length, onChange, nextDisabled, lastReachab
         <RotateCcw className="size-3.5" />
       </Button>
       <div className="study-scrubber min-w-0 flex-1">
-        <LabSlider label="演示进度" min={0} max={length - 1} step={1} value={step}
+        <LabSlider label="演示进度" describedBy={gate ? gateId : undefined}
+          valueText={`第 ${step + 1} 步，共 ${length} 步`} min={0} max={length - 1} step={1} value={step}
           onChange={value => seek(Math.min(value, lastReachable ?? length - 1))} />
       </div>
       <Badge variant="secondary" className="ml-auto min-w-12 justify-center font-mono text-xs tabular-nums">
@@ -90,6 +94,9 @@ export function StepControls({ step, length, onChange, nextDisabled, lastReachab
           <ChevronRight className="size-3.5" />
         </Button>
       </div>
+      {gate && <p id={gateId} role="status" className="w-full px-1 text-xs leading-5 text-muted-foreground">
+        {step === lastReachable ? '已停在预测点，完成上方判断后继续。' : `第 ${lastReachable + 1} 步有预测，播放和拖动都会停在那里。`}
+      </p>}
     </div>
   )
 }

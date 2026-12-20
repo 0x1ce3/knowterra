@@ -168,7 +168,7 @@ function FrameLab({ lab }: { lab: LegacyLabBlock }) {
               checkpoint && wrong !== null && '我选了「' + checkpoint.options[wrong] + '」',
             ].filter(Boolean).join('，')} />
             <StepControls playback step={step} length={frames.length} onChange={goTo} onReset={reset}
-              lastReachable={lastReachable} nextDisabled={!canAdvance} />
+              lastReachable={lastReachable} waitingForAnswer={!answered} nextDisabled={!canAdvance} />
           </div>
         </div>
       </CardContent>

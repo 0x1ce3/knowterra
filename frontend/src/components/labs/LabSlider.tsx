@@ -6,13 +6,14 @@ import { PRESS, pressedLens, saturate, stepSpring } from '../../../prototypes/V4
 import type { GlassViewSpec, GlassViewHandle } from '../../../prototypes/V4.7-实验交互/src/components/liquid-glass/controls/glass/runtime'
 
 type Props = {
+  valueText?: string; describedBy?: string
   label: string; value: number; min: number; max: number; step: number
   onChange: (value: number) => void
 }
 
 // Radix owns all input and focus. Only the optics use the shared WebGL2
 // renderer. An unavailable GPU leaves a real Shadcn slider.
-export function LabSlider({ label, value, min, max, step, onChange }: Props) {
+export function LabSlider({ label, valueText, describedBy, value, min, max, step, onChange }: Props) {
   const [ready, setReady] = useState(false)
   const [pressed, setPressed] = useState(false)
   const [host, size] = useElementSize<HTMLDivElement>()
@@ -25,7 +26,7 @@ export function LabSlider({ label, value, min, max, step, onChange }: Props) {
   }, [pressed])
   return <div ref={host} data-lab-slider="" data-pressed={pressed || undefined}
     className="relative mx-2 min-w-0 rounded-full has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
-    <Slider min={min} max={max} step={step} value={[value]} aria-label={label}
+    <Slider min={min} max={max} step={step} value={[value]} aria-label={label} aria-valuetext={valueText} aria-describedby={describedBy}
       className={'h-10 cursor-grab active:cursor-grabbing ' + (ready ? 'opacity-0' : '')}
       onValueChange={([next]) => onChange(next)}
       onPointerDown={e => {
