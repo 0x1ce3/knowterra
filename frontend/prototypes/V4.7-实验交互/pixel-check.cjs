@@ -3,15 +3,18 @@
 // the fallback could show even if a ready attribute happened to survive.
 const {chromium}=require('./browser.cjs')
 const fs=require('fs'),assert=require('assert/strict'),{pathToFileURL}=require('url')
+const file=pathToFileURL(process.cwd()+'/知洲 · 山海行纪.html')
+const sha256=require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 ;(async()=>{
  const b=await chromium.launch({channel:'msedge',args:['--enable-gpu']})
  const results=[]
  try{
- for(const variant of ['original']){
+ for(const variant of ['original','adapted']){
    const p=await b.newPage({viewport:{width:1440,height:900},offline:true})
    p.on('pageerror',e=>{console.error(e);process.exitCode=1})
-   await p.goto(pathToFileURL(process.cwd()+'/知洲 · 山海行纪.html').href+'?style='+variant)
+   await p.goto(file.href+'?style='+variant)
    await p.waitForFunction(()=>window.mapStats?.().frame>5,null,{timeout:60000})
+   assert.equal(await p.locator('html').getAttribute('data-glass'),variant)
    const wait=t=>p.waitForTimeout(t)
    await wait(650)
    await p.evaluate(()=>{
@@ -59,10 +62,22 @@ const fs=require('fs'),assert=require('assert/strict'),{pathToFileURL}=require('
    await run('read',()=>p.getByText('标记已读',{exact:true}).click())
    await run('lens',()=>p.getByTitle('地图放大镜 · L').click())
    await run('other',async()=>{for(let n=0;n<5;n++){await p.keyboard.press('l');await wait(95)}})
+   // With no more environment frames a late hover/lens repaint still
+   // needs a valid map. Exercise this separately from tracking motion.
+   await p.emulateMedia({reducedMotion:'reduce'})
+   await wait(220)
+   const stopped=await p.evaluate(()=>mapStats().frame)
+   await run('lens',async()=>{
+     await p.keyboard.press('l');await wait(180)
+     await p.keyboard.press('ArrowRight');await wait(200)
+     await p.keyboard.press('Escape')
+   })
+   assert.equal(await p.evaluate(()=>mapStats().frame),stopped)
+   await p.emulateMedia({reducedMotion:'no-preference'})
    await run('zoom',async()=>{for(let n=0;n<4;n++){await p.getByTitle(n%2?'放大':'缩小',{exact:true}).click();await wait(180)}},1250)
    const out=await p.evaluate(()=>window.report)
    console.log(variant,out)
-   results.push({variant,...out});await p.close()
+   results.push({variant,sha256,...out});await p.close()
  }
  fs.writeFileSync('screens/pixels.json',JSON.stringify(results,null,2))
  for(const run of results){assert(run.frames>50&&run.canvases>run.frames*3);assert.equal(run.empty,0);assert(run.steadyDelta<6)}

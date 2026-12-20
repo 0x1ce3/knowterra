@@ -9,15 +9,15 @@ const report={dpr,sha256:createHash('sha256').update(fs.readFileSync(file)).dige
   phases:[],errors:[],viewport:mobile?{width:390,height:844}:{width:1440,height:900}}
 function install(){
   const draw=CanvasRenderingContext2D.prototype.drawImage
-  const records=new WeakMap(), reads=new Map()
+  const records=new WeakMap(),reads=new Map()
   CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
     const value=draw.call(this,source,...args)
     if(!window.mapStats)return value
+    const frame=mapStats().frame
     if(source.matches?.('[data-atlas-source]')){
-      const frame=mapStats().frame
       reads.set(frame,(reads.get(frame)||0)+1)
     }else if(this.canvas.parentElement?.hasAttribute('data-glass-host')){
-      records.set(this.canvas,mapStats().frame)
+      records.set(this.canvas,frame)
     }
     return value
   }
@@ -66,6 +66,8 @@ function install(){
    await p.addInitScript(install)
    await p.goto(pathToFileURL(file).href)
    await p.waitForSelector(mobile?'.strip-card[data-glass-ready]':'.directory[data-glass-ready]')
+   report.preserved=await p.evaluate(()=>document.querySelector('.map-canvas').getContext('webgl2').getContextAttributes().preserveDrawingBuffer)
+   assert.equal(report.preserved,true)
    const phase=async(label,fn)=>{
      await p.waitForTimeout(550)
      await p.evaluate(l=>beginSync(l),label)
@@ -107,6 +109,47 @@ function install(){
    await phase('pan',()=>drag('left'))
    await p.mouse.up({button:'left'})
    await phase('zoom',async()=>{await p.mouse.wheel(0,-330);await p.waitForTimeout(950)})
+   // Cross the copy budget in both directions with the same WebGL context.
+   // On the dark map, check what the student sees immediately on release,
+   // even if the last input and the end event arrive between two RAFs.
+   await p.emulateMedia({reducedMotion:'reduce'})
+   await p.locator('.theme-toggle').evaluate(el=>el.click())
+   await p.waitForFunction(()=>mapStats().dusk===1)
+   await p.evaluate(()=>{window.syncMap=document.querySelector('.map-canvas')})
+   const size=dpr===1?{width:1984,height:1120}:{width:1120,height:720}
+   await p.setViewportSize(size)
+   await p.waitForFunction(({width,height})=>syncMap.width===width*devicePixelRatio &&
+     syncMap.height===height*devicePixelRatio,size)
+   await phase('resized-dark',()=>drag())
+   await p.mouse.up({button:'right'})
+   await p.setViewportSize(report.viewport)
+   await p.waitForTimeout(450)
+   report.ends=[]
+   for(const end of ['pointerup','pointercancel','lostpointercapture']){
+     await p.evaluate(()=>{
+       syncMap.addEventListener('pointerdown',e=>{window.syncId=e.pointerId},{once:true})
+     })
+     await p.mouse.move(520,370)
+     await p.mouse.down({button:'right'})
+     const released=await p.evaluate(async end=>{
+       const canvas=document.querySelector('.map-canvas')
+       const before=mapStats()
+       // Force a pending delta; the normal pointerup paths in the timing and
+       // motion checks use trusted input and need not race the last move.
+       const init={bubbles:true,pointerId:window.syncId,pointerType:'mouse',clientX:552,clientY:370}
+       canvas.dispatchEvent(new PointerEvent('pointermove',{...init,buttons:2}))
+       canvas.dispatchEvent(new PointerEvent(end,{...init,button:2}))
+       const after=mapStats()
+       await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))
+       const gl=canvas.getContext('webgl2')
+       return {end,same:canvas===window.syncMap,preserved:gl.getContextAttributes().preserveDrawingBuffer,
+         delta:after.a-before.a,frames:after.frame-before.frame,drift:mapStats().a-after.a}
+     },end)
+     await p.mouse.up({button:'right'})
+     report.ends.push(released)
+     assert(released.same && released.preserved===report.preserved && released.frames===1)
+     assert(Math.abs(released.delta-32*.005)<1e-6 && released.drift===0)
+   }
    }
    const expect=mobile?['strip-card','head-tools','map-tools','pin']:['directory','inspector','reader','pin','head-tools','map-tools']
    for(const name of expect)assert(report.phases.some(s=>s.hosts[name]?.total>3),'not exercised '+name)

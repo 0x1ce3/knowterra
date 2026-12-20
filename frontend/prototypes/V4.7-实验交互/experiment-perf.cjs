@@ -4,12 +4,14 @@
 const {chromium}=require('./browser.cjs')
 const assert=require('node:assert/strict')
 const fs=require('node:fs')
-const file=require('node:url').pathToFileURL(process.cwd()+'/知洲 · 山海行纪.html')
+const base=process.argv.includes('--base'), repeat=process.argv.includes('--repeat')
+const file=require('node:url').pathToFileURL(process.cwd()+(base?'/screens/aa7e01c.html':'/知洲 · 山海行纪.html'))
 const viewport={width:1440,height:900}
 ;(async()=>{
   const browser=await chromium.launch({channel:'msedge',args:['--enable-gpu']})
   const errors=[]
-  const report={browser:browser.version(),viewport,rounds:[],errors}
+  const sha256=require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  const report={browser:browser.version(),sha256,viewport,rounds:[],errors}
   try{
     const p=await browser.newPage({viewport,deviceScaleFactor:1,offline:true,reducedMotion:'no-preference'})
     p.on('pageerror',e=>errors.push(e.message))
@@ -104,7 +106,7 @@ const viewport={width:1440,height:900}
     assert.deepEqual(errors,[])
     console.log('PASS normal motion, five round trips and flight interruption',JSON.stringify(report))
   }finally{
-    fs.writeFileSync('screens/experiment-perf.json',JSON.stringify(report,null,2))
+    fs.writeFileSync('screens/experiment-perf'+(base?'-base':repeat?'-repeat':'')+'.json',JSON.stringify(report,null,2))
     await browser.close()
   }
 })().catch(err=>{console.error(err);process.exitCode=1})

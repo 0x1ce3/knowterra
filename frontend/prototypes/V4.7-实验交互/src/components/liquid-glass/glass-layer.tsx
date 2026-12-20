@@ -1013,7 +1013,7 @@ export function GlassLayer({
             height: sh,
             live,
             paint: (around, reach) => {
-              const r = host.getBoundingClientRect()
+              const r = atlas ? rect : host.getBoundingClientRect()
               const box = { left: r.left + (r.width - w) / 2 - padX, top: r.top + (r.height - h) / 2 - padTop, width: w + 2 * padX + spare, height: h + padTop + padBottom }
               if (atlas && atlas.isConnected) {
                 around.drawImage(atlas, -box.left, -box.top, atlas.clientWidth, atlas.clientHeight)
@@ -1035,7 +1035,7 @@ export function GlassLayer({
                   back.fillStyle = fill
                   back.fillRect(-padX, -padTop, w + 2 * padX + spare, h + padTop + padBottom)
                   const root = (backdrop ? host.closest(backdrop) : null) ?? document.body
-                  const r = host.getBoundingClientRect()
+                  const r = atlas ? rect : host.getBoundingClientRect()
                   const lx = r.left + (r.width - w) / 2
                   const ly = r.top + (r.height - h) / 2
                   if (atlas && atlas.isConnected) {

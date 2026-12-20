@@ -1764,14 +1764,14 @@ function createEngine(): GlassEngine | null {
     return tex
   }
   /** A picture on the GPU, and the size its storage was made for (0 = none yet). */
-  type Picture = { tex: WebGLTexture | null; w: number; h: number }
+  type Picture = { tex: WebGLTexture | null; w: number; h: number; maxLod?: number }
   /** A part of a picture, in its px, the top row first. */
   type Part = { x: number; y: number; w: number; h: number }
   /** The part to upload, copied out of its canvas pixel for pixel (see `upload`). */
   const strip = layer()
   /** Binds a picture on the texture unit that is active, with storage for this size: true when that storage is new (and empty). */
-  const room = (to: Picture, w: number, h: number, mipmapped: boolean) => {
-    if (to.tex && to.w === w && to.h === h) {
+  const room = (to: Picture, w: number, h: number, mipmapped: boolean, maxLod?: number) => {
+    if (to.tex && to.w === w && to.h === h && to.maxLod === maxLod) {
       gl.bindTexture(gl.TEXTURE_2D, to.tex)
       return false
     }
@@ -1779,7 +1779,11 @@ function createEngine(): GlassEngine | null {
     to.tex = gl.createTexture()
     gl.bindTexture(gl.TEXTURE_2D, to.tex)
     filters(mipmapped)
-    gl.texStorage2D(gl.TEXTURE_2D, mipmapped ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1, gl.RGBA8, w, h)
+    const full = Math.floor(Math.log2(Math.max(w, h)))
+    const last = mipmapped ? Math.min(full, maxLod ?? full) : 0
+    if (last < full) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, last)
+    gl.texStorage2D(gl.TEXTURE_2D, last + 1, gl.RGBA8, w, h)
+    to.maxLod = maxLod
     to.w = w
     to.h = h
     return true
@@ -1794,10 +1798,10 @@ function createEngine(): GlassEngine | null {
    * that one is uploaded: browsers do not agree on which part of a canvas a sub-rectangle upload
    * takes once it is flipped, as these are.)
    */
-  const upload = (to: Picture, from: HTMLCanvasElement, mipmapped: boolean, part?: Part | null): Part | null => {
+  const upload = (to: Picture, from: HTMLCanvasElement, mipmapped: boolean, part?: Part | null, maxLod?: number): Part | null => {
     const w = from.width
     const h = from.height
-    if (room(to, w, h, mipmapped)) part = null
+    if (room(to, w, h, mipmapped, maxLod)) part = null
     if (part && strip.ctx) {
       // The canvas it is copied into only grows (a canvas given a new size is made anew): a part
       // smaller than it is widened to its size, more of the picture and never less.
@@ -2731,13 +2735,27 @@ function createEngine(): GlassEngine | null {
     // A painter that takes only `back` has no front layer: none is cleared or uploaded.
     const fronted = !!r && r.paint.length > 1
     const skip = backSkipOf(m, dpr)
+    // Both frosted() and frostedRadial() use an explicit LOD. Bound sigma
+    // over the whole rim and keep both trilinear neighbours, including the
+    // sharp refraction pass. Merged lenses can change scale in the shader.
+    const near = v.button === true && COHESION.on ? nears.get(v) : undefined
+    const simple = v.atlasSurface && r && !r.bezel && !m.blob && !near?.length &&
+      !m.droplet && !m.droplets?.length
+    let maxLod: number | undefined
+    if (simple) {
+      const sigma = Math.max(0, r.blur ?? 0) * Math.max(1, m.tune?.frostEdge ?? 1) * dpr
+      const sharp = Math.log2(Math.max(unit * dpr / 2.27, .001)) +
+        Math.max(0, r.blurCenter ?? 0, r.blurEdge ?? 0)
+      maxLod = Math.max(1, Math.ceil(Math.max(Math.log2(sigma * .8) - .5, sharp) - skip + .0001))
+    }
     /** What of the page's picture the glass reads (`refraction.part`): null = all of it. */
     const part = r?.part ? partOf(v, m, dpr, devW, devH, skip) : null
     if (r) {
       p = painted.get(v)
       if (!p) painted.set(v, (p = { back: { tex: null, w: 0, h: 0 }, front: { tex: null, w: 0, h: 0 }, w: 0, h: 0, skip: 0, at: 0, held: null, near: -Infinity }))
       const now = performance.now()
-      const sized = p.w === devW && p.h === devH && p.skip === skip
+      const sized = p.w === devW && p.h === devH && p.skip === skip && p.back.maxLod === maxLod
+      if (!sized) v.invalidateAtlas?.()
       // (A texture that holds only a part of the picture is painted again once the glass reads past it.)
       const held = holds(p.held, part)
       if (pointer.active && Math.abs(pointer.x - m.screenX) <= m.width / 2 + POINTER_NEAR.reach && Math.abs(pointer.y - m.screenY) <= m.height / 2 + POINTER_NEAR.reach) p.near = now
@@ -3055,7 +3073,6 @@ function createEngine(): GlassEngine | null {
     if (light) set('uLight', light[0] / unit, light[1] / unit, light[2] / unit, light[3])
     else set('uLight', 0, 0, 1, 0)
     // The glass it melts into (COHESION), as its shader takes them (see uNear in FRAGMENT).
-    const near = v.button === true && COHESION.on ? nears.get(v) : undefined
     const count = near ? Math.min(NEAR, near.length / NEAR_VALUES) : 0
     set('uNearCount', count)
     if (count) set('uNearFade', Math.max(0.01, COHESION.lightFade))
@@ -3088,7 +3105,7 @@ function createEngine(): GlassEngine | null {
     // What lies beneath, what rides on top and what surrounds the glass: the pictures taken on
     // this frame are uploaded, the others are the ones this view already has.
     gl.activeTexture(gl.TEXTURE0)
-    if (p && layers) p.held = upload(p.back, layers.back.canvas, true, part)
+    if (p && layers) p.held = upload(p.back, layers.back.canvas, true, part, maxLod)
     else gl.bindTexture(gl.TEXTURE_2D, p?.back.tex ?? blank.back)
     gl.activeTexture(gl.TEXTURE1)
     if (p && layers?.front && fronted) upload(p.front, layers.front.canvas, false)
@@ -3102,7 +3119,12 @@ function createEngine(): GlassEngine | null {
       upload(picture.next, around.canvas, true)
     } else if (picture) {
       gl.activeTexture(picture.since ? gl.TEXTURE5 : gl.TEXTURE2)
-      upload(picture.since ? picture.next : picture.pic, around.canvas, true)
+      // The unmixed atlas rim samples around() only at uSoft * uAroundScale.
+      // Neighbour blends and cross-fades still get the entire chain.
+      const rimLod = simple && !picture.since
+        ? Math.max(1, Math.ceil(Math.log2(Math.max(1, MIRROR.soft * reached * AROUND_SCALE)) + .0001))
+        : undefined
+      upload(picture.since ? picture.next : picture.pic, around.canvas, true, null, rimLod)
     }
     if (seen?.since) {
       if (share >= 1) settle(seen)
@@ -3659,7 +3681,9 @@ function createEngine(): GlassEngine | null {
       if (dead) return
       let needed = false
       for (const v of views) {
-        if (!v.atlasSurface || !(v.visible || v.projectedMarker)) continue
+        // Projection is synchronous. IntersectionObserver can still describe the
+        // previous pose, so use the same visibility test as the draw loop.
+        if (!v.atlasSurface || !(v.projectedMarker ? v.projectedMarker.style.visibility === 'visible' : v.visible)) continue
         needed = true
         v.around = undefined
         v.invalidateAtlas?.()

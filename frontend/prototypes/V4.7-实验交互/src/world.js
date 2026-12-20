@@ -53,7 +53,7 @@ export function world(canvas,night=false){
  }
  const updateVisibility=prepareVisibility(scene)
  const home={x:0,y:-1.45,h:2.4,a:-.092,e:.757,z:1}
- const v={...home},goal={...v}
+ const v={...home},goal={...v},rendered={...v}
  let rail=0,railGoal=0,withIndex=false,w,h,dirty=true,last=-1,travel=null,pose=null,base,prevTime=performance.now()
  const reduced=matchMedia('(prefers-reduced-motion: reduce)')
  let paused=false, pending=0
@@ -196,7 +196,20 @@ export function world(canvas,night=false){
  }
  // Own the animation clock while navigating. Queue the world first so a
  // spring already in flight can be folded into this same presentation.
- function draw(t){
+ function present(t,changed){
+   renderer.render(scene,camera)
+   Object.assign(rendered,v)
+   if(changed){
+     setGlassSceneStamp(renderer.info.render.frame)
+     getGlassEngine()?.presentAtlas(t)
+   }
+ }
+ // Under load Edge sometimes hands out several overdue callbacks
+ // 1–4 ms apart after a long wait. Avoid reloading every glass texture in
+ // that burst. Never defer twice, never defer release or a layout change.
+ // Outside the short recovery window there is no frame-rate limit.
+ let lastStart=-Infinity,lateAt=-Infinity,deferred=false
+ function draw(t,urgent=false){
    pending=0
    if(document.hidden)return
    // A direct link or resize needs a single backing frame. Do not advance
@@ -204,14 +217,21 @@ export function world(canvas,night=false){
    if(paused){
      if(dirty||!renderer.info.render.frame){
        project()
-       renderer.render(scene,camera)
+       if(renderer.info.render.frame>0)updateVisibility(camera)
+       present(t,true)
        dirty=false
-       setGlassSceneStamp(renderer.info.render.frame)
-       getGlassEngine()?.presentAtlas(t)
      }
      return
    }
    schedule()
+   const now=performance.now()
+   if(now-t>13)lateAt=now
+   if(!urgent&&!layoutDirty&&!reduced.matches&&!deferred&&now-lateAt<320&&now-lastStart<10){
+     // Leave the camera, accumulated input, travel and clock untouched.
+     deferred=true
+     return
+   }
+   deferred=false
    const framing=rail!==railGoal
    if(framing){
      rail=reduced.matches||Math.abs(railGoal-rail)<.3?railGoal:
@@ -226,6 +246,7 @@ export function world(canvas,night=false){
    }
    const changed=moving||dirty||layoutDirty||changing
    if(!changed&&(reduced.matches||t-last<40))return
+   lastStart=now
    if(!reduced.matches)clock.value+=clamp((t-prevTime)*.001,0,.08)
    prevTime=last=t
    if(moving||dirty||layoutDirty){
@@ -234,11 +255,7 @@ export function world(canvas,night=false){
      dirty=false
    }
    animate(clock.value)
-   renderer.render(scene,camera)
-   if(changed){
-     setGlassSceneStamp(renderer.info.render.frame)
-     getGlassEngine()?.presentAtlas(t)
-   }
+   present(t,changed)
  }
  const clampPos=q=>{q.x=clamp(q.x,-74,74);q.y=clamp(q.y,-57,57)}
  // Intersect the cursor ray with the current horizontal teaching plane.
@@ -259,8 +276,12 @@ export function world(canvas,night=false){
  canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(-clamp(e.deltaY*(e.deltaMode===1?16:1),-160,160)*.00186),e.clientX,e.clientY)}
  canvas.oncontextmenu=e=>e.preventDefault()
  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);touches.set(e.pointerId,e);snap()}
- canvas.onlostpointercapture=e=>{
-   if(touches.delete(e.pointerId)&&touches.size===0)dirty=true
+ canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+   if(!touches.delete(e.pointerId)||touches.size||!dirty||paused||document.hidden)return
+   // Commit any last coalesced move before another action can snapshot
+   // the camera. Do not create a second animation loop or a duplicate frame.
+   if(pending)cancelAnimationFrame(pending)
+   draw(performance.now(),true)
  }
  canvas.onpointermove=e=>{
   const p=touches.get(e.pointerId);if(!p)return
@@ -301,6 +322,6 @@ export function world(canvas,night=false){
     if(last<0)rail=railGoal
     dirty=true
   },
-  getStats:()=>({...renderer.info.render,rail,dusk:dusk.value,programs:renderer.info.programs?.length,memory:{...renderer.info.memory},...v,flying:!!travel||rail!==railGoal,time:clock.value})
+  getStats:()=>({...renderer.info.render,rail,dusk:dusk.value,programs:renderer.info.programs?.length,memory:{...renderer.info.memory},...rendered,flying:!!travel||rail!==railGoal,time:clock.value})
  }
 }

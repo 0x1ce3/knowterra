@@ -67,7 +67,39 @@ node theme-perf.cjs --full
 
 可给 `verify-sources.py` 依次追加树、Fourier、波函数三份 PDF 路径来校验文件版本和引用页范围。给 `verify-course.py` 追加《22-4 氢光谱和波尔氢原子模型》PDF 路径会再编译一个对照实验。测试把新材料写在忽略提交的 `screens/`，随后运行浏览器实验测试会连同本机存在的历史重放文件一并导入。没有原件时跳过对应外部样本。不能把跳过算成通过。
 
-### 测量口径与性能记录
+### V4.7 性能专项
+
+[两版实测表](./PERFORMANCE.md) 按构建、主题和场景分开报告。基线是提交 `aa7e01c` 的单文件。下面的命令在本目录串行运行，使用同机 Edge 硬件加速和内置数据结构课程，无需 MaaS。运行时保持电脑唤醒，关闭其他 GPU 测试，保留 `screens/` 下每组原始 JSON。遇到待机中断应保留异常记录并重测对应组。
+
+```powershell
+npm run build
+node theme-perf.cjs --full --compare aa7e01c --rounds 3
+node theme-perf.cjs --full --compare aa7e01c --theme dark --dpr 1.5 --rounds 3
+node theme-perf.cjs --compare aa7e01c --theme dark --rounds 3 --paced
+node theme-perf.cjs --compare aa7e01c --theme dark --rounds 3 --flight
+node theme-perf.cjs --compare aa7e01c --theme dark --rounds 3 --flight --dpr 1.5
+node theme-perf.cjs --compare aa7e01c --theme light --switch
+node frame-cost.cjs screens/aa7e01c.html
+node frame-parity.cjs
+node frame-parity.cjs --hidpi
+npm run verify
+npm run verify:glass
+npm run verify:sync
+npm run verify:experiments
+node experiment-perf.cjs --base
+node experiment-perf.cjs --repeat
+node performance-report.cjs
+```
+
+地图每次绘制后保留原分辨率画面，目录、阅读舱、地图按钮和放大镜从同一帧读取折射与反射。指针松开时提交最后的相机位置。玻璃按着色器可读取的最高纹理层分配空间，保留完整的采样核、光学参数和回弹。合并形变和特殊镜片保留完整纹理链。未改地形、模型、阴影、渲染像素比或实验题目。
+
+实测曾出现浏览器停顿数十毫秒后，在几毫秒内连续补发绘制回调。现在当回调比其时间戳晚超过 13 ms 时，接下来 320 ms 内若距上次绘制不足 10 ms，最多将相邻两次回调的工作合并一次。期间保留所有指针位移，下一帧使用最新视角。松手、布局变化和减少动效下的更新直接提交。地图和玻璃同时绘制，玻璃直接取保留的 WebGL 画面。没有全屏复制和额外的地图快照。这个策略可能降低回调密集时的帧数，需同时检查慢帧和输入延迟。
+
+连续输入组保持每段约十秒，设备越快，完成的轨迹越多。等量输入组 `--paced` 采用相同的 600 次鼠标移动，目标每秒 60 次，浏览器繁忙时记录实际用时。两者单独报告。画面一致性、动态玻璃像素、GPU 计时和实验往返另测，避免读取像素干扰帧率。
+
+`--flight` 保持同一出发点和两次跳转，移除前面的拖动和静置，用于区分直接点击与连续操作后的飞行。`verify:experiments` 包含新版实验首测，后两条实验命令分别测基线和新版复测，三份文件独立保留。生成 UTF-8 报告可运行 `node -e "require('node:fs').writeFileSync('PERFORMANCE.md',require('node:child_process').execFileSync(process.execPath,['performance-report.cjs']))"`。
+
+### 专项前的历史记录
 
 V4.6 与 V4.7 同一台 Intel Arc 核显、Edge 159.0.4402.55 无头 GPU、1440×900、DPR 1、相同数据结构视角。读取 Three.js 实际渲染计数。静置、右键和松手各约 10 秒，后两行分别记录从点击到运镜结束的实际时段。静置与松手后主动限频。p95 与最大间隔单位为 ms，长帧为超过阈值的间隔次数。原始文件为本地 `screens/v47-perf-release.json`。单文件 SHA-256 为 01c119cd38b66aa66732e4a8b16f71dd6c5e5fc6f82dbf4377af8f5d794113fd。仅本次构建的一次完整三组对照，不代表普遍帧率。
 
