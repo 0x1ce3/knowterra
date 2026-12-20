@@ -695,9 +695,9 @@ function KnowTerraShell() {
                   }}
                   selectedPage={tutorPage?.followReading && openNodeId === tutorNodeId && openEntry
                     ? readingPage : tutorPage?.page}
-                  onSelectNodeId={nodeId => {
+                  onSelectNodeId={(nodeId, page) => {
                     setTutorNodeId(nodeId)
-                    setTutorPage(null)
+                    setTutorPage(page ? { page, followReading: false } : null)
                   }}
                   canChat={Boolean(service?.model_configured)}
                   onConfig={() => setOverlay('settings')}

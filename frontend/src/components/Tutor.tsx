@@ -16,10 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import {
-  Select, SelectContent, SelectGroup, SelectItem, SelectLabel,
-  SelectSeparator, SelectTrigger, SelectValue,
-} from '@/components/ui/select'
+import GlassPicker from './GlassPicker'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -35,7 +32,7 @@ interface TutorProps {
   onReturn: (node: string, page: string) => void
   selectedPage?: ReadingPageContext | null
   draftRequest?: { text: string } | null
-  onSelectNodeId: (nodeId: string | null) => void
+  onSelectNodeId: (nodeId: string | null, page?: ReadingPageContext | null) => void
   canChat: boolean
   onConfig: () => void
   onSource: (materialId: string, page: number) => void
@@ -69,6 +66,13 @@ function AssistantReply({ text }: { text: string }) {
   </>
 }
 
+type Draft = {
+  text: string
+  nodeId: string | null
+  page: ReadingPageContext | null
+  revision?: string | null
+}
+
 const NO_CARD_VALUE = '__none__'
 
 export function Tutor({
@@ -90,7 +94,13 @@ export function Tutor({
   const [loadingSessions, setLoadingSessions] = useState(true)
   const [loadingMessages, setLoadingMessages] = useState(false)
   const [draft, setDraft] = useState('')
-  const [savedDraft, setSavedDraft] = useState('')
+  const [savedDraft, setSavedDraft] = useState<Draft>()
+  const lastEdit = useRef<Draft | undefined>(undefined)
+  const snapshot = useRef<Draft>({ text:'', nodeId:null, page:null })
+  const selectedLesson = useMemo(() => project.regions.flatMap(r => r.nodes)
+    .find(n => n.id === selectedNodeId)?.lesson, [project.regions, selectedNodeId])
+  const revision = selectedLesson?.delivery_key ?? selectedLesson?.published_at
+  const currentDraft: Draft = { text:draft, nodeId:selectedNodeId, page:selectedPage ?? null, revision }
   const lastPrompt = useRef('')
   const [deleting, setDeleting] = useState<ChatSessionSummary | null>(null)
   const [error, setError] = useState('')
@@ -105,10 +115,37 @@ export function Tutor({
   useEffect(() => {
     if (!draftRequest) return
     // Keep a manually edited question available when a new lab prefill arrives.
-    if (draft && draft !== lastPrompt.current) setSavedDraft(draft)
+    if (draft && draft !== lastPrompt.current) {
+      setSavedDraft(lastEdit.current?.text === draft ? lastEdit.current : snapshot.current)
+    }
+    lastEdit.current = undefined
     lastPrompt.current = draftRequest.text
     setDraft(draftRequest.text)
   }, [draftRequest])
+
+  // Prefill and selection change in the same render. Preserve the previous
+  // association before advancing the snapshot, even while following a reader.
+  useEffect(() => { snapshot.current = currentDraft })
+
+  function restoreDraft(saved: Draft) {
+    const node = project.regions.flatMap(r => r.nodes).find(n => n.id === saved.nodeId)
+    const lesson = node?.lesson
+    const original = saved.page
+    const match = original && lesson?.pages.find(page => page.id === original.id &&
+      page.title === original.title && page.claim === original.claim &&
+      (lesson.delivery_key ?? lesson.published_at) === saved.revision)
+    setSavedDraft(draft ? currentDraft : undefined)
+    setDraft(saved.text)
+    lastEdit.current = undefined
+    lastPrompt.current = ''
+    if ((saved.nodeId && !node) || (original && !match)) {
+      onSelectNodeId(null)
+      setError('原讲解已更新。问题已恢复，请重新选择关联内容。')
+    } else {
+      onSelectNodeId(saved.nodeId, original)
+      setError('')
+    }
+  }
 
   const nodeTitleMap = useMemo(() => {
     const map = new Map<string, string>()
@@ -300,7 +337,12 @@ export function Tutor({
     } catch (cause) {
       setError(errorText(cause))
       setMessages(previousMessages)
-      setDraft(current => current || question)
+      // A late failure must never replace a newer question or silently
+      // attach this one to the page the learner navigated to while waiting.
+      if (snapshot.current.text || snapshot.current.nodeId !== currentDraft.nodeId ||
+        snapshot.current.page?.id !== currentDraft.page?.id || snapshot.current.revision !== revision) {
+        setSavedDraft({ ...currentDraft, text: question })
+      } else setDraft(question)
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -493,34 +535,13 @@ export function Tutor({
       <Separator />
       <form className="study-composer space-y-2 p-3" onSubmit={submit}>
         <div className="flex items-center gap-2">
-          <Select
+          <GlassPicker label="关联知识卡片" className="w-full min-w-0 text-xs" disabled={busy}
             value={selectedNodeId && nodeTitleMap.has(selectedNodeId) ? selectedNodeId : NO_CARD_VALUE}
-            onValueChange={val => onSelectNodeId(val === NO_CARD_VALUE ? null : val)}
-            disabled={busy}
-          >
-            <SelectTrigger size="sm" className="w-full text-xs" aria-label="关联知识卡片">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <BookOpen className="size-3.5 shrink-0 text-muted-foreground" />
-                <SelectValue />
-              </div>
-            </SelectTrigger>
-            <SelectContent position="popper" className="max-h-72">
-              <SelectItem value={NO_CARD_VALUE} className="text-xs">
-                不关联卡片（全工程范围）
-              </SelectItem>
-              <SelectSeparator />
-              {project.regions.map(region => (
-                <SelectGroup key={region.id}>
-                  <SelectLabel>{region.title}</SelectLabel>
-                  {region.nodes.map(node => (
-                    <SelectItem key={node.id} value={node.id} className="text-xs">
-                      {node.title}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              ))}
-            </SelectContent>
-          </Select>
+            onChange={val => onSelectNodeId(val === NO_CARD_VALUE ? null : val)}
+            groups={[{ items: [{value:NO_CARD_VALUE, label:'不关联卡片（全工程范围）'}] },
+              ...project.regions.map(region => ({
+                id: region.id, title: region.title, items: region.nodes.map(node => ({value:node.id, label:node.title})),
+              }))]} />
         </div>
 
         {selectedPage && (
@@ -531,10 +552,13 @@ export function Tutor({
             </p>
           </div>
         )}
-        {savedDraft && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => {
-          setDraft(savedDraft)
-          setSavedDraft(draft)
-        }}>切换到上一份草稿</Button>}
+        {savedDraft && <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <StudyButton type="button" size="sm" variant="outline" disabled={busy}
+            onClick={() => restoreDraft(savedDraft)}>切换到上一份草稿</StudyButton>
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            title={savedDraft.page?.title}>{savedDraft.page?.title ??
+              (savedDraft.nodeId ? nodeTitleMap.get(savedDraft.nodeId) ?? '原知识点已更新' : '全工程')}</span>
+        </div>}
         <div className="study-input">
           <Label className="sr-only" htmlFor="tutor-question">输入问题</Label>
           <Textarea
@@ -545,7 +569,10 @@ export function Tutor({
             disabled={!canChat || busy}
             placeholder="输入问题，Shift + Enter 换行"
             className="min-h-14 max-h-32 resize-none border-0 bg-transparent text-sm shadow-none dark:bg-transparent"
-            onChange={event => setDraft(event.target.value)}
+            onChange={event => {
+              lastEdit.current = { ...currentDraft, text: event.target.value }
+              setDraft(event.target.value)
+            }}
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                 event.preventDefault()
