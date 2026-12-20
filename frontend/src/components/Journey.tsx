@@ -5,9 +5,10 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import type { KnowledgeNode, Project } from '@/lib/api'
-import { matchRoute, type courseIndex, type routeSteps } from '@/lib/study-route'
+import { routeSearch, type CourseDirectory, type courseIndex, type routeSteps } from '@/lib/study-route'
 
 type Props = {
+  course: CourseDirectory
   index: ReturnType<typeof courseIndex>
   route: ReturnType<typeof routeSteps>
   entries: Map<string, {node: KnowledgeNode; region: Project['regions'][number]}>
@@ -41,7 +42,7 @@ function TrailChart(){
 }
 
 // Keep typing and list filtering local so no WebGL scene is rebuilt while searching.
-export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
+export function Journey({course,index,route,entries,project,weakCounts,goTo}:Props){
   const [open,setOpen]=useState(false)
   const [query,setQuery]=useState('')
   const [error,setError]=useState(false)
@@ -49,8 +50,8 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
   const next=pending[0]
   const [offset,setOffset]=useState(0)
   const matches=useMemo(()=>open ? order.flatMap((id,i)=>
-    !query || matchRoute(index.owners.get(id) ?? [], entries.get(id)!.region.title + ' ' + entries.get(id)!.node.title, query) ? [{id,number:i+1}] : []
-  ) : [],[open,order,index,entries,query])
+    !query || routeSearch(course,id,query) ? [{id,number:i+1}] : []
+  ) : [],[open,order,course,query])
   const start=offset<matches.length ? offset : 0
   function jump(id:string){
     if(!goTo(id)){setError(true);return}
@@ -93,7 +94,7 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
           const weak=weakCounts.get(id)??0
           const prior=Array.from(prerequisites.get(id)??[],key=>entries.get(key)!.node.title)
           const done=state?.mastered||state?.explored
-          return <Button key={id} variant="ghost" aria-label={'传送至 '+trail+' › '+title}
+          return <Button key={id} variant="ghost" data-journey-node={id} aria-label={'传送至 '+trail+' › '+title}
             className="group relative flex h-auto overflow-hidden min-h-16 w-full justify-start gap-3 rounded-xl border border-transparent px-2 py-4 sm:px-3 text-left whitespace-normal hover:border-sky-200/20 hover:bg-sky-200/10 aria-[current=step]:border-amber-300/35 aria-[current=step]:bg-linear-to-r aria-[current=step]:from-amber-300/12 aria-[current=step]:to-amber-300/3"
             aria-current={id===next ? 'step' : undefined} onClick={()=>jump(id)}>
             <span className="relative grid w-9 shrink-0 place-items-center">

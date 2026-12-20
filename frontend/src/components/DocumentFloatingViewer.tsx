@@ -1,7 +1,7 @@
 import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type CSSProperties } from 'react'
 import { assignAtlasBiomes, atlasBiomes } from '@/lib/atlas-biomes'
-import { courseIndex, isTeachingTarget } from '@/lib/study-route'
+import { isTeachingTarget } from '@/lib/study-route'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -27,6 +27,7 @@ function skipUnfold(view:HTMLElement){
 interface DocumentFloatingViewerProps {
   project: Project
   region: Region
+  owner?: string
   regionIndex: number
   node: KnowledgeNode
   canCloseOnEscape?: boolean
@@ -51,6 +52,7 @@ function NodeDocumentViewer({
   project,
   region,
   regionIndex,
+  owner,
   node,
   canCloseOnEscape = true,
   fallbackFocus,
@@ -228,11 +230,10 @@ function NodeDocumentViewer({
   const bookmark = useMemo(()=>{
     const root=project.exploration_map
     if(!root)return undefined
-    const owner=courseIndex(root,project.regions.flatMap(r=>r.nodes)).paths.get(node.id)?.[1]
     const keys=assignAtlasBiomes(project.id,root.children.map(m=>m.id))
-    const colors=atlasBiomes[owner && keys.get(owner.id) || 'astral']
+    const colors=atlasBiomes[owner && keys.get(owner) || 'astral']
     return 'color-mix(in srgb, '+colors.glow+' 72%, '+colors.fog+')'
-  },[project.id,project.exploration_map,project.regions,node.id])
+  },[project.id,project.exploration_map,owner])
   const generationLabel = reconnecting ? '本地服务暂时断开，正在恢复连接。'
     : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
     : job.state === 'queued' ? '本节已优先排队。'

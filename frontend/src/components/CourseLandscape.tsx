@@ -10,7 +10,8 @@ import { useTheme } from './ThemeProvider'
 import { UnmappedSources } from './AppSidebar'
 import type { KnowledgeNode, Project, Region } from '@/lib/api'
 import { identity, learnerScope } from '@/lib/identity'
-import { courseDirectory, matchRoute } from '@/lib/study-route'
+import { routeSearch, matchRoute, type routeSteps } from '@/lib/study-route'
+import type { CourseWorld } from '@/lib/course-world'
 import { buildGeography } from '@/lib/course-geography'
 import { world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
 import { GlassCard } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-card'
@@ -20,6 +21,10 @@ const desktop = '(min-width: 960px)'
 
 type Props = {
   project: Project
+  course: CourseWorld
+  route: ReturnType<typeof routeSteps>
+  initialNodeId?: string
+  onLocate: (id?: string) => void
   activeNodeId: string | null
   paused: boolean
   onOpenNode: (node: KnowledgeNode, region: Region) => void
@@ -32,7 +37,7 @@ function lessonState(n: KnowledgeNode) {
   return n.lesson || n.blocks.length ? '可阅读' : '待生成'
 }
 
-export default function CourseLandscape({ project, paused, activeNodeId, onOpenNode, onSource }: Props) {
+export default function CourseLandscape({ project, course, route, initialNodeId, onLocate, paused, activeNodeId, onOpenNode, onSource }: Props) {
   const { resolvedTheme } = useTheme()
   const dark = resolvedTheme === 'dark'
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -48,14 +53,10 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
     try { return localStorage.getItem(recentKey) } catch { return null }
   })
   // Score changes and job counters must never remount the world or reset the camera.
-  const { sections, references, byId, order } = useMemo(() => courseDirectory(project),
-    [project.regions, project.exploration_map, project.study_route, project.edges])
-  // Progress, generated text and job counters are deliberately absent from
-  // this seed. A lesson finishing in the background must never move the map.
-  const geography = useMemo(() => buildGeography(project, { sections, references, byId, order } as ReturnType<typeof courseDirectory>),
-    [project.id, project.created_at, project.atlas_world, project.edges, project.cross_links, project.study_route, project.regions, sections, references, byId, order])
+  const { sections, references, byId, order } = course
+  const geography = useMemo(() => buildGeography(project, course), [course, project.cross_links])
   const done = (id: string) => project.progress[id]?.explored || project.progress[id]?.mastered
-  const next = order.find(id => !done(id))
+  const next = route.pending[0]
   const resume = recent && byId.has(recent) && !done(recent) ? recent : next
   const area = group === null ? undefined : sections[group]
 
@@ -109,12 +110,14 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
     const section = sections[index]
     if (!section) return
     if (!fromDirectory && !wide) setDirectory(false)
+    onLocate(undefined)
     setGroup(index)
     setSelected(null)
     const landmark = geography.regions.get(section.id)
     if (landmark) focus([...landmark.pos, landmark.angle])
   }
   function overview() {
+    onLocate(undefined)
     setGroup(null)
     setSelected(null)
     renderer.current?.frame(geography.bounds.center, geography.bounds.span)
@@ -123,6 +126,7 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
     const item = byId.get(id)
     if (!item) return
     setGroup(item.group)
+    onLocate(id)
     setSelected(id)
     const landmark = geography.lessons.get(id)
     if (landmark) focus([...landmark.pos, landmark.angle], true)
@@ -132,6 +136,9 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
     if (item) onOpenNode(item.node, item.region)
   }
   // Also follow the official reader's next lesson, the bag and tutor jumps.
+  useLayoutEffect(() => {
+    if (initialNodeId) locate(initialNodeId)
+  }, [])
   const lastRead = useRef<string | null>(null)
   useEffect(() => {
     if (activeNodeId && activeNodeId !== lastRead.current && byId.has(activeNodeId)) {
@@ -143,10 +150,7 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
   }, [activeNodeId, selected, byId, recentKey])
   const result = sections.map(({ title, ids, id }, i) => ({
     title, id, i, total: ids.length, complete: ids.filter(done).length,
-    ids: !query ? ids : ids.filter(key => {
-      const entry = byId.get(key)!
-      return matchRoute(entry.path, title + ' ' + entry.region.title + ' ' + entry.node.title, query)
-    }),
+    ids: !query ? ids : ids.filter(key => routeSearch(course, key, query)),
   })).filter(item => item.ids.length)
   const sources = references.filter(({node}) => matchRoute([], node.title, query))
   const markers = area
@@ -201,19 +205,23 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
                   <ChevronRight className={group === i ? 'rotate-90' : ''} />
                 </Button>
                 {(query || group === i || unavailable) && ids.map(key => {
-                  const {node, path} = byId.get(key)!
+                  const {node, path, guide, area: owner} = byId.get(key)!
                   const trail = path.slice(2).map(m => m.title).filter(t => t !== node.title).join(' / ')
                   return <div key={key} className="flex items-center rounded-xl aria-current:bg-current/10"
                     aria-current={key === selected ? 'step' : undefined}>
-                    <Button variant="ghost" data-course-node={key} aria-label={node.title}
+                    <Button variant="ghost" data-course-node={key} data-owner={owner.id}
+                      data-path={JSON.stringify(path.map(m => m.id))} data-step={route.number.get(key)} aria-label={node.title}
                       className="h-auto min-w-0 flex-1 justify-start gap-2 rounded-xl py-2 font-normal"
                       onClick={() => read(key)}>
                       {done(key) ? <Check /> : <Circle className="size-3 opacity-50" />}
                       <span className="flex min-w-0 flex-col items-start gap-0.5 text-left">
                         {trail && <span className="w-full truncate text-[11px] opacity-70">{trail}</span>}
                         <span className="whitespace-normal">{node.title}</span>
-                        <span className="text-[11px] opacity-70">{lessonState(node)}
+                        <span className="text-[11px] opacity-70">{guide && '导览 · '}{lessonState(node)}
+                          {project.study_route?.conflicts.includes(key) ? ' · 顺序待核' : project.study_route?.parallel[key]?.length ? ' · 并列可选' : ''}
                           {project.progress[key]?.mastered && ' · 已掌握'}{key === next && ' · 下一站'}</span>
+                        {key === next && !project.study_route?.conflicts.includes(key) && project.study_route?.reasons[key] &&
+                          <span className="text-xs whitespace-normal">{project.study_route.reasons[key]}</span>}
                       </span>
                     </Button>
                     {!unavailable && <Button variant="ghost" size="icon-sm" aria-label={'定位' + node.title}

@@ -45,7 +45,7 @@ export function spatialZones(root: ExplorationMap, scopes: ReadonlyMap<string, M
       // A regular eight-wide partition handles worlds needing three or more.
       const count = children.length
       const stages=children.map(child=>{
-        const values=new Set(scopes.get(child.id)!.targets.map(id=>plan?.stages[id]))
+        const values=new Set(scopes.get(child.id)!.targets.map(id=>plan?.stages?.[id]))
         return values.size===1 ? [...values][0] : undefined
       })
       const standalone=plan && leaves.length ? rank(leaves[0]) : Infinity

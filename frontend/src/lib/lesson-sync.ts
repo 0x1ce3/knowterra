@@ -31,11 +31,15 @@ export function mergeCompletedLesson(current: Project, snapshot: Project, id: st
   const region = current.regions.find(r => r.nodes.some(n => n.id === id))
   const node = region?.nodes.find(n => n.id === id)
   if (!generated?.lesson || !node || !region || !isTeachingTarget(node) || !isTeachingTarget(generated)) return current
+  if (node.origin?.revision !== generated.origin?.revision || node.teaching_role !== generated.teaching_role) return current
   if (requested && (requested.id !== id || node.lesson !== requested.lesson ||
-      node.origin?.revision !== generated.origin?.revision || requested.origin?.revision !== node.origin?.revision)) {
+      requested.origin?.revision !== node.origin?.revision)) {
     return current
   }
-  const updated = { ...region, nodes: region.nodes.map(n => n === node ? generated : n) }
+  // A job supplies lesson content only. Never import a stale owner, source,
+  // learner error count or title from a second project snapshot.
+  const replacement = { ...node, lesson: generated.lesson, can_generate_lab: generated.can_generate_lab }
+  const updated = { ...region, nodes: region.nodes.map(n => n === node ? replacement : n) }
   return { ...current, regions: current.regions.map(r => r === region ? updated : r) }
 }
 

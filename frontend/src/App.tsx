@@ -1,6 +1,7 @@
 import { ClassroomGate, AccountButton } from '@/components/ClassroomGate'
 import { canConfigure, identity, projectPreference } from '@/lib/identity'
-import { isTeachingTarget, readingTargets } from '@/lib/study-route'
+import { isTeachingTarget, readingTargets, routeSteps } from '@/lib/study-route'
+import { courseWorld } from '@/lib/course-world'
 import { mergeCompletedLesson, mergePrefetched } from '@/lib/lesson-sync'
 import {
   AlertCircle, Backpack, ClipboardList, LoaderCircle, Map, MessageSquare, Moon, Mountain, Settings2, Sun,
@@ -221,6 +222,7 @@ function KnowTerraShell() {
   const openNodeCard = useCallback((next: KnowledgeNode, _area: Region, pageId: string | null = null) => {
     setInitialPageId(pageId)
     setOpenNodeId(next.id)
+    if (isTeachingTarget(next)) setFollowNode(next.id)
     if (project && isTeachingTarget(next) && !project.progress[next.id]) {
       const id = project.id
       void api.progress(id, next.id, 'open')
@@ -310,7 +312,15 @@ function KnowTerraShell() {
   }
 
   const prefetchProjectId = project?.format === 'custom' && service?.model_configured ? project.id : null
-  const targets = useMemo(() => project ? readingTargets(project.regions) : [], [project?.regions])
+  // One owner for both renderers, reader and route. Progress refreshes
+  // the journey without rebuilding the map or the foreground job.
+  const course = useMemo(() => project && courseWorld(project), [
+    project?.id, project?.created_at, project?.regions, project?.exploration_map,
+    project?.atlas_world, project?.edges, project?.study_route,
+  ])
+  const route = useMemo(() => project && course && routeSteps(course.index, project.edges,
+    project.progress, project.study_route, course.destinations), [course, project?.progress])
+  const targets = course?.targets ?? []
   const cachedCount = useRef(0)
   cachedCount.current = useMemo(() => targets.filter(n =>
     n.lesson ? n.lesson.status !== 'failed' : n.blocks.length).length, [targets])
@@ -366,17 +376,9 @@ function KnowTerraShell() {
     } : current)
   }, [])
 
-  const openEntry = useMemo(() => {
-    if (!project || !openNodeId) return null
-    for (let regionIndex = 0; regionIndex < project.regions.length; regionIndex++) {
-      const region = project.regions[regionIndex]
-      const node = region.nodes.find(item => item.id === openNodeId)
-      if (node) return { region, regionIndex, node }
-    }
-    return null
-  }, [project, openNodeId])
+  const openEntry = openNodeId ? course?.entries.get(openNodeId) : undefined
 
-  if (!project) {
+  if (!project || !course || !route) {
     return (
       <main className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6">
         {loadingProject ? (
@@ -408,14 +410,16 @@ function KnowTerraShell() {
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {landscape ? (
         <Suspense fallback={<LoaderCircle role="status" aria-label="载入大陆" className="m-auto animate-spin" />}>
-          <CourseLandscape key={project.id} project={project}
+          <CourseLandscape key={project.id} project={project} course={course} route={route}
+            initialNodeId={followNode} onLocate={setFollowNode}
             activeNodeId={openNodeId} onOpenNode={openNodeCard}
             onSource={openSource} paused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)} />
         </Suspense>
       ) : project.exploration_map ? (
         <ExplorationAtlas
           key={project.id}
-          root={project.exploration_map}
+          root={project.exploration_map} course={course} route={route}
+          onLocate={setFollowNode}
           atlasVersion={service?.atlas_version}
           feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)}
           project={project}
@@ -423,12 +427,13 @@ function KnowTerraShell() {
           followNode={followNode}
         />
       ) : (
-        <OverviewAtlas project={project} activeNodeId={openNodeId} onOpenNode={openNodeCard} />
+        <OverviewAtlas project={project} activeNodeId={openNodeId ?? followNode ?? null} onOpenNode={openNodeCard} />
       )}
       {openEntry && (
         <DocumentFloatingViewer
           key={openEntry.node.id + '/' + returnIndex}
           project={project}
+          owner={course.index.owners.get(openEntry.node.id)?.[1]?.id}
           region={openEntry.region}
           regionIndex={openEntry.regionIndex}
           node={openEntry.node}
@@ -442,12 +447,8 @@ function KnowTerraShell() {
           modelConfigured={Boolean(service?.model_configured)}
           onLessonCreated={mergeLesson}
           onRelated={id => {
-            const region = project.regions.find(item => item.nodes.some(node => node.id === id))
-            const next = region?.nodes.find(node => node.id === id)
-            if (region && next) {
-              setFollowNode(next.id)
-              openNodeCard(next, region)
-            }
+            const entry = course.entries.get(id)
+            if (entry) openNodeCard(entry.node, entry.region)
           }}
           onSource={(materialId, number) => void openSource(materialId, number)}
           onProgress={updateProgress}
@@ -635,8 +636,7 @@ function KnowTerraShell() {
                   draftRequest={tutorDraft}
                   following={Boolean(tutorPage?.followReading && openNodeId === tutorNodeId && openEntry)}
                   onReturn={(id, pageId) => {
-                    const region = project.regions.find(item => item.nodes.some(node => node.id === id))
-                    const node = region?.nodes.find(item => item.id === id)
+                    const { node, region } = course.entries.get(id) ?? {}
                     if (!region || !node?.lesson?.pages.some(page => page.id === pageId)) {
                       setError('这页讲解已更新')
                       return
@@ -665,8 +665,7 @@ function KnowTerraShell() {
       {identity().role !== 'student' && <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
         modelConfigured={Boolean(service?.model_configured)} onLessonUpdated={mergeLesson} onPublished={mergePublication}
         onOpenLesson={(nodeId, pageId) => {
-          const region = project.regions.find(item => item.nodes.some(node => node.id === nodeId))
-          const node = region?.nodes.find(item => item.id === nodeId)
+          const { node, region } = course.entries.get(nodeId) ?? {}
           if (!region || !node?.lesson) return
           setTeacherOpen(false)
           openNodeCard(node, region, pageId)
