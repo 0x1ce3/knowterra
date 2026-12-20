@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight, Circle, CircleCheck,
+  ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, Circle, CircleCheck,
   Compass, LocateFixed, MapPin, Minus, PanelLeft, Plus, Scan, Search, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -11,20 +11,11 @@ import { UnmappedSources } from './AppSidebar'
 import type { KnowledgeNode, Project, Region } from '@/lib/api'
 import { identity, learnerScope } from '@/lib/identity'
 import { courseDirectory, matchRoute } from '@/lib/study-route'
+import { buildGeography } from '@/lib/course-geography'
 import { world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
 import { GlassCard } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-card'
 import { GlassLayer } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-layer'
 
-// These are camera presets on the continuous terrain, never course IDs.
-// Both the overview and a district can have multiple sheets of markers.
-const sites = [
-  { focus: [-32,13,7,-.23], pin: [-32,7,5], stops: [[-36,14,8,-.47],[-28,11,10,.41]] },
-  { focus: [0,28,8,.16], pin: [0,22,4], stops: [[-9,23,8,-.47],[0,29,10,.18],[10,23,7,.54]] },
-  { focus: [35,9,6,.26], pin: [35,-2,2], stops: [[28,3,5,-.42],[39,15,10.9,.32],[35,3,5,.63]] },
-  { focus: [0,0,2,-.16], pin: [0,-7,1], stops: [[-8,-6,2,-.45],[0,0,5,.16],[8,5,3,.62]] },
-  { focus: [-32,-22,5,-.15], pin: [-31,-29,4], stops: [[-42,-19,4,-.56],[-30,-22,6,.25]] },
-  { focus: [26,-23,2,.28], pin: [24,-29,1], stops: [[20,-21,3,-.55],[24,-23,3.4,.29],[34,-26,2,.68]] },
-]
 const desktop = '(min-width: 960px)'
 
 type Props = {
@@ -51,7 +42,6 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
   const [directory, setDirectory] = useState(wide)
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState<number | null>(null)
-  const [sheet, setSheet] = useState(0)
   const [selected, setSelected] = useState<string | null>(null)
   const recentKey = 'knowterra:recent:' + JSON.stringify([identity().mode, learnerScope(), project.id, project.created_at])
   const [recent, setRecent] = useState(() => {
@@ -60,14 +50,14 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
   // Score changes and job counters must never remount the world or reset the camera.
   const { sections, references, byId, order } = useMemo(() => courseDirectory(project),
     [project.regions, project.exploration_map, project.study_route, project.edges])
+  // Progress, generated text and job counters are deliberately absent from
+  // this seed. A lesson finishing in the background must never move the map.
+  const geography = useMemo(() => buildGeography(project, { sections, references, byId, order } as ReturnType<typeof courseDirectory>),
+    [project.id, project.created_at, project.atlas_world, project.edges, project.cross_links, project.study_route, project.regions, sections, references, byId, order])
   const done = (id: string) => project.progress[id]?.explored || project.progress[id]?.mastered
   const next = order.find(id => !done(id))
   const resume = recent && byId.has(recent) && !done(recent) ? recent : next
   const area = group === null ? undefined : sections[group]
-  const site = group === null ? undefined : sites[group % sites.length]
-  const perSheet = site?.stops.length ?? sites.length
-  const sheetCount = Math.ceil((area?.ids.length ?? sections.length) / perSheet)
-  const offset = sheet * perSheet
 
   useLayoutEffect(() => {
     const element = canvas.current!
@@ -98,6 +88,10 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
     }
   }, [])
   useLayoutEffect(() => {
+    renderer.current?.frame(geography.bounds.center, geography.bounds.span)
+    renderer.current?.refresh(wide && directory)
+  }, [geography.key])
+  useLayoutEffect(() => {
     renderer.current?.setNight(dark)
     canvas.current?.parentElement?.querySelectorAll('[data-glass-host]').forEach(el =>
       el.dispatchEvent(new Event('glass-measure')))
@@ -105,39 +99,33 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
   useLayoutEffect(() => renderer.current?.setPaused(paused), [paused])
   useLayoutEffect(() => {
     renderer.current?.refresh(wide && directory)
-  }, [wide, directory, group, sheet, sections, selected])
+  }, [wide, directory, group, sections, selected])
 
   function focus(at: number[], close = false) {
     if (close && !wide && !unavailable) setDirectory(false)
     renderer.current?.focus(at.slice(0,3), at[3], close)
   }
   function enter(index: number, fromDirectory = false) {
+    const section = sections[index]
+    if (!section) return
     if (!fromDirectory && !wide) setDirectory(false)
     setGroup(index)
-    setSheet(0)
     setSelected(null)
-    focus(sites[index % sites.length].focus)
-  }
-  function changeSheet(index: number) {
-    setSheet(index)
-    setSelected(null)
-    if (site) focus(site.focus)
-    else renderer.current?.reset()
+    const landmark = geography.regions.get(section.id)
+    if (landmark) focus([...landmark.pos, landmark.angle])
   }
   function overview() {
-    setSheet(group === null ? 0 : Math.floor(group / sites.length))
     setGroup(null)
     setSelected(null)
-    renderer.current?.reset()
+    renderer.current?.frame(geography.bounds.center, geography.bounds.span)
   }
   function locate(id: string) {
     const item = byId.get(id)
     if (!item) return
-    const stops = sites[item.group % sites.length].stops
     setGroup(item.group)
-    setSheet(Math.floor(item.position / stops.length))
     setSelected(id)
-    focus(stops[item.position % stops.length], true)
+    const landmark = geography.lessons.get(id)
+    if (landmark) focus([...landmark.pos, landmark.angle], true)
   }
   function read(id: string) {
     const item = byId.get(id)
@@ -161,13 +149,13 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
     }),
   })).filter(item => item.ids.length)
   const sources = references.filter(({node}) => matchRoute([], node.title, query))
-  const markers = area && site
-    ? area.ids.slice(offset, offset + perSheet).map((id, i) => ({
-        id, title: byId.get(id)!.node.title, pos: site.stops[i].slice(0,3), onClick: () => read(id),
+  const markers = area
+    ? area.ids.map(id => ({
+        id, title: byId.get(id)!.node.title, pos: geography.lessons.get(id)?.pos ?? [0, 0, 0] as [number, number, number], onClick: () => read(id),
         current: id === selected, completed: done(id),
       }))
-    : sections.slice(offset, offset + perSheet).map(({ id, title, ids }, i) => ({
-        id, title, pos: sites[i].pin, onClick: () => enter(i + offset),
+    : sections.map(({ id, title, ids }, i) => ({
+        id, title, pos: geography.regions.get(id)?.pos ?? [0, 0, 0] as [number, number, number], onClick: () => enter(i),
         current: false, completed: ids.every(done),
       }))
 
@@ -257,13 +245,6 @@ export default function CourseLandscape({ project, paused, activeNodeId, onOpenN
       {area ? <Button variant="ghost" className="min-w-0 rounded-full" onClick={overview} aria-label="返回全图">
         <ArrowLeft /><span className="hidden max-w-40 truncate sm:inline">{area.title}</span>
       </Button> : <Button variant="ghost" size="icon" aria-label="回到全图" onClick={overview}><Compass /></Button>}
-      {sheetCount > 1 && <>
-        <Button variant="ghost" size="icon-sm" disabled={!sheet} aria-label="上一组"
-          onClick={() => changeSheet(sheet - 1)}><ChevronLeft /></Button>
-        <span className="text-xs tabular-nums">{sheet + 1}/{sheetCount}</span>
-        <Button variant="ghost" size="icon-sm" disabled={sheet + 1 >= sheetCount} aria-label="下一组"
-          onClick={() => changeSheet(sheet + 1)}><ChevronRight /></Button>
-      </>}
       <Button variant="ghost" size="icon-sm" aria-label="拉远" onClick={() => renderer.current?.zoom(.8)}><Minus /></Button>
       <Button variant="ghost" size="icon-sm" aria-label="拉近" onClick={() => renderer.current?.zoom(1.25)}><Plus /></Button>
       <Button variant="ghost" size="icon-sm" aria-label="重置视角"

@@ -337,6 +337,12 @@ export function world(canvas,night=false){
   },
   setNight(on){target=on?1:0},
   focus(pos,angle,near=false){pose={pos,angle,near};fly(compose(pose))},
+  frame(center,span){
+   const x=Number(center[0])||0,y=Number(center[1])||0
+   const extent=clamp(Number(span)||54,54,150)
+   pose=null
+   fly({x,y,h:4,a:-.092,e:.82,z:base/extent})
+  },
   reset(){pose=null;fly(home)},
   restore(s){pose=s.pose;fly(pose?compose(pose):s.view)},
   save:()=>({view:{...(travel?goal:v)},pose}),
