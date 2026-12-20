@@ -1456,7 +1456,12 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
       dirty()
     })
     io.observe(el)
-    const ro = new ResizeObserver(dirty)
+    const ro = new ResizeObserver(() => {
+      // Offscreen views skip draws. An old desktop backing box can still
+      // enlarge the mobile reader's scroll area after the trigger reflows.
+      if (!view.visible) canvas.style.width = '0px'
+      dirty()
+    })
     ro.observe(el)
     // A scroll changes what lies behind, never the glass: colours and sizes are not read again.
     // (When it is the page that scrolls, the glass and what is behind it go by together.)

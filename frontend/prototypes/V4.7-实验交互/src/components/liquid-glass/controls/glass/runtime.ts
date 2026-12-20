@@ -13,6 +13,8 @@ import type { LensState } from './physics'
 import { glassTokens, hexToRgb, type GlassThemeName, type GlassTokens } from './tokens'
 
 export type GlassViewSpec = {
+  /** Keep the accessible track visible until this view actually paints. */
+  onPaint?: (visible: boolean) => void
   /** Canvas size in CSS px. */
   width: number
   height: number
@@ -66,6 +68,7 @@ type View = {
   lensHy: number
   /** Pointer light (LIGHT in engine.ts): how bright, where from the lens centre (CSS px), and why. */
   light: { glow: Spring; x: number; y: number; press: boolean; key: boolean }
+  painted?: boolean
   renders: number
   renderMs: number
 }
@@ -472,6 +475,11 @@ async function createRuntime() {
   glCanvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault()
     alive = false
+    for (const v of views) {
+      v.painted = false
+      v.spec().onPaint?.(false)
+      v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)
+    }
   })
   glCanvas.addEventListener('webglcontextrestored', () => {
     for (const v of views) {
@@ -790,6 +798,10 @@ async function createRuntime() {
     v.lensHy = lens.visible === false ? 0 : lens.hy * lens.stretchY
     aimLight(v, spec)
     present(v)
+    if (!v.painted) {
+      spec.onPaint?.(true)
+      v.painted = true
+    }
     v.renders++
     v.renderMs += performance.now() - t0
   }

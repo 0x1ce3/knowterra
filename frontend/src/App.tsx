@@ -86,6 +86,12 @@ function KnowTerraShell() {
     if (atlas) return atlas === 'landscape'
     return localStorage.getItem(projectPreference() + ':atlas') === 'landscape'
   })
+  useEffect(() => {
+    // Start the optional shader while the course is still being fetched.
+    if (landscape) void import('../prototypes/V4.7-实验交互/src/components/liquid-glass/engine')
+      .then(m => m.warmGlassEngine())
+      .catch(error => console.warn('玻璃预热失败，保留标准控件', error))
+  }, [landscape])
   function switchAtlas() {
     const next = landscape ? 'classic' : 'landscape'
     setLandscape(!landscape)

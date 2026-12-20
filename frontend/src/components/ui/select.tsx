@@ -52,10 +52,11 @@ function SelectTrigger({
 function SelectContent({
   className,
   children,
+  surface,
   position = "item-aligned",
   align = "center",
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Content>) {
+}: React.ComponentProps<typeof SelectPrimitive.Content> & { surface?: React.ReactNode }) {
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
@@ -70,8 +71,10 @@ function SelectContent({
         align={align}
         {...props}
       >
+        {surface}
         <SelectScrollUpButton />
         <SelectPrimitive.Viewport
+          data-glass-list={surface ? '' : undefined}
           className={cn(
             "p-1",
             position === "popper" &&

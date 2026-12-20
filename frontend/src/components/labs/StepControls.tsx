@@ -45,7 +45,7 @@ export function StepControls({ step, length, onChange, nextDisabled, lastReachab
   const seek = (n: number) => { setPlaying(false); onChange(n) }
   if (length <= 1) return null
   return (
-    <div ref={root} className="study-dock mt-2 flex flex-wrap items-center gap-1">
+    <div ref={root} className="study-dock study-transport mt-2 flex flex-wrap items-center gap-1">
       {playback && <>
         <Button size="icon-sm" type="button" aria-label={playing ? '暂停演示' : '播放演示'}
           disabled={stop} onClick={() => setPlaying(!playing)}>{playing ? <Pause /> : <Play />}</Button>
@@ -61,11 +61,11 @@ export function StepControls({ step, length, onChange, nextDisabled, lastReachab
       >
         <RotateCcw className="size-3.5" />
       </Button>
-      <div className="min-w-16 flex-1">
+      <div className="study-scrubber min-w-0 flex-1">
         <LabSlider label="演示进度" min={0} max={length - 1} step={1} value={step}
           onChange={value => seek(Math.min(value, lastReachable ?? length - 1))} />
       </div>
-      <Badge variant="secondary" className="min-w-12 justify-center font-mono text-xs tabular-nums">
+      <Badge variant="secondary" className="ml-auto min-w-12 justify-center font-mono text-xs tabular-nums">
         {step + 1} / {length}
       </Badge>
       <div className="flex items-center gap-1">

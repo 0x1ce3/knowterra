@@ -3,7 +3,7 @@ import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { GlassChoices } from './GlassSegments'
 
 export function TreeRepresentation({ root, children, challengeNode }: {
   root: string; children: Record<string, string[]>; challengeNode?: string | null
@@ -64,11 +64,9 @@ export function TreeRepresentation({ root, children, challengeNode }: {
             setGuesses([])
             setFailed(false)
           }}>重新预测</Button>}
-          <ToggleGroup type="single" value={view} variant="outline"
-            onValueChange={value => { if (value === 'original' || value === 'pointers') setPointers(value === 'pointers' ? 1 : 0) }}>
-            <ToggleGroupItem value="original">原树关系</ToggleGroupItem>
-            <ToggleGroupItem value="pointers">儿子–兄弟指针</ToggleGroupItem>
-          </ToggleGroup>
+          <GlassChoices label="树的表示" value={view}
+            onChange={value => setPointers(value === 'pointers' ? 1 : 0)}
+            options={[{ value: 'original', label: '原树关系' }, { value: 'pointers', label: '儿子–兄弟指针' }]} />
         </div>
         <div aria-live="polite" className="space-y-3 text-sm">
           {view === 'original' ? (

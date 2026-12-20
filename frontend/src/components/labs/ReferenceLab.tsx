@@ -1,11 +1,12 @@
-import { AskExperiment, StudyButton, StudyLens } from '@/components/StudyGlass'
+import { AskExperiment, StudyButton } from '@/components/StudyGlass'
 import { useMemo } from 'react'
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, XAxis, YAxis } from 'recharts'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ChartContainer } from '@/components/ui/chart'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { GlassTabBar } from '../GlassSegments'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { partialSum, probability, triangle, waveAt } from '../../../prototypes/V4.7-实验交互/src/experiment-runtime'
 import { controlDefs, exampleLabs, type Series, type Wave } from '../../../prototypes/V4.7-实验交互/src/experiment-dsl'
 import { sessionKey } from '@/lib/interaction-guidance'
@@ -177,8 +178,8 @@ function Sample({ lab }: { lab: Example }) {
       <span className="text-sm text-muted-foreground">取材《{lab.source.material}》第 {lab.source.pages.join('、')} 页 · 含拓展示例</span>
     </div>
     <Tabs value={String(mode)} onValueChange={val => setMode(Number(val))} className="min-w-0 gap-4">
-      <TabsList className="terra-lesson-tabs" data-glass-host=""><StudyLens stationary tinted />{['观察与推导','原题预测','换例迁移'].map((label,i) =>
-        <TabsTrigger key={label} value={String(i)}>{label}</TabsTrigger>)}</TabsList>
+      <GlassTabBar label="实验任务" value={String(mode)}
+        options={['观察与推导','原题预测','换例迁移'].map((label,i) => ({ label, value: String(i) }))} />
       <TabsContent value={String(mode)}>
         <ReadingPart id={'task-' + mode}>
           <Activity lab={lab} model={model} mode={mode} />

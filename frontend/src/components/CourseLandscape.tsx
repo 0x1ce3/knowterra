@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Journey } from './Journey'
 import { ChapterPreparation, CrossChapterLinks, WeakBadge, useMapFeedback } from './AtlasLearning'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { GlassChoices } from './GlassSegments'
 import { teachingCrystal, states } from '@/lib/crystal-kind'
 import { Input } from '@/components/ui/input'
 import { useTheme } from './ThemeProvider'
@@ -20,7 +20,42 @@ import { chapterForArea, routeNeighbors, type CourseWorld } from '@/lib/course-w
 import { buildGeography, geographyKey, lessonClusters, zoomLayer, type Surface } from '@/lib/course-geography'
 import { world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
 import { GlassCard } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-card'
+import { warmGlassEngine } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/engine'
 import { GlassLayer } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-layer'
+
+// The upstream GlassInput optical preset and separating droplet. Keep the
+// course index and Shadcn input, including IME, search filters and fallback.
+const searchOptics = {
+  outlineColor: '#000000', outlineAlpha: .13, outlineWidth: .85,
+  inner: .25, reflection: .25, caustic: .25, rim: .75, mirror: .25,
+  saturation: 2, shadow: 1.74, shadowSoftness: 4.17, shadowOffset: 1.82, shadowFlush: true,
+}
+
+function DirectorySearch({ query, setQuery }: { query: string; setQuery: (query: string) => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  function clear() {
+    setQuery('')
+    input.current?.focus({ preventScroll: true })
+  }
+  return <div data-glass-host="" className="directory-search mx-3 flex h-10 shrink-0 items-center gap-2 rounded-full border border-current/10 bg-background/75 px-3">
+    <GlassLayer tint={.74} blur={3.5} swell={false} optics={searchOptics} droplet={query ? 'apart' : 'merged'} />
+    <Search className="pointer-events-none size-4 shrink-0 opacity-70" />
+    <Input ref={input} value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索知识点"
+      onKeyDown={e => {
+        if (e.key === 'Escape' && query && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          e.stopPropagation()
+          clear()
+        }
+      }}
+      placeholder="搜索章节、知识点" className="h-full min-w-0 flex-1 border-0 bg-transparent px-0 text-inherit shadow-none placeholder:text-current/65 focus-visible:ring-0 dark:bg-transparent" />
+    <Button data-glass-drop="" aria-label="清空搜索" aria-hidden={!query || undefined} tabIndex={query ? 0 : -1}
+      variant="ghost" size="icon" onClick={clear} type="button"
+      className="absolute -right-px top-1/2 size-10 -translate-y-1/2 rounded-full hover:bg-transparent dark:hover:bg-transparent">
+      <X className="size-3.5" />
+    </Button>
+  </div>
+}
 
 const desktop = '(min-width: 960px)'
 
@@ -138,6 +173,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     width.addEventListener('change', resize)
     element.addEventListener('webglcontextlost', fallback)
     try {
+      warmGlassEngine()
       renderer.current = world(element, document.documentElement.classList.contains('dark'), navigate)
       const sample = renderer.current.height
       setHeight(() => sample)
@@ -345,19 +381,10 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
               <span>掌握 {metrics.mastered}/{metrics.total}</span>
               <WeakBadge count={metrics.weakCount} />
             </div>
-            <div className="relative mx-3">
-              <Search className="pointer-events-none absolute top-2.5 left-3 size-4 opacity-60" />
-              <Input value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索知识点"
-                placeholder="搜索章节、知识点" className="rounded-full border-current/10 bg-black/5 pl-9 text-inherit" />
-            </div>
+            <DirectorySearch query={query} setQuery={setQuery} />
             <div className="mx-3 flex items-center justify-between">
-              <ToggleGroup type="single" size="sm" value={filter} onValueChange={value => value && setFilter(value)}
-                aria-label="阅读筛选" className="rounded-full bg-black/5 p-0.5">
-                {(['all','unread','read'] as const).map((mode,i) =>
-                  <ToggleGroupItem key={mode} value={mode} className="h-6 rounded-full! px-3 text-xs data-[state=on]:bg-background data-[state=on]:text-foreground">
-                    {['全部','未读','已读'][i]}
-                  </ToggleGroupItem>)}
-              </ToggleGroup>
+              <GlassChoices size="sm" label="阅读筛选" value={filter} onChange={setFilter} className="directory-filter"
+                options={[{ value: 'all', label: '全部' }, { value: 'unread', label: '未读' }, { value: 'read', label: '已读' }]} />
               <Journey course={course} index={course.index} entries={course.entries} route={route} project={project}
                 weakCounts={weakCounts} goTo={jump} lightTrigger />
             </div>

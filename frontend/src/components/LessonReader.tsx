@@ -1,4 +1,4 @@
-import { ExperimentQuestion, StudyButton, StudyLens } from '@/components/StudyGlass'
+import { ExperimentQuestion, StudyButton } from '@/components/StudyGlass'
 import { FlaskConical, ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { continuation } from '@/lib/study-route'
@@ -19,7 +19,8 @@ import { companionIndex, pairedTraversal, forkLabels, isScreenCue, readingRole, 
 import { Derivation, LessonWalk, lessonWalk } from './LessonWalk'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { GlassTabBar } from './GlassSegments'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type NodeProgress, type Project, type ReadingPageContext } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -30,7 +31,8 @@ import { ReadingMemory, ReadingPart, useReadingNumber, useReadingState } from '.
 import { sessionKey } from '@/lib/interaction-guidance'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
 import { activityDirectory, activityLabel, canBindLab, evidenceImagesFor, hasExperiment, hasModel, proofRuns, readingFlowParts, traversalNote } from '@/lib/reading-flow'
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
+
+const GlassPicker = lazy(() => import('./GlassPicker'))
 
 const ReferenceLab = lazy(() => import('./labs/ReferenceLab'))
 type ReferenceId = 'fourier' | 'wavefunction'
@@ -769,12 +771,14 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   const status = project.progress[node.id]?.mastered ? '已掌握' : review?.state === 'review' ? '待回学' : project.progress[node.id]?.explored ? '已探索' :
     review?.state === 'unseen' ? '未探索' : '探索中'
 
-  const bar = <TabsList data-glass-host="" className="terra-lesson-tabs max-w-full [&_button]:px-2 [&_button]:text-xs @lg/reader:[&_button]:px-4 @lg/reader:[&_button]:text-sm" aria-label="微课内容">
-    <StudyLens stationary tinted={!tabBar} />
-    <TabsTrigger value="reading"><BookOpen aria-hidden="true" />基础讲解</TabsTrigger>
-    {hasLab && <TabsTrigger value="lab" title={Array.from(new Set(activities.map(item => item.label))).join(' · ') || '按需生成实验'}><FlaskConical aria-hidden="true" />交互实验</TabsTrigger>}
-    {hasPractice && <TabsTrigger value="practice"><CircleCheck aria-hidden="true" />测验</TabsTrigger>}
-  </TabsList>
+  const bar = <GlassTabBar clear={!!tabBar} label="微课内容" value={activeTab}
+    className="[&_button]:px-2 [&_button]:text-xs @lg/reader:[&_button]:px-4 @lg/reader:[&_button]:text-sm"
+    options={[
+      { value: 'reading', label: <><BookOpen aria-hidden="true" />基础讲解</> },
+      ...(hasLab ? [{ value: 'lab', label: <><FlaskConical aria-hidden="true" />交互实验</>,
+        title: Array.from(new Set(activities.map(item => item.label))).join(' · ') || '按需生成实验' }] : []),
+      ...(hasPractice ? [{ value: 'practice', label: <><CircleCheck aria-hidden="true" />测验</> }] : []),
+    ]} />
 
   return (
     <div className="mx-auto w-full min-w-0 wrap-anywhere">
@@ -885,28 +889,24 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
         {hasLab && <TabsContent value="lab" forceMount hidden={activeTab !== 'lab'} className="mx-auto w-full min-w-0 max-w-7xl space-y-5 p-4 sm:p-6">
           <nav aria-label="实验目录" className="study-dock flex flex-wrap items-center gap-2">
             <StudyButton size="sm" variant="outline" onClick={() => switchTab('reading')}><ArrowLeft />回到刚才的讲解</StudyButton>
-            <Select value={reference ?? (activeLab ? 'page:' + activeLab : '')} onValueChange={value => {
-              if (value === 'fourier' || value === 'wavefunction') {
-                switchTab('lab', false, activeLab, page.id, value)
-              } else openLab(value.slice(5))
-            }}>
-              <SelectTrigger size="sm" aria-label="选择实验或推导" className="order-last w-full min-w-0 max-w-full @[36rem]/reader:order-none @[36rem]/reader:max-w-md @[36rem]/reader:flex-1">
-                <SelectValue placeholder="选择独立示例" />
-              </SelectTrigger>
-              <SelectContent position="popper" className="z-[120] max-h-[min(22rem,60vh)] max-w-[90vw]">
-                {activities.length > 0 && <SelectGroup>
-                  <SelectLabel>本节课件</SelectLabel>
-                  {activities.map(({ page: item, number, label }) => <SelectItem key={item.id} value={'page:' + item.id}>
-                    {number} · {label}　{item.title}
-                  </SelectItem>)}
-                </SelectGroup>}
-                {!preview && <SelectGroup>
-                  <SelectLabel>独立示例 · 不计成绩</SelectLabel>
-                  <SelectItem value="fourier">Fourier 级数 · 三角波</SelectItem>
-                  <SelectItem value="wavefunction">波函数 · 区间概率</SelectItem>
-                </SelectGroup>}
-              </SelectContent>
-            </Select>
+            {activeTab === 'lab' && <Suspense fallback={<span role="status" className="h-9 text-sm">正在载入实验目录</span>}>
+              <GlassPicker label="选择实验或推导" placeholder="选择独立示例"
+                className="order-last w-full min-w-0 max-w-full @[36rem]/reader:order-none @[36rem]/reader:max-w-md @[36rem]/reader:flex-1"
+                value={reference ?? (activeLab ? 'page:' + activeLab : '')}
+                groups={[
+                  { title: '本节课件', items: activities.map(({ page: item, number, label }) => ({
+                    value: 'page:' + item.id, label: number + ' · ' + label + '　' + item.title,
+                  })) },
+                  ...(!preview ? [{ title: '独立示例 · 不计成绩', items: [
+                    { value: 'fourier', label: 'Fourier 级数 · 三角波' },
+                    { value: 'wavefunction', label: '波函数 · 区间概率' },
+                  ] }] : []),
+                ]}
+                onChange={value => {
+                  if (value === 'fourier' || value === 'wavefunction') switchTab('lab', false, activeLab, page.id, value)
+                  else openLab(value.slice(5))
+                }} />
+            </Suspense>}
             {!reference && activePage && activePage.id !== page.id &&
               <StudyButton variant="ghost" size="sm" onClick={() => goTo(lesson.pages.indexOf(activePage))}>读这一页</StudyButton>}
             {!reference && canGenerateLab && activeTab === 'lab' && <ExperimentGeneration projectId={project.id} nodeId={node.id}

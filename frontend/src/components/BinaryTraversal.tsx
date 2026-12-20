@@ -5,7 +5,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { StudyButton as Button, AskExperiment } from '@/components/StudyGlass'
 import { Input } from '@/components/ui/input'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { GlassChoices } from './GlassSegments'
 import type { Block } from '@/lib/api'
 import { ordered, reconstruct, recursiveFrames, waitingFrames, type Frame, type Order, type Tree } from '@/lib/binary-traversal'
 import { lineLabel, traversalLines } from '@/lib/lesson-media'
@@ -251,11 +251,11 @@ export function BinaryTraversal({ block, onTraversal, codeText, firstLine, entry
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" aria-pressed={compact} onClick={() => setCompact(!compact)}>静态步骤</Button>
             {canSwitch && (
-              <ToggleGroup type="single" value={order} onValueChange={changeOrder} variant="outline">
-                <ToggleGroupItem value="pre">先序</ToggleGroupItem>
-                {block.mode !== 'reconstruct' && <ToggleGroupItem value="in">中序</ToggleGroupItem>}
-                <ToggleGroupItem value="post">后序</ToggleGroupItem>
-              </ToggleGroup>
+              <GlassChoices label="遍历顺序" value={order} onChange={changeOrder} options={[
+                { value: 'pre', label: '先序' },
+                ...(block.mode === 'reconstruct' ? [] : [{ value: 'in', label: '中序' }]),
+                { value: 'post', label: '后序' },
+              ]} />
             )}
             {block.mode !== 'reconstruct' && block.mode !== 'expression' && (
               <Button size="sm" variant="outline" aria-pressed={swapped}
