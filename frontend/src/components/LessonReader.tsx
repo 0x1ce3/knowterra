@@ -27,6 +27,7 @@ import { LabSessionScope } from './labs/InteractionLab'
 import { ReadingMemory, ReadingPart, useReadingState } from './ReadingMemory'
 import { sessionKey } from '@/lib/interaction-guidance'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
+import { contextBlocksFor, evidenceImagesFor, hasExperiment, isExperimentBlock, readingFlowParts } from '@/lib/reading-flow'
 
 type UpdateProgress = (projectId: string, nodeId: string, progress: NodeProgress) => void
 
@@ -40,16 +41,6 @@ const pageKinds = {
   counter: { label: '易错反例', Icon: TriangleAlert },
   transfer: { label: '迁移思考', Icon: ArrowRightLeft },
   close: { label: '本节收束', Icon: CircleCheck },
-}
-
-function isExperiment(page: LessonPage, block: LessonPage['blocks'][number]) {
-  return block.type === 'lab' || block.type === 'binary-traversal' || (page.kind == null && (
-    block.type === 'tree-representation' || block.type === 'prediction'
-  ))
-}
-
-function hasExperiment(page: LessonPage) {
-  return !page.placeholder && Boolean(page.trace || page.blocks.some(block => isExperiment(page, block)))
 }
 
 type ScreenNavigation = {
@@ -91,8 +82,6 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
 }) {
   const [activeLine, setActiveLine] = useReadingState<number | null>('line', null)
   const [summaryOpen, setSummaryOpen] = useReadingState('summary', false)
-  const [codeOpen, setCodeOpen] = useReadingState('code', false)
-  const [contextOpen, setContextOpen] = useReadingState('context', false)
   const [answeredPredictions, setAnsweredPredictions] = useReadingState<number[]>('answered', [])
   const kind = resolvePageKind(page)
   const legacy = page.kind == null
@@ -104,20 +93,25 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
     : -1
   const blocks = nextPrediction < 0 ? page.blocks : page.blocks.slice(0, nextPrediction + 1)
   const walk = !experiment && !guided && pages && lessonWalk(page, pages)
-  const proof = !experiment && !walk && derivation(page)
+  const proof = !walk && derivation(page)
   const inline = !experiment && guided
   const sourceOrder = new Map(blocks.map((block, index) => [block, index]))
   const visibleBlocks = inline ? blocks.filter(b => !isGuided(b))
-    : showExperimentContext || !experiment ? blocks : blocks.filter(block => isExperiment(page, block))
+    : showExperimentContext || !experiment ? blocks : blocks.filter(block => isExperimentBlock(page, block))
+  // A derivation already renders formula/steps as its own guided sequence.
+  // Remove those source blocks from the surrounding context so the same proof
+  // is never shown twice in the integrated lab flow.
+  const explanationBlocks = experiment ? contextBlocksFor({ ...page, blocks }).filter(block =>
+    !proof || (block.type !== 'formula' && block.type !== 'steps')) : []
   const treeLab = experiment && visibleBlocks.some(b => b.type === 'binary-traversal')
   const linkedTraversal = page.code
     ? visibleBlocks.find(block => block.type === 'binary-traversal' && block.code_lines) ??
       visibleBlocks.find(block => block.type === 'binary-traversal')
     : undefined
   const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
-  const includeImages = !experiment || showExperimentContext || linkedTraversal || visibleBlocks.some(block => block.type === 'binary-traversal')
-  const slides = includeImages ? page.images : []
-  const code = !experiment || page.trace || linkedTraversal ? page.code : null
+  const includeImages = !experiment || showExperimentContext || Boolean(evidenceImagesFor(page).length)
+  const slides = includeImages ? evidenceImagesFor(page, Boolean(experiment || showExperimentContext)) : []
+  const code = !experiment || Boolean(page.code) ? page.code : null
   const companion = experiment || slides.length || code || hasExperiment(page) ? -1 : companionIndex(visibleBlocks, kind === 'hook')
   const paired = !experiment && !guided && (slides.length > 0 || Boolean(code) || companion >= 0)
   const fork = companion < 0 ? undefined : forkLabels(visibleBlocks[companion])
@@ -135,14 +129,27 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
   const deferSummary = (!experiment && guided) || (kind === 'hook' && visibleBlocks.some(block => block.type === 'prediction'))
   const slideViews = slides.map((slide, i) => <ReadingPart key={i} id={'image-' + i}><AnnotatedSlide projectId={project.id} slide={slide} /></ReadingPart>)
   const codeView = code && <AnnotatedCode projectId={project.id} sourceCode={code} activeLine={activeLine} onLine={setActiveLine} />
+  const flowParts = readingFlowParts({ ...page, blocks }, Boolean(experiment))
   return (
     <article className={cn('mx-auto grid w-full min-w-0 grid-cols-1 items-start gap-y-5 wrap-anywhere',
       paired ? '@[65rem]/reader:grid-cols-[minmax(0,1.16fr)_minmax(0,1fr)] @[65rem]/reader:grid-rows-[auto_1fr] @[65rem]/reader:gap-x-8'
-        : experiment || walk || proof || hasExperiment(page) ? 'max-w-6xl' : 'max-w-3xl')}>
-      {!treeLab && !(experiment && guided) && <div className="min-w-0 space-y-5">
+        : experiment || walk || proof || hasExperiment(page) ? 'max-w-6xl' : 'max-w-3xl')}
+      data-reading-flow={flowParts.join(' ')}>
+      {experiment && <section aria-label="本页依据与讲解" className="min-w-0 space-y-5 rounded-2xl border border-[var(--beat-rule)] bg-[var(--beat-paper)]/70 p-4 shadow-sm sm:p-6">
         <PageHeading page={page} navigation={navigation} />
         {!deferSummary && summary}
-        {!inline && <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />}
+        <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />
+        {proof && <Derivation items={proof} render={block => <DocumentSection block={block} />} />}
+        {explanationBlocks.map((block, index) => <ReadingPart key={index} id={'context-block-' + index}>
+          <DocumentSection block={block} />
+        </ReadingPart>)}
+        {slideViews}
+        {codeView}
+      </section>}
+      {!treeLab && !(experiment && guided) && <div className="min-w-0 space-y-5">
+        {!experiment && <PageHeading page={page} navigation={navigation} />}
+        {!deferSummary && summary}
+        {!inline && !experiment && <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />}
       </div>}
       {paired && <aside aria-label="本页图解与示例"
         className="min-w-0 space-y-5 @[65rem]/reader:col-start-2 @[65rem]/reader:row-span-2 @[65rem]/reader:row-start-1">
@@ -159,9 +166,9 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
             <ReadingPart key={index} id={'block-' + index}><DocumentSection block={block} heading={page.title} /></ReadingPart>)}
           <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />
         </>}
-        {!paired && !treeLab && slideViews}
+        {!paired && !experiment && !treeLab && slideViews}
         {page.trace && <ReadingPart id="search"><SearchTrace trace={page.trace} codeText={page.code?.text} onLine={setActiveLine} /></ReadingPart>}
-        {proof ? <Derivation items={proof} render={block => <DocumentSection block={block} />} /> :
+        {proof && !experiment ? <Derivation items={proof} render={block => <DocumentSection block={block} />} /> :
           visibleBlocks.map((block, index) => (index !== companion || example) &&
           <ReadingPart key={index} id={'block-' + sourceOrder.get(block)}>
             {walk && block === walk.steps
@@ -176,18 +183,7 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
               firstLine={block === linkedTraversal ? page.code?.first_line : undefined}
               codeText={block === linkedTraversal ? page.code?.text : undefined} />}
           </ReadingPart>)}
-        {treeLab && <Collapsible open={contextOpen} onOpenChange={setContextOpen} className="space-y-2">
-          <CollapsibleTrigger asChild><Button size="sm" variant="outline">查看实验讲解</Button></CollapsibleTrigger>
-          <CollapsibleContent className="space-y-3">
-            {summary}
-            <LessonText text={page.introduction} />
-            {slideViews}
-          </CollapsibleContent>
-        </Collapsible>}
-        {!paired && (experiment && linkedTraversal ? <Collapsible open={codeOpen} onOpenChange={setCodeOpen}>
-          <CollapsibleTrigger asChild><Button size="sm" variant="outline">对照原码与逐行注解</Button></CollapsibleTrigger>
-          <CollapsibleContent className="pt-2">{codeView}</CollapsibleContent>
-        </Collapsible> : codeView)}
+        {!paired && !experiment && codeView}
         {deferSummary && summary && <Collapsible open={summaryOpen} onOpenChange={setSummaryOpen} className="space-y-2">
           <CollapsibleTrigger asChild><Button variant="outline" size="sm">核对本页要点</Button></CollapsibleTrigger>
           <CollapsibleContent>{summary}</CollapsibleContent>
