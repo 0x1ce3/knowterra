@@ -1,10 +1,11 @@
 import { ClassroomGate, AccountButton } from '@/components/ClassroomGate'
 import { canConfigure, identity, projectPreference } from '@/lib/identity'
-import { courseIndex } from '@/lib/study-route'
+import { isTeachingTarget, readingTargets } from '@/lib/study-route'
+import { mergeCompletedLesson, mergePrefetched } from '@/lib/lesson-sync'
 import {
-  AlertCircle, Backpack, ClipboardList, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
+  AlertCircle, Backpack, ClipboardList, LoaderCircle, Map, MessageSquare, Moon, Mountain, Settings2, Sun,
 } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -38,16 +39,10 @@ import { Tutor } from './components/Tutor'
 
 type Overlay = 'create' | 'settings' | 'source' | 'material' | null
 
-function learningNodes(project:Project) {
-  const nodes=project.regions.flatMap(region=>region.nodes)
-  if(!project.exploration_map)return nodes
-  const index=courseIndex(project.exploration_map,nodes)
-  const targets=new Set([...index.ids,...index.unassigned])
-  return nodes.filter(n=>targets.has(n.id))
-}
+const CourseLandscape = lazy(() => import('./components/CourseLandscape'))
 
 function summaryOf(project: Project): ProjectSummary {
-  const allNodes = learningNodes(project)
+  const allNodes = readingTargets(project.regions)
   const exploredCount = allNodes.filter(node => project.progress[node.id]?.explored || project.progress[node.id]?.mastered).length
   return {
     id: project.id,
@@ -81,6 +76,19 @@ function ThemeToggleButton() {
 }
 
 function KnowTerraShell() {
+  const [landscape, setLandscape] = useState(() => {
+    const atlas = new URLSearchParams(location.search).get('atlas')
+    if (atlas) return atlas === 'landscape'
+    return localStorage.getItem(projectPreference() + ':atlas') === 'landscape'
+  })
+  function switchAtlas() {
+    const next = landscape ? 'classic' : 'landscape'
+    setLandscape(!landscape)
+    localStorage.setItem(projectPreference() + ':atlas', next)
+    const url = new URL(location.href)
+    url.searchParams.set('atlas', next)
+    history.replaceState(history.state, '', url)
+  }
   const [list, setList] = useState<ProjectSummary[]>([])
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
@@ -213,7 +221,7 @@ function KnowTerraShell() {
   const openNodeCard = useCallback((next: KnowledgeNode, _area: Region, pageId: string | null = null) => {
     setInitialPageId(pageId)
     setOpenNodeId(next.id)
-    if (project && !project.progress[next.id]) {
+    if (project && isTeachingTarget(next) && !project.progress[next.id]) {
       const id = project.id
       void api.progress(id, next.id, 'open')
         .then(result => updateProgress(id, next.id, result.progress))
@@ -302,15 +310,30 @@ function KnowTerraShell() {
   }
 
   const prefetchProjectId = project?.format === 'custom' && service?.model_configured ? project.id : null
+  const targets = useMemo(() => project ? readingTargets(project.regions) : [], [project?.regions])
+  const cachedCount = useRef(0)
+  cachedCount.current = useMemo(() => targets.filter(n =>
+    n.lesson ? n.lesson.status !== 'failed' : n.blocks.length).length, [targets])
   useEffect(() => {
     if (!prefetchProjectId) return
     const projectId = prefetchProjectId
     const controller = new AbortController()
+    let synced = cachedCount.current
     let timer: number
     async function update() {
       try {
         const counts = await api.lessonPrefetchStatus(projectId, controller.signal)
-        if (!controller.signal.aborted) setPrefetch({ projectId, counts })
+        if (controller.signal.aborted) return
+        setPrefetch({ projectId, counts })
+        const delivered = counts.ready + counts.partial
+        // One snapshot per batch of finished lessons. Polling the counters alone
+        // leaves the directory stale and sends an unnecessary foreground POST.
+        if (delivered > Math.max(cachedCount.current, synced)) {
+          const fresh = await api.project(projectId, controller.signal)
+          if (controller.signal.aborted) return
+          setProject(current => current ? mergePrefetched(current, fresh) : null)
+          synced = delivered
+        }
       } catch {
         // Keep polling when the local server is temporarily unavailable.
       }
@@ -326,15 +349,8 @@ function KnowTerraShell() {
   }, [prefetchProjectId])
   const generation = prefetch?.projectId === prefetchProjectId ? prefetch?.counts : undefined
 
-  const mergeLesson = useCallback((next: Project, nodeId: string) => {
-    const generated = next.regions.flatMap(region => region.nodes).find(node => node.id === nodeId)
-    if (!generated?.lesson) return
-    setProject(current => current?.id === next.id ? {
-      ...current,
-      regions: current.regions.map(region => ({
-        ...region, nodes: region.nodes.map(node => node.id === nodeId ? generated : node),
-      })),
-    } : current)
+  const mergeLesson = useCallback((next: Project, nodeId: string, requested?: KnowledgeNode) => {
+    setProject(current => current ? mergeCompletedLesson(current, next, nodeId, requested) : current)
   }, [])
 
   const mergePublication = useCallback((projectId: string, published: PublishLessonResponse) => {
@@ -350,7 +366,6 @@ function KnowTerraShell() {
     } : current)
   }, [])
 
-  const targets = useMemo(() => project ? learningNodes(project) : [], [project])
   const openEntry = useMemo(() => {
     if (!project || !openNodeId) return null
     for (let regionIndex = 0; regionIndex < project.regions.length; regionIndex++) {
@@ -391,7 +406,13 @@ function KnowTerraShell() {
 
   const mainWorkspace = (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {project.exploration_map ? (
+      {landscape ? (
+        <Suspense fallback={<LoaderCircle role="status" aria-label="载入大陆" className="m-auto animate-spin" />}>
+          <CourseLandscape key={project.id} project={project}
+            activeNodeId={openNodeId} onOpenNode={openNodeCard}
+            onSource={openSource} paused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)} />
+        </Suspense>
+      ) : project.exploration_map ? (
         <ExplorationAtlas
           key={project.id}
           root={project.exploration_map}
@@ -506,12 +527,17 @@ function KnowTerraShell() {
             </Breadcrumb>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-3">
+            <Button variant="ghost" size="sm" className="px-2" onClick={switchAtlas}
+              aria-label={landscape ? '切换到原地图' : '切换到连续大陆'}>
+              {landscape ? <Map /> : <Mountain />}
+              <span className="hidden lg:inline">{landscape ? '原地图' : '连续大陆'}</span>
+            </Button>
             <Tooltip>
               <TooltipTrigger asChild>
                 <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5">
                   <span className="hidden text-xs text-muted-foreground sm:inline">进度</span>
-                  <Progress value={progressPercent} aria-label="学习进度" className="h-1.5 w-10 sm:w-24" />
+                  <Progress value={progressPercent} aria-label="学习进度" className="hidden h-1.5 w-10 sm:block sm:w-24" />
                   <span className="text-xs font-medium tabular-nums">
                     {exploredCount}/{allNodes.length}
                   </span>
@@ -530,8 +556,9 @@ function KnowTerraShell() {
             {generation && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <span className="text-xs text-muted-foreground tabular-nums" role="status">
-                    微课 {generation.ready}/{project.regions.reduce((n,r)=>n+r.nodes.length,0)}
+                  <span className="hidden text-xs text-muted-foreground tabular-nums sm:inline" role="status">
+                    微课 {generation.ready}/{allNodes.length}
+                    {generation.partial > 0 && <span className="hidden md:inline"> · {generation.partial} 节待补全</span>}
                     {generation.running > 0 && <span className="hidden sm:inline"> · {generation.running} 节生成中</span>}
                     {generation.failed > 0 && <span className="hidden sm:inline"> · {generation.failed} 节失败</span>}
                   </span>

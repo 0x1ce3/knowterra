@@ -568,7 +568,7 @@ export function GlassLayer({
     // overlays. Snapshot it directly at native resolution, avoiding a DOM
     // traversal and an intermediate texture copy for every marker on every frame.
     const atlas = clear && !backdrop && !except
-      ? host.closest('#root')?.querySelector<HTMLCanvasElement>(':scope > canvas[data-atlas-source]')
+      ? host.closest('[data-atlas-root],#root')?.querySelector<HTMLCanvasElement>(':scope > canvas[data-atlas-source]')
       : null
     let w = 0
     let h = 0

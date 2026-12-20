@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { continuation } from '@/lib/study-route'
+import { firstReadingPage, readingKey } from '@/lib/lesson-sync'
 import { acknowledgeSubmission, corrections, feedbackDetails, learnerKey, legacyChoices, practiceStart, prepareSubmission, readDraft, saveDraft } from '@/lib/practice-route'
 import { identity, learnerScope } from '@/lib/identity'
 import { SubmissionHistory, VersionNotice, type StaleAnswers } from './SubmissionHistory'
@@ -559,17 +560,19 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   onReadingPageChange?: (page: ReadingPageContext | null) => void
 }) {
   // Explicit jumps and the existing wrong-answer review take precedence.
-  const bookmark = learnerKey('atlas:page:' + JSON.stringify([project.id, node.id]), learnerScope())
+  const bookmark = readingKey(identity().mode, learnerScope(), project.id, node)
+  const legacyBookmark = learnerKey('atlas:page:' + JSON.stringify([project.id, node.id]), learnerScope())
   const labRevision = lesson.delivery_key ?? lesson.published_at
   const [selectedId, setSelectedId] = useState(() => {
     if (initialPageId) return initialPageId
     if (!preview) {
       try {
-        const saved = sessionStorage.getItem(bookmark)
-        if (saved && lesson.pages.some(p => p.id === saved && !p.placeholder)) return saved
+        const saved = sessionStorage.getItem(bookmark) ?? localStorage.getItem(bookmark)
+          ?? sessionStorage.getItem(legacyBookmark)
+        return firstReadingPage(lesson.pages, saved)
       } catch { /* storage disabled */ }
     }
-    return lesson.pages[0]?.id
+    return firstReadingPage(lesson.pages)
   })
   const [resumeId, setResumeId] = useState<string>()
   const [tab, setTab] = useState<LessonTab>('reading')
@@ -600,11 +603,15 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   const readingPageId = activeTab === 'reading' && !page?.placeholder ? page?.id : undefined
   useEffect(() => {
     if (readingPageId && !preview) {
-      try { sessionStorage.setItem(bookmark, readingPageId) } catch { /* storage disabled */ }
+      try {
+        sessionStorage.setItem(bookmark, readingPageId)
+        sessionStorage.removeItem(legacyBookmark)
+      } catch { /* storage disabled */ }
+      try { localStorage.setItem(bookmark, readingPageId) } catch { /* session only */ }
     }
     if (readingPageId) setVisited(previous =>
       previous.has(readingPageId) ? previous : new Set([...previous, readingPageId]))
-  }, [readingPageId, bookmark, preview])
+  }, [readingPageId, bookmark, legacyBookmark, preview])
   const heading = useRef<HTMLHeadingElement>(null)
   const interacted = useRef(Boolean(initialPageId))
   const [marking, setMarking] = useState(false)
@@ -688,7 +695,10 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
 
   // Mount just the visible screen, including when the same task is opened
   // in focus mode. Changed material must not inherit old answers or inputs.
-  const scope = JSON.stringify([identity().mode, bookmark, labRevision, activePage?.id])
+  // Lab persistence already has a versioned contract. Never put the new
+  // bookmark key into it: existing answers would be orphaned, and a preview
+  // would remount its controls the instant the delivery key arrived.
+  const scope = JSON.stringify([identity().mode, legacyBookmark, labRevision, activePage?.id])
   // The delivery key only arrives after preview. Keep the same in-memory
   // controls across that transition when the actual screen is unchanged.
   // Persistent prediction records stay isolated by the delivery key.
@@ -697,7 +707,7 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
     if (!preview && !firstDelivery.current) firstDelivery.current = { key: labRevision }
   }, [preview, labRevision])
   const changed = firstDelivery.current && firstDelivery.current.key !== labRevision
-  const inMemoryScope = JSON.stringify([identity().mode, bookmark, activePage?.id, changed ? ['revision', labRevision] : null])
+  const inMemoryScope = JSON.stringify([identity().mode, legacyBookmark, activePage?.id, changed ? ['revision', labRevision] : null])
   const screenKey = useMemo(() => sessionKey(inMemoryScope, JSON.stringify(activePage) ?? '')!, [inMemoryScope, activePage])
   const content = activePage && activeTab !== 'practice' && !activePage.placeholder && (
     <ReadingMemory cells={memory}>
@@ -713,6 +723,9 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
     </ReadingMemory>
   )
   const pendingPages = lesson.pages.flatMap((item, i) => item.degraded || item.placeholder ? [i + 1] : [])
+  const onlyFallback = lesson.pages.some(item => item.placeholder) && pendingPages.length === lesson.pages.length
+  const nextAvailable = page?.placeholder ? lesson.pages.findIndex((item, i) => i > safeIndex && !item.placeholder) : -1
+  const pendingSources = page?.placeholder && page.sources?.length ? page.sources : node.source_refs
   const hasNext = safeIndex + 1 < lesson.pages.length
   const closePage = page && !page.placeholder && !hasNext && resolvePageKind(page) === 'close'
   const nextNode = closePage ? continuation(project,node.id,page.next_node_id) : undefined
@@ -740,7 +753,9 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
       {(lesson.status === 'partial' || lesson.status === 'failed') && (
         <Alert variant={lesson.status === 'failed' ? 'destructive' : 'default'}>
           <AlertDescription className="flex flex-wrap items-center gap-2">
-            {lesson.practice_only ? '测验组装未通过，原讲解可正常阅读。' : lesson.status === 'partial' ? '本节部分内容待完善，其余讲解可正常阅读。' : '本节微课未能生成。'}
+            {lesson.practice_only ? '测验组装未通过，原讲解可正常阅读。'
+              : onlyFallback ? '完整讲解还未生成，可先对照原课件。'
+              : lesson.status === 'partial' ? '本节部分内容待完善，其余讲解可正常阅读。' : '本节微课未能生成。'}
             {lesson.status === 'partial' && pendingPages.length > 0 &&
               <span>待补页码 {pendingPages.join('、')}</span>}
             {onRetry && !lesson.published_at && !lesson.reviewed_by_teacher && <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>
@@ -786,10 +801,16 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
                 <Alert>
                   <AlertDescription className="flex flex-wrap items-center gap-2">
                     该页暂不可用
-                    {hasNext ? <Button variant="outline" size="sm" onClick={() => goTo(safeIndex + 1)}>跳到下一页</Button>
+                    {nextAvailable >= 0 ? <Button variant="outline" size="sm" onClick={() => goTo(nextAvailable)}>到下一可读页</Button>
                       : hasPractice && <Button variant="outline" size="sm" onClick={() => switchTab('practice', true)}>查看测验</Button>}
                   </AlertDescription>
                 </Alert>
+                <div className="flex flex-wrap gap-1" aria-label="课件依据">
+                  {pendingSources.map(ref => <Button variant="outline" size="sm" key={ref.material_id + ':' + ref.page}
+                    className="h-auto max-w-full whitespace-normal text-start" onClick={() => onSource(ref.material_id, ref.page)}>
+                    {project.materials.find(m => m.id === ref.material_id)?.filename ?? '课件'} · 第 {ref.page} 页
+                  </Button>)}
+                </div>
               </div>
             ) : content}
             {closePage && !preview && <Card className="gap-3 border-emerald-200 bg-emerald-50 px-4 py-4 shadow-none">

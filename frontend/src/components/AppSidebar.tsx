@@ -34,6 +34,30 @@ interface AppSidebarProps {
   onOpenCreateProject: () => void
 }
 
+export function UnmappedSources({ project, onOpenSource }: Pick<AppSidebarProps, 'project' | 'onOpenSource'>) {
+  const missing = project.source_coverage?.unmapped
+  if (!missing?.length) return null
+  return (
+    <Collapsible>
+      <CollapsibleTrigger asChild>
+        <Button variant="ghost" size="sm" className="w-full justify-start text-xs">
+          <FileText />未关联的原页 · {missing.length}
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-1">
+        {missing.map(ref => (
+          <Button key={ref.material_id + ':' + ref.page} data-unmapped-page={ref.page}
+            onClick={() => onOpenSource(ref.material_id, ref.page)} variant="ghost" size="sm"
+            className="h-auto w-full justify-start text-xs">
+            <span className="truncate">{project.materials.find(m => m.id === ref.material_id)?.filename ?? '课件'}</span>
+            <span className="shrink-0">第 {ref.page} 页</span>
+          </Button>
+        ))}
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
 export function AppSidebar({
   project,
   projects,
@@ -148,7 +172,7 @@ export function AppSidebar({
                     const tone = regionTone(regionIndex)
                     const targets = region.nodes.filter(isTeachingTarget)
                     if (!targets.length) return null
-                    const done = targets.filter(node => project.progress[node.id]?.explored).length
+                    const done = targets.filter(node => project.progress[node.id]?.explored || project.progress[node.id]?.mastered).length
                     const isOpen = activeRegionId ? activeRegionId === region.id : regionIndex === 0
 
                     return (
@@ -182,7 +206,7 @@ export function AppSidebar({
                                         onClick={() => onSelectNode(node, region)}
                                         className="w-full text-left"
                                       >
-                                        {progress?.explored ? (
+                                        {progress?.explored || progress?.mastered ? (
                                           <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
                                         ) : (node.lesson ? node.lesson.practice_count > 0 : node.quiz !== null) ? (
                                           <CircleHelp className="size-3.5 shrink-0 text-muted-foreground" />
@@ -236,22 +260,7 @@ export function AppSidebar({
                 {project.regions.flatMap(region => region.nodes).filter(n => n.teaching_role === 'review').map(n =>
                   <p key={n.id}>待核 · {n.title} · {n.teaching_reason}</p>
                 )}
-                {project.source_coverage.unmapped.length > 0 && (
-                  <Collapsible>
-                    <CollapsibleTrigger asChild>
-                      <Button variant="ghost" size="sm">查看未关联的原页</Button>
-                    </CollapsibleTrigger>
-                    <CollapsibleContent asChild>
-                      <ul className="mt-1 list-inside list-disc">
-                        {project.source_coverage.unmapped.map(ref => (
-                          <li key={`${ref.material_id}:${ref.page}`}>
-                            {project.materials.find(material => material.id === ref.material_id)?.filename ?? '课件'} · 第 {ref.page} 页
-                          </li>
-                        ))}
-                      </ul>
-                    </CollapsibleContent>
-                  </Collapsible>
-                )}
+                <UnmappedSources project={project} onOpenSource={onOpenSource} />
               </div>
             )}
             <SidebarGroup>

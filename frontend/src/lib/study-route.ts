@@ -67,6 +67,8 @@ export type CourseIndex = {
   ids: string[]
   scopes: Map<string, MapScope>
   paths: Map<string, ExplorationMap[]>
+  /** Includes guides that are read from the HUD instead of a spatial pin. */
+  owners: Map<string, ExplorationMap[]>
   /** Teachable nodes present in the course data but absent from the spatial map. */
   unassigned: string[]
 }
@@ -77,12 +79,12 @@ export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]): CourseIndex
   const entries=new Map(nodes.map(n=>[n.id,n]))
   const scopes=new Map<string,MapScope>()
   const paths=new Map<string,ExplorationMap[]>()
-  const mapped=new Set<string>()
+  const owners=new Map<string, ExplorationMap[]>()
   function visit(map:ExplorationMap, parents:ExplorationMap[]):MapScope {
     const path=[...parents,map]
     const direct=[...new Set(map.node_ids.filter(id=>entries.has(id)))]
-    direct.forEach(id => mapped.add(id))
     const children=map.children.map(child=>visit(child,path))
+    for(const id of direct)if(!owners.has(id))owners.set(id,path)
     const ids=[...new Set([...direct,...children.flatMap(c=>c.ids)])]
     const parentsHere=new Set(ids.map(id=>entries.get(id)?.parent_id))
     const overviewIds=direct.filter(id=>{
@@ -116,8 +118,8 @@ export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]): CourseIndex
   const unassigned = nodes
     .filter(isTeachingTarget)
     .map(node => node.id)
-    .filter(id => !mapped.has(id))
-  return {ids,scopes,paths,unassigned}
+    .filter(id => !owners.has(id))
+  return {ids,scopes,paths,owners,unassigned}
 }
 
 type Progress=Record<string,NodeProgress|undefined>
@@ -137,16 +139,15 @@ export function progressFor(ids:string[], progress:Progress, wrong:ReadonlyMap<s
   return {explored,mastered,total,percent,masteredPercent,weakCount,status,progressIds:ids} as const
 }
 
-export function routeSteps(index:ReturnType<typeof courseIndex>,links:Link[],progress:Progress, plan?:Project['study_route']){
+export function routeSteps(index:CourseIndex,links:Link[],progress:Progress, plan?:Project['study_route'], destinations = index.ids){
   const done=(id:string)=>!!(progress[id]?.explored || progress[id]?.mastered)
-  const order=plan ? [...new Set([...plan.ids.filter(id=>index.paths.has(id)),...index.ids])]
-    : studyOrder(index.ids,links,()=>false)
+  const order=readingOrder(destinations,links,plan)
   const pending=order.filter(id=>!done(id))
   const number=new Map(order.map((id,i)=>[id,i+1]))
   const prerequisites=new Map<string,Set<string>>()
   for(const link of links){
     const {source,target} = link
-    if(!prerequisite(link) || source===target || !index.paths.has(source) || !index.paths.has(target))continue
+    if(!prerequisite(link) || source===target || !number.has(source) || !number.has(target))continue
     if(plan && number.get(source)! > number.get(target)!)continue
     if(!prerequisites.has(target))prerequisites.set(target,new Set())
     prerequisites.get(target)!.add(source)
@@ -154,16 +155,58 @@ export function routeSteps(index:ReturnType<typeof courseIndex>,links:Link[],pro
   // A recommendation points at a real immediate child at each depth.
   const nextByMap=new Map<string,string>()
   for(const id of pending){
-    for(const map of index.paths.get(id)!)if(!nextByMap.has(map.id))nextByMap.set(map.id,id)
+    for(const map of index.paths.get(id) ?? [])if(!nextByMap.has(map.id))nextByMap.set(map.id,id)
   }
   return {order,pending,nextByMap,prerequisites,number}
 }
 
+// A spatial map can omit a lesson or show it as a guide. The course manifest,
+// not the number of pins on screen, owns reading, progress and continuation.
+export function readingTargets(regions: Project['regions']) {
+  return regions.flatMap(region => region.nodes.filter(isTeachingTarget))
+}
+
+function readingOrder(ids: string[], edges: Link[], plan?: Project['study_route']) {
+  const eligible = new Set(ids)
+  return plan
+    ? [...new Set([...plan.ids.filter(id => eligible.has(id)), ...ids])]
+    : studyOrder(ids, edges, () => false)
+}
+
+export function courseDirectory(project: Project) {
+  const entries = new Map(project.regions.flatMap(region =>
+    region.nodes.map(node => [node.id, { node, region }] as const)))
+  const root = project.exploration_map
+  const index = root ? courseIndex(root, [...entries.values()].map(entry => entry.node)) : null
+  const groups = new Map<string, { id: string; title: string; ids: string[] }>()
+  const byId = new Map<string, { node: KnowledgeNode; region: Project['regions'][number]; path: ExplorationMap[]; group: number; position: number }>()
+  const references = []
+  for (const [id, { node, region }] of entries) {
+    if (!isTeachingTarget(node)) {
+      if (node.teaching_role !== 'container') references.push({ node, region })
+      continue
+    }
+    const chapter = index?.owners.get(id)?.[1]
+    const key = chapter ? 'map:' + chapter.id : 'region:' + region.id
+    let group = groups.get(key)
+    if (!group) {
+      group = { id: key, title: chapter?.title ?? region.title, ids: [] }
+      groups.set(key, group)
+    }
+    group.ids.push(id)
+  }
+  // No title matching or invented map paths, even for a legacy flat course.
+  const sections = [...groups.values()]
+  sections.forEach((group, i) => group.ids.forEach((id, position) => {
+    byId.set(id, { ...entries.get(id)!, path: index?.owners.get(id) ?? [], group: i, position })
+  }))
+  return { sections, byId, references, order: readingOrder(readingTargets(project.regions).map(n => n.id), project.edges, project.study_route) }
+}
+
 export function continuation(project:Project, current:string, suggested?:string|null){
-  const nodes=project.regions.flatMap(region=>region.nodes)
-  const eligible=new Map(nodes.filter(isTeachingTarget).map(n=>[n.id,n]))
-  if(!project.study_route)return suggested && suggested!==current ? eligible.get(suggested) : undefined
-  const next=project.study_route.ids.find(id=>id!==current && eligible.has(id)
+  const eligible=new Map(readingTargets(project.regions).map(n=>[n.id,n]))
+  if(!project.study_route && suggested && suggested!==current && eligible.has(suggested))return eligible.get(suggested)
+  const next=readingOrder([...eligible.keys()],project.edges,project.study_route).find(id=>id!==current
     && !project.progress[id]?.explored && !project.progress[id]?.mastered)
   return next ? eligible.get(next) : undefined
 }

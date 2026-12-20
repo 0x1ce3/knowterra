@@ -10,7 +10,7 @@ import { matchRoute, type courseIndex, type routeSteps } from '@/lib/study-route
 type Props = {
   index: ReturnType<typeof courseIndex>
   route: ReturnType<typeof routeSteps>
-  entries: Map<string, {node: KnowledgeNode}>
+  entries: Map<string, {node: KnowledgeNode; region: Project['regions'][number]}>
   project: Project
   weakCounts: Map<string,number>
   goTo: (id:string)=>boolean
@@ -49,7 +49,7 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
   const next=pending[0]
   const [offset,setOffset]=useState(0)
   const matches=useMemo(()=>open ? order.flatMap((id,i)=>
-    !query || matchRoute(index.paths.get(id)!,entries.get(id)!.node.title,query) ? [{id,number:i+1}] : []
+    !query || matchRoute(index.owners.get(id) ?? [], entries.get(id)!.region.title + ' ' + entries.get(id)!.node.title, query) ? [{id,number:i+1}] : []
   ) : [],[open,order,index,entries,query])
   const start=offset<matches.length ? offset : 0
   function jump(id:string){
@@ -86,9 +86,9 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
       <div key={query+start} className="min-h-0 px-3 pb-3 overflow-y-auto overscroll-contain" aria-label="传送目的地">
         {!matches.length && <p role="status" className="p-4 text-sm text-sky-200/70">未找到匹配的知识点</p>}
         {matches.slice(start,start+pageSize).map(({id,number})=>{
-          const path=index.paths.get(id)!
+          const path=index.owners.get(id)
           const title=entries.get(id)!.node.title
-          const trail=path.map(m=>m.title).join(' › ')
+          const trail=path?.map(m=>m.title).join(' › ') ?? entries.get(id)!.region.title
           const state=project.progress[id]
           const weak=weakCounts.get(id)??0
           const prior=Array.from(prerequisites.get(id)??[],key=>entries.get(key)!.node.title)

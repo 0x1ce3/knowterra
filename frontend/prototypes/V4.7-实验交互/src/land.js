@@ -4,6 +4,7 @@ export const clamp=(x,a=0,b=1)=>max(a,min(b,x))
 let seed=7543
 export const rnd=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296)
 const v=Float32Array.from({length:65536},()=>rnd()*2-1)
+const terrainSeed=seed
 export function noise(x,y){
  const i=floor(x),j=floor(y),k=(i+256*j)&65535
  x-=i;y-=j;x*=x*(3-2*x);y*=y*(3-2*y)
@@ -103,7 +104,9 @@ export function H(x,y){
  x-=i;y-=j
  return (A[k]*(1-x)+A[k+1]*x)*(1-y)+(A[k+size]*(1-x)+A[k+size+1]*x)*y
 }
-export function land(scene,dusk){
+export function land(scene,dusk,ownedTextures=new Set()){
+ // A course or map switch remounts the scene. Keep settlements on their anchors.
+ seed=terrainSeed
  const nightHeat=new Uint8Array(A.length)
  const pos=[],col=[],idx=[],tex=new Uint8Array(size*size),fields=[]
  // Narrow rock spines visible beyond the north coast. They belong to the
@@ -248,6 +251,8 @@ export function land(scene,dusk){
  }
  mesh.receiveShadow=mesh.castShadow=true;scene.add(mesh)
  const depths=new T.DataTexture(tex,size,size,T.RedFormat)
+ // Both samplers live in onBeforeCompile closures, outside the material properties.
+ ownedTextures.add(grainMap);ownedTextures.add(depths)
  depths.magFilter=depths.minFilter=T.LinearFilter;depths.needsUpdate=true
  const sea=new T.MeshLambertMaterial()
  const water=new T.Mesh(new T.PlaneGeometry(1400,1400),sea)

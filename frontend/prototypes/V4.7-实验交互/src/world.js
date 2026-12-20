@@ -4,6 +4,7 @@ import {land,clamp,sin,cos,hypot,PI} from './land'
 import {build} from './model'
 import {getGlassEngine,setGlassSceneStamp} from './components/liquid-glass/engine'
 export function world(canvas,night=false){
+ const scope=canvas.closest('[data-atlas-root]')??document
  setGlassSceneStamp(0)
  const scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,.4,720)
  camera.up.set(0,0,1)
@@ -26,7 +27,8 @@ export function world(canvas,night=false){
  // Keep the same sun direction and static shadow map. Vary incident light
  // and material uniforms without rebuilding geometry or compiling a variant.
  const dusk={value:night?1:0}
- const clock=land(scene,dusk),animate=build(scene,clock,dusk)
+ const ownedTextures=new Set()
+ const clock=land(scene,dusk,ownedTextures),animate=build(scene,clock,dusk)
  const daylight=light.color.clone(),moon=new T.Color(0xa5caff)
  const skyDay=sky.color.clone(),skyNight=new T.Color(0x8eaef3)
  const bounceDay=sky.groundColor.clone(),bounceNight=new T.Color(0x805973)
@@ -73,9 +75,10 @@ export function world(canvas,night=false){
   dirty=true
  }
  window.addEventListener('resize',size)
- document.addEventListener('visibilitychange',()=>{
+ function visibilityChanged(){
    if(!document.hidden){dirty=true;prevTime=performance.now();schedule()}
- })
+ }
+ document.addEventListener('visibilitychange',visibilityChanged)
  function compose({pos,angle,near}){
   const [x,y,height]=pos
   const vertical=w<720
@@ -144,22 +147,22 @@ export function world(canvas,night=false){
    scene.fog.near=distance+frame*.15
    scene.fog.far=distance+frame*1.42
    if(!markers){
-     markers=Array.from(document.querySelectorAll('[data-pos]'),el=>{
+     markers=Array.from(scope.querySelectorAll('[data-pos]'),el=>{
        markerSizes.observe(el)
        return {el,width:el.offsetWidth,height:el.offsetHeight,pos:el.dataset.pos.split(',').map(Number)}
      })
-     north=document.querySelector('#north')
+     north=scope.querySelector('#north')
    }
    const occupied=[]
    // Keep stops outside clickable overlays. Only read bounds when layout
    // changes, before writing any marker positions.
    if(layoutDirty){
-     const el=document.querySelector('.directory')
+     const el=scope.querySelector('.directory')
      if(el!==directory){
        watchIndex.disconnect();directory=el
        if(el)watchIndex.observe(el)
      }
-     obstacles=Array.from(document.querySelectorAll('.directory,header,nav,.strip-card,#show'))
+     obstacles=Array.from(scope.querySelectorAll('.directory,header,nav,.strip-card,#show,[data-map-obstacle]'))
        .filter(el=>el.offsetWidth>0).map(el=>el.getBoundingClientRect())
      layoutDirty=false
    }
@@ -299,6 +302,28 @@ export function world(canvas,night=false){
  }
  schedule()
  return {
+  dispose(){
+    cancelAnimationFrame(pending)
+    window.removeEventListener('resize',size)
+    document.removeEventListener('visibilitychange',visibilityChanged)
+    document.fonts?.removeEventListener('loadingdone',invalidateLayout)
+    markerSizes.disconnect();watchIndex.disconnect()
+    canvas.onwheel=canvas.oncontextmenu=canvas.onpointerdown=canvas.onpointermove=null
+    canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=null
+    const resources=new Set(ownedTextures)
+    scene.traverse(obj=>{
+      if(obj.geometry)resources.add(obj.geometry)
+      if(obj.isInstancedMesh)resources.add(obj)
+      if(obj.material)for(const m of [obj.material].flat()){
+        resources.add(m)
+        for(const value of Object.values(m))if(value?.isTexture)resources.add(value)
+      }
+    })
+    for(const resource of resources)resource.dispose()
+    light.shadow.dispose()
+    renderer.dispose()
+    if(!renderer.getContext().isContextLost())renderer.forceContextLoss()
+  },
   setPaused(on){
     if(on===paused)return
     paused=on

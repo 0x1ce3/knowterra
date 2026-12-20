@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { courseIndex, isTeachingTarget, progressFor, routeSteps, type MapScope } from '@/lib/study-route'
+import { courseIndex, isTeachingTarget, progressFor, readingTargets, routeSteps, type MapScope } from '@/lib/study-route'
 import { Journey } from './Journey'
 import { Progress } from '@/components/ui/progress'
 import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, type KnowledgeNode,
@@ -279,7 +279,9 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   const index = useMemo(() => courseIndex(root, [...entries.values()].map(e=>e.node)), [root,entries])
   const {scopes} = index
   const plan=project.study_route
-  const route = useMemo(() => routeSteps(index,project.edges,project.progress,plan), [index,project.edges,project.progress,plan])
+  const destinations = useMemo(() => readingTargets(project.regions).map(node => node.id), [project.regions])
+  const route = useMemo(() => routeSteps(index,project.edges,project.progress,plan,destinations),
+    [index,project.edges,project.progress,plan,destinations])
   const scope = scopes.get(current.id)!
   const sheets = useMemo(()=>spatialZones(root,scopes,!!world,plan),[root,scopes,world,plan])
   const [positions,setPositions] = useState(new Map<string,number>())
@@ -391,8 +393,8 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
   }, [project.progress])
 
   const mapMetrics = useCallback((map: ExplorationMap) =>
-    progressFor(scopes.get(map.id)!.targets, project.progress, weakCounts),
-    [scopes, project.progress, weakCounts])
+    progressFor(map === root ? destinations : scopes.get(map.id)!.ids.filter(id => isTeachingTarget(entries.get(id)!.node)),
+      project.progress, weakCounts), [root, destinations, scopes, entries, project.progress, weakCounts])
 
   const livingIslands = useMemo(() => {
     const result = new Map(islands)
@@ -481,6 +483,15 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
     commit()
     return true
   },[sheets,world,index,entries,livingIslands,gatesAt,themeAt])
+  // User jumps can open guides and unplaced lessons directly. Automatic
+  // follow after closing a reader must only move the camera, never reopen it.
+  function visitDestination(id: string) {
+    if (index.paths.has(id)) return goTo(id)
+    const entry = entries.get(id)
+    if (!entry || !isTeachingTarget(entry.node)) return false
+    onOpenNode(entry.node, entry.region)
+    return true
+  }
   const followed=useRef<string|undefined>(undefined)
   useEffect(()=>{
     if(feedbackPaused || !followNode || followed.current===followNode)return
@@ -700,7 +711,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
               <span className="text-emerald-300" title="已掌握进度">掌握 {metrics.masteredPercent}%</span>
               {metrics.weakCount > 0 && <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200">薄弱 {metrics.weakCount}</span>}
               <Journey index={index} entries={entries} route={route} project={project}
-                weakCounts={weakCounts} goTo={goTo} />
+                weakCounts={weakCounts} goTo={visitDestination} />
               <Button
                 type="button"
                 size="sm"
@@ -727,7 +738,7 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
           </nav>}
           {plan && destination && (!nextId || recommended!==zoneNumber) &&
             <Button size="sm" variant="ghost" className="justify-start gap-2 text-xs text-amber-100"
-              onClick={()=>goTo(destination)}>
+              onClick={()=>visitDestination(destination)}>
               <Compass/>下一站 {route.number.get(destination)}<ArrowRight/>
               <span className="truncate">{entries.get(destination)?.node.title}</span>
             </Button>}

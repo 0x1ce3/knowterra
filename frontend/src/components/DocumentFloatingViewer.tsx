@@ -1,7 +1,7 @@
 import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type CSSProperties } from 'react'
 import { assignAtlasBiomes, atlasBiomes } from '@/lib/atlas-biomes'
-import { courseIndex } from '@/lib/study-route'
+import { courseIndex, isTeachingTarget } from '@/lib/study-route'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -37,7 +37,7 @@ interface DocumentFloatingViewerProps {
   initialPageId?: string | null
   onReadingPageChange?: (page: ReadingPageContext | null) => void
   modelConfigured: boolean
-  onLessonCreated: (next: Project, nodeId: string) => void
+  onLessonCreated: (next: Project, nodeId: string, requested: KnowledgeNode) => void
   onRelated: (nodeId: string) => void
   onSource: (materialId: string, page: number) => void
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
@@ -66,6 +66,8 @@ function NodeDocumentViewer({
   onProgress,
 }: DocumentFloatingViewerProps) {
   const currentPage = useRef<ReadingPageContext | null>(null)
+  const acceptExperiment = useCallback((next: Project, id: string) =>
+    onLessonCreated(next, id, node), [node, onLessonCreated])
   const closeButton = useRef<HTMLButtonElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -98,7 +100,8 @@ function NodeDocumentViewer({
   const [reconnecting, setReconnecting] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
-  const shouldPrepare = modelConfigured && (node.lesson ? regenerating
+  const teachable = isTeachingTarget(node)
+  const shouldPrepare = teachable && modelConfigured && (node.lesson ? regenerating
     : requested || (project.format === 'custom' && node.blocks.length === 0))
   const preparing = shouldPrepare && job.state !== 'failed'
   const previewPages = job.state === 'running' ? job.preview_pages ?? [] : []
@@ -162,7 +165,7 @@ function NodeDocumentViewer({
           }
           setJob(next)
           setRegenerating(false)
-          onLessonCreated(next.project, node.id)
+          onLessonCreated(next.project, node.id, node)
           return
         }
         if (next.state === 'idle') {
@@ -265,7 +268,7 @@ function NodeDocumentViewer({
             <span className="truncate font-medium text-foreground">{node.title}</span>
           </div>}
           <div className="ml-auto flex shrink-0 items-center gap-0.5 @lg/reader:gap-2">
-            {!node.lesson && modelConfigured && !shouldPrepare && (
+            {teachable && !node.lesson && modelConfigured && !shouldPrepare && (
               <Button type="button" size="sm" onClick={() => setRequested(true)}>生成微课</Button>
             )}
             <Button
@@ -327,14 +330,16 @@ function NodeDocumentViewer({
               <LessonReader key={initialPageId ?? undefined} tabBar={tabBar} initialPageId={initialPageId} onReadingPageChange={handleReadingPage} project={project} node={node} lesson={lesson} preview={preview}
                 modelConfigured={modelConfigured}
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated} onClose={onClose}
-                onExperimentReady={onLessonCreated} onRetry={modelConfigured ? retryLesson : undefined}
+                onExperimentReady={acceptExperiment} onRetry={modelConfigured ? retryLesson : undefined}
                 retryDisabled={preparing || job.state === 'failed'}
                 onAsk={modelConfigured ? (question, page) => onAskNode(node, question, page) : undefined} />
             ) : node.blocks.length === 0 || shouldPrepare ? (
               <section className="min-w-0 space-y-4 wrap-anywhere" aria-label="微课准备状态">
                 <h2 className="text-2xl font-bold">{node.title}</h2>
                 <p className="text-sm leading-relaxed text-muted-foreground">{node.summary}</p>
-                {!shouldPrepare && <p className="text-sm text-muted-foreground">配置模型后即可生成这一节的微课。</p>}
+                {!shouldPrepare && <p className="text-sm text-muted-foreground">{teachable
+                  ? '配置模型后即可生成这一节的微课。'
+                  : node.teaching_reason || '此处为课程导览，可在目录中选择知识点。'}</p>}
                 <div className="flex flex-wrap gap-2" aria-label="课件依据">
                   {node.source_refs.map(source => (
                     <Button key={`${source.material_id}:${source.page}`} type="button" size="sm" variant="outline" className="h-auto max-w-full whitespace-normal text-start"
