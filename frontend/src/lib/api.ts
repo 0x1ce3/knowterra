@@ -663,47 +663,56 @@ const httpApi = {
     for (const file of files) {
       form.append('files', file)
     }
+    const interrupted = () => new ApiError('创建连接中断，暂时无法确认是否已保存。', undefined, 'creation_unknown')
     let response: Response
     try {
       response = await accountRequest('/api/projects/stream', { method: 'POST', body: form, signal })
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') throw error
-      throw new Error('无法连接本地服务，请检查后端是否已启动。')
+      if (signal?.aborted) throw error
+      throw interrupted()
     }
-    if (!response.ok || !response.body) {
+    if (!response.ok) {
       const data = await response.json().catch(() => null)
-      throw new Error(typeof data?.detail === 'string' ? data.detail : '创建工程失败，请重试。')
+      if (response.status >= 500) throw interrupted()
+      throw new ApiError(typeof data?.detail === 'string' ? data.detail : '创建请求未通过。', response.status)
     }
+    if (!response.body) throw interrupted()
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
-    let created: Project | null = null
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const chunks = buffer.split('\n\n')
-      buffer = chunks.pop() ?? ''
-      for (const chunk of chunks) {
-        const line = chunk.split('\n').find(item => item.startsWith('data: '))
-        if (!line) continue
-        const incoming = JSON.parse(line.slice(6)) as ApiProjectEvent
-        const event: ProjectStreamEvent = incoming.stage === 'done'
-          ? { ...incoming, project: projectFromApi(incoming.project) } : incoming
-        onProgress(event)
-        if (event.stage === 'error') {
-          throw new Error(event.detail)
+    let saving = false
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        // Accept CRLF, split UTF-8 code points and a final event without a
+        // trailing blank line. A complete done event is the server receipt.
+        buffer += decoder.decode(value, { stream: !done })
+        const chunks = buffer.split(/\r?\n\r?\n/)
+        buffer = done ? '' : chunks.pop() ?? ''
+        for (const chunk of chunks) {
+          const data = chunk.split(/\r?\n/).filter(line => line.startsWith('data:'))
+            .map(line => line.slice(5).trimStart()).join('\n')
+          if (!data) continue
+          const incoming = JSON.parse(data) as ApiProjectEvent
+          if (incoming.stage === 'error') {
+            throw new ApiError(incoming.detail, undefined, saving ? 'creation_unknown' : 'creation_failed')
+          }
+          if (incoming.stage === 'done') {
+            const project = projectFromApi(incoming.project)
+            onProgress({ ...incoming, project })
+            return project
+          }
+          if (incoming.stage === 'saving') saving = true
+          onProgress(incoming)
         }
-        if (event.stage === 'done') {
-          created = event.project
-        }
+        if (done) throw interrupted()
       }
+    } catch (cause) {
+      if (cause instanceof ApiError || signal?.aborted) throw cause
+      throw interrupted()
+    } finally {
+      void reader.cancel().catch(() => {})
     }
-    if (!created) {
-      throw new Error('生成流程意外中断，请重试。')
-    }
-    return created
   },
   material: (projectId: string, materialId: string) => (
     request<MaterialDetail>(`/projects/${projectId}/materials/${materialId}`)
