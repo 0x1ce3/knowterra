@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildGeography, geographyKey } from '../src/lib/course-geography.ts'
+import { buildGeography, geographyKey, zoomLayer, lessonClusters } from '../src/lib/course-geography.ts'
 import { courseDirectory } from '../src/lib/study-route.ts'
 
 function fixture() {
@@ -71,4 +71,62 @@ test('hierarchical child lessons stay close to their local parent without losing
   const child = geography.lessons.get('lesson-7').pos
   assert.ok(Math.hypot(parent[0] - child[0], parent[1] - child[1]) <= 5)
   assert.notEqual(parent.join(','), child.join(','))
+})
+
+test('16 chapters with 384 anchors fit the actual baked dry terrain with unique XY and height', async () => {
+  const { Scene } = await import('three')
+  const { H, land } = await import('../prototypes/V4.7-实验交互/src/land.js')
+  const p = fixture()
+  p.edges = []
+  p.regions = Array.from({length:16}, (_,i) => ({
+    id: 'r'+i, title:'同名章', nodes:Array.from({length:24}, (_,j) => ({
+      id: 'p'+i+'-'+j, title:'同名例题', level:'leaf', blocks:[]
+    }))
+  }))
+  p.study_route.ids = p.regions.flatMap(r => r.nodes.map(n=>n.id))
+  land(new Scene(),{value:0})
+  const geo = buildGeography(p,courseDirectory(p),H)
+  const placed = [...geo.lessons.values()]
+  assert.equal(geo.regions.size,16)
+  assert.equal(placed.length,384)
+  for (const [i,{pos:[x,y,z]}] of placed.entries()) {
+    assert.ok(H(x,y) >= .4 && z > H(x,y))
+    for (let j=0;j<i;j++) assert.ok(Math.hypot(placed[j].pos[0]-x,placed[j].pos[1]-y)>3)
+  }
+  const expanded = buildGeography(p,courseDirectory(p),H)
+  assert.deepEqual(expanded,geo)
+})
+
+test('nested districts, same-name lessons and progress stay attached to the original map', () => {
+  const p = fixture()
+  const children = p.regions.map((r,i)=>({id:'part'+i,title:'同名',node_ids:r.nodes.map(n=>n.id),children:[]}))
+  p.exploration_map.children = [{id:'book',title:'书',node_ids:[],children}]
+  const d = courseDirectory(p)
+  const geo = buildGeography(p,d)
+  assert.equal(geo.regions.size,4)
+  assert.equal(geo.lessons.size,15)
+  assert.equal(d.byId.get('lesson-6').area.id,'map:part1')
+  p.progress['lesson-6']={mastered:true}
+  assert.deepEqual(buildGeography(p,courseDirectory(p)),geo)
+  children[0].node_ids.push(children[1].node_ids.shift())
+  assert.notEqual(geographyKey(p,courseDirectory(p)),geo.key)
+})
+
+test('zoom exposes districts then lessons without a click and back at both footprint limits', () => {
+  for (const span of [54,108,145]) {
+    assert.equal(zoomLayer(span,span),'chapters')
+    assert.equal(zoomLayer(Math.min(span,108)/1.25,span),'districts')
+    assert.equal(zoomLayer(23,span),'lessons')
+    assert.equal(zoomLayer(160,span),'chapters')
+  }
+})
+
+test('dense points preserve every id and the original atlas partition order', () => {
+  const ids = Array.from({length:24},(_,i)=>'p'+i)
+  assert.deepEqual(lessonClusters(ids).map(a=>a.length),[8,8,8])
+  const bins = lessonClusters(ids,new Map(ids.map((id,i)=>[id,i%2])))
+  assert.ok(bins.every(b=>b.length===12))
+  assert.deepEqual(bins[0],ids.filter((_,i)=>i%2===0))
+  assert.deepEqual(bins.flat().sort(),[...ids].sort())
+  assert.deepEqual(lessonClusters(ids.slice(0,10)),[])
 })

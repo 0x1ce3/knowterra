@@ -156,9 +156,23 @@ async function main() {
     await pause()
     record('new-root',await stats())
     await shot('03-landscape')
-    for(let i=0;i<3;i++)await btn('拉近').click()
+    await btn('返回全图').click()
     await pause()
-    record('zoom-no-click',await stats())
+    const layers = []
+    for (const op of ['全图','拉近','拉近','拉近','拉远','拉远','拉远']) {
+      if (op !== '全图') await btn(op).click()
+      await pause()
+      const view = await stats()
+      assert.ok(view.visible > 0 && view.overlaps === 0 && view.overflow === 0)
+      layers.push([op,view.pins,view.visible,await page.locator('[data-lesson-id]:visible').count()])
+    }
+    record('zoom-no-click',layers)
+    assert.equal(layers[0][1],2)
+    assert.ok(layers[1][1]>2 && layers[1][1]<28)
+    assert.ok(layers[3][3]>0)
+    assert.equal(layers.at(-1)[1],2)
+    await btn('回到全图').click()
+    await pause()
     for(let i=0;i<await groupButtons.count();i++){
       const b=groupButtons.nth(i)
       if(await b.getAttribute('aria-expanded')==='false') await b.click()
@@ -174,6 +188,7 @@ async function main() {
     record('located',await stats())
     const pin=page.locator('[data-pos]').getByRole('button',{name:term,exact:true,includeHidden:true}).first()
     record('selected-pin',{title:term,visible:await pin.isVisible()})
+    assert.ok(await pin.isVisible())
     await shot('11-located')
     assert.equal(await page.locator('[data-course-node]').first().getAttribute('data-course-node'),target.id)
     await page.locator('[data-course-node]').first().click()
@@ -302,7 +317,7 @@ async function auditCourses(get, projects, record) {
     const nodes = p.regions.flatMap(r => r.nodes)
     const targets = nodes.filter(n => !n.teaching_role || n.teaching_role === 'lesson')
     const dir = courseDirectory(p)
-    const geo = buildGeography(p, dir)
+    const geo = buildGeography(p, dir, H)
     const ids = targets.map(n=>n.id)
     assert.deepEqual([...dir.order].sort(), [...ids].sort())
     assert.deepEqual([...geo.lessons.keys()].sort(), [...ids].sort())
@@ -452,6 +467,7 @@ async function auditFrames(page, go, fieldId, groupButtons, btn, record) {
 // reading. Count a pin only if a real pointer can hit it after the camera settles.
 async function auditLocations(page, go, get, projects, groups, btn, record) {
   let first
+  const failures=[]
   const travel=process.env.KT_AUDIT_TRAVEL === '1'
   if(travel) await page.emulateMedia({reducedMotion:'no-preference'})
   for (const item of projects) {
@@ -472,15 +488,15 @@ async function auditLocations(page, go, get, projects, groups, btn, record) {
         assert.ok(node,id)
         if (!first) first={project:item.id,title:node.title}
         await entry.locator('..').getByRole('button',{name:'定位'+node.title,exact:true}).click()
-        const measure=()=>page.locator('[data-pos] button').evaluateAll((els,title)=>{
-          const matches=els.filter(e=>e.getAttribute('aria-label')===title)
+        const measure=()=>page.locator('[data-pos] button').evaluateAll((els,{title,id})=>{
+          const matches=els.filter(e=>e.getAttribute('aria-label')===title && e.dataset.lessonId===id)
           if(matches.length!==1) return {visible:false,hit:false,ambiguous:matches.length}
           const el=matches[0], rect=el.getBoundingClientRect()
           const x=rect.left+rect.width/2, y=rect.top+rect.height/2
           const visible=getComputedStyle(el).visibility==='visible' && rect.width>0 && rect.height>0 &&
             rect.left>=0 && rect.right<=innerWidth && rect.top>=0 && rect.bottom<=innerHeight
           return {visible,hit:visible&&el.contains(document.elementFromPoint(x,y)),x,y}
-        },node.title)
+        },{title:node.title,id})
         await page.waitForTimeout(travel?2200:300)
         let m=await measure()
         if(!m.hit) {
@@ -506,10 +522,13 @@ async function auditLocations(page, go, get, projects, groups, btn, record) {
       }
     }
     assert.deepEqual(inspected.map(n=>n.id).sort(),[...expected.keys()].sort())
+    failures.push(...inspected.filter(row=>!row.opened).map(row=>item.id+'/'+row.id))
     const count=k=>inspected.filter(n=>n[k]).length
     record('locate/'+p.title,{all:inspected.length,visible:count('visible'),hit:count('hit'),
       opened:count('opened'),article:count('article'),missed:inspected.filter(x=>!x.hit)})
   }
+  // Include all misses in checks.json, but never sign off on a partial run.
+  if (failures.length) assert.fail('Unreachable pins: ' + failures.join(', '))
   // This part uses a fresh app document with scene creation unavailable.
   await page.addInitScript(()=>{
     const original=HTMLCanvasElement.prototype.getContext

@@ -2,7 +2,7 @@ import type { Project } from './api'
 import type { courseDirectory } from './study-route'
 
 type Directory = ReturnType<typeof courseDirectory>
-type SiteNode = { id: string; group: string; parent: string | null; order: number }
+type SiteNode = { id: string; group: string; area: string; parent: string | null; order: number }
 type Link = { source: string; target: string; weight: number }
 export type Coordinate = [number, number, number]
 export type Landmark = { pos: Coordinate; angle: number }
@@ -33,9 +33,10 @@ function linksFor(project: Project, directory: Directory) {
 export function geographyKey(project: Project, directory: Directory) {
   const order = project.study_route?.ids.filter(id => directory.byId.has(id)) ?? []
   const nodes: SiteNode[] = [...directory.byId.entries()].map(([id, value]) => ({
-    id, group: directory.sections[value.group]?.id ?? '', parent: value.node.parent_id ?? null, order: order.indexOf(id),
+    id, group: directory.sections[value.group]?.id ?? '', area: value.area.id, parent: value.node.parent_id ?? null, order: order.indexOf(id),
   })).sort((a, b) => compare(a.id, b.id))
-  return JSON.stringify({ seed: project.atlas_world?.seed ?? project.id, nodes, links: linksFor(project, directory) })
+  return JSON.stringify({ seed: project.atlas_world?.seed ?? project.id, nodes, links: linksFor(project, directory),
+    sections: directory.sections.map(s => s.id), areas: [...directory.areas.values()].map(a => [a.id, a.children.map(c => c.id), a.direct]) })
 }
 const anchors: Coordinate[] = [
   [-32, 14, 7], [0, 28, 5], [31, 3, 4], [0, 0, 2], [-32, -22, 6], [24, -22, 3],
@@ -66,68 +67,115 @@ function graphByGroup(nodes: SiteNode[], links: Link[]) {
   return graph
 }
 function placeGroups(groups: string[], nodes: SiteNode[], links: Link[], seed: string) {
-  const graph = graphByGroup(nodes, links), pool = [...anchors, ...generatedAnchors(seed, groups.length)]
-  const degree = (id: string) => [...(graph.get(id)?.values() ?? [])].reduce((sum, n) => sum + n, 0)
-  const ids = [...groups].sort((a, b) => degree(b) - degree(a) || compare(a, b)), placed = new Map<string, Coordinate>()
-  for (const id of ids) {
+  const graph = graphByGroup(nodes, links), pool = [...anchors, ...generatedAnchors(seed, 48)]
+  const placed = new Map<string, Coordinate>()
+  for (const id of groups) {
+    if (!pool.length) pool.push(...anchors)
     let best = pool[0], score = -Infinity
     for (const point of pool) {
       const related = [...(graph.get(id)?.entries() ?? [])].reduce((sum, [other, weight]) => {
         const target = placed.get(other); return sum + (target ? weight / (1 + Math.hypot(point[0] - target[0], point[1] - target[1])) : 0)
       }, 0)
       const crowding = [...placed.values()].reduce((sum, other) => sum + 1 / (1 + Math.hypot(point[0] - other[0], point[1] - other[1])), 0)
-      const value = related * 8 - crowding * 1.5 + hash(seed + id + point.join('/'))
+      const nearest = Math.min(40,...[...placed.values()].map(([x,y]) => Math.hypot(point[0]-x,point[1]-y)))
+      const value = Math.min(1, related) - crowding + hash(seed + id + point.join('/')) -
+        Math.max(0, 31 - nearest) * .13 - Math.hypot(point[0],point[1]) * .018
       if (value > score) { score = value; best = point }
     }
     placed.set(id, best); pool.splice(pool.indexOf(best), 1)
   }
   return placed
 }
-function positions(center: Coordinate, ids: string[], seed: string, parents: Map<string, string | null>) {
-  // A lesson's own ID, rather than its array index or the current lesson
-  // count, chooses its orbit. Adding a new slide therefore cannot move every
-  // existing crystal. At most two local parent hops are used to make a real
-  // hierarchy feel close without letting a long chain leave the terrain.
-  const placed = new Map<string, Coordinate>(), all = new Set(ids)
-  const place = (id: string, depth = 0): Coordinate => {
-    const cached = placed.get(id)
-    if (cached) return cached
-    const parent = parents.get(id), parentPoint = parent && all.has(parent) && depth < 2 ? place(parent, depth + 1) : center
-    const h = hash(seed + '/' + id), angle = h * Math.PI * 2
-    const radius = parentPoint === center ? 6 + hash(seed + '/' + id + '/radius') * 8 : 3.4
-    let point: Coordinate = [
-      parentPoint[0] + Math.cos(angle) * radius * 1.18,
-      parentPoint[1] + Math.sin(angle) * radius * .72,
-      center[2] + .35 + hash(seed + '/' + id + '/height') * 1.5,
-    ]
-    // Hash collisions are rare, but a deterministic tiny nudge makes the
-    // uniqueness guarantee explicit without relocating an earlier lesson.
-    let tries = 0
-    while ([...placed.values()].some(other => other[0] === point[0] && other[1] === point[1]) && tries++ < 12)
-      point = [point[0] + .17 * tries, point[1] + .11 * tries, point[2]]
-    placed.set(id, point)
-    return point
+export type Surface = (x: number, y: number) => number
+
+// The terrain is shared with the renderer. Reserve an actual piece of dry
+// land for each lesson, across chapter boundaries. Region labels are a
+// separate zoom layer, so they don't compete with lessons for the same slots.
+function drySites(height: Surface, count: number) {
+  for (const gap of [3.45, 3, 2.5, 2.1]) {
+    const sites: Coordinate[] = []
+    for (let i = -Math.floor(38 / (.87 * gap)); i <= 38 / (.87 * gap); i++) {
+      const y = i * gap * .87
+      for (let x = -59 + Math.abs(i % 2) * gap / 2; x <= 59; x += gap) {
+        const z = height(x, y)
+        if (Number.isFinite(z) && z >= .4) sites.push([x, y, z + .85])
+      }
+    }
+    if (sites.length >= count || gap === 2.1) return sites
   }
-  ids.forEach(id => place(id))
-  return placed
+  return []
 }
-export function buildGeography(project: Project, directory: Directory): Geography {
+
+export function buildGeography(project: Project, directory: Directory, height: Surface = () => 1): Geography {
   const key = geographyKey(project, directory), plan = JSON.parse(key) as { seed: string; nodes: SiteNode[]; links: Link[] }
   const groups = directory.sections.map(section => section.id), groupPoints = placeGroups(groups, plan.nodes, plan.links, plan.seed)
   const regions = new Map<string, Landmark>(), lessons = new Map<string, Landmark>()
-  const stableSections = [...directory.sections].sort((a, b) => compare(a.id, b.id))
-  for (const section of stableSections) {
-    const center = groupPoints.get(section.id) ?? [0, 0, 3]
-    const ordered = [...section.ids].sort((a, b) => (plan.nodes.find(n => n.id === a)?.order ?? 999999) - (plan.nodes.find(n => n.id === b)?.order ?? 999999) || compare(a, b))
-    regions.set(section.id, { pos: center, angle: angle([0, 0], [center[0], center[1]]) })
-    const parents = new Map(ordered.map(id => [id, directory.byId.get(id)?.node.parent_id ?? null]))
-    const placed = positions(center, ordered, plan.seed + '/' + section.id, parents)
-    ordered.forEach(id => {
-      const point = placed.get(id) ?? [center[0], center[1], center[2] + 1]
-      lessons.set(id, { pos: point, angle: angle([center[0], center[1]], [point[0], point[1]]) })
+  const plots = drySites(height, Math.max(directory.byId.size, directory.areas.size))
+  const centers = plots.slice()
+  function reserve(pool: Coordinate[], x: number, y: number): Landmark {
+    let best = 0, cost = Infinity
+    for (let i = 0; i < pool.length; i++) {
+      const [a,b] = pool[i]
+      const score = (x-a)**2 + (y-b)**2
+      if (score < cost) { cost = score; best = i }
+    }
+    const pos = pool.splice(best, 1)[0]
+    if (!pos) throw new Error('地表缺少可用落点')
+    return { pos, angle: angle([0,0], [pos[0], pos[1]]) }
+  }
+  for (const [id, [x,y]] of groupPoints) regions.set(id, reserve(centers,x,y))
+  function branch(area: Directory['sections'][number]) {
+    const [x,y] = regions.get(area.id)!.pos
+    const phase = hash(plan.seed + '/' + area.id) * Math.PI * 2
+    area.children.forEach((child, i) => {
+      const a = phase + i * 2.39996323, r = 8 + 3 * Math.sqrt(i + 1)
+      regions.set(child.id, reserve(centers,x + r*Math.cos(a),y + r*Math.sin(a)))
+      branch(child)
     })
   }
+  directory.sections.forEach(branch)
+  const upstream = new Map<string, string[]>()
+  for (const {source, target} of plan.links) {
+    const row = upstream.get(target) ?? []
+    row.push(source)
+    upstream.set(target, row)
+  }
+  // Additions at the end of a reading route cannot displace earlier lessons.
+  for (const id of directory.order) {
+    const item = directory.byId.get(id)!
+    const center = regions.get(item.area.id)!.pos
+    const nearby = (candidate: string) => directory.byId.get(candidate)?.area === item.area && lessons.has(candidate)
+    const parent = item.node.parent_id
+    const relative = parent && nearby(parent) ? parent : upstream.get(id)?.find(nearby)
+    const start = relative ? lessons.get(relative)!.pos : center
+    const theta = hash(plan.seed + '/' + item.area.id + '/' + id) * Math.PI * 2
+    const bias = relative ? .82 : 0, radius = relative ? 2.8 : 5
+    const point = reserve(plots, center[0] + (start[0]-center[0])*bias + radius*Math.cos(theta),
+      center[1] + (start[1]-center[1])*bias + radius*Math.sin(theta))
+    point.angle = angle([center[0],center[1]], [point.pos[0],point.pos[1]])
+    lessons.set(id, point)
+  }
   const all = [...regions.values(), ...lessons.values()], xs = all.map(item => item.pos[0]), ys = all.map(item => item.pos[1])
-  return { key, regions, lessons, bounds: { center: [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2], span: Math.max(54, Math.max(...xs) - Math.min(...xs) + 16, Math.max(...ys) - Math.min(...ys) + 16) } }
+  if (!all.length) return { key, regions, lessons, bounds: { center: [0,0], span: 54 } }
+  return { key, regions, lessons, bounds: { center: [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2],
+    span: Math.max(54, Math.max(...xs) - Math.min(...xs) + 16, Math.max(...ys) - Math.min(...ys) + 16) } }
 }
 
+export function zoomLayer(span: number, overview: number) {
+  const wide = Math.min(overview, 108)
+  return span >= wide * .91 ? 'chapters' : span > Math.max(34,wide * .62) ? 'districts' : 'lessons'
+}
+
+// No artificial parent IDs. A dense set of siblings gets a temporary
+// viewport partition, using the original atlas sheets when available.
+export function lessonClusters(ids: string[], positions?: ReadonlyMap<string, number>): string[][] {
+  if (ids.length <= 12) return []
+  const bins = new Map<number, string[]>()
+  for (const [i,id] of ids.entries()) {
+    const part = positions?.get(id) ?? (positions ? -1 : Math.floor(i * Math.ceil(ids.length/10) / ids.length))
+    const bin = bins.get(part) ?? []
+    bin.push(id)
+    bins.set(part,bin)
+  }
+  return [...bins.values()].flatMap(bin => bin.length > 12 ? lessonClusters(bin) : [bin])
+}

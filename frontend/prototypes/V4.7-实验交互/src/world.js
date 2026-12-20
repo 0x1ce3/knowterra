@@ -1,9 +1,9 @@
 import * as T from 'three'
 import {prepareVisibility} from './visibility'
-import {land,clamp,sin,cos,hypot,PI} from './land'
+import {land,H,clamp,sin,cos,hypot,PI} from './land'
 import {build} from './model'
 import {getGlassEngine,setGlassSceneStamp} from './components/liquid-glass/engine'
-export function world(canvas,night=false){
+export function world(canvas,night=false,onNavigate){
  const scope=canvas.closest('[data-atlas-root]')??document
  setGlassSceneStamp(0)
  const scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,.4,720)
@@ -83,7 +83,7 @@ export function world(canvas,night=false){
   const [x,y,height]=pos
   const vertical=w<720
   const frame=near? (vertical?42:29) :Math.max(42,27*h/w)
-  const shift=near&&!vertical?Math.min(226,w*.216)*frame/h:0
+  const shift=near&&!vertical&&!onNavigate?Math.min(226,w*.216)*frame/h:0
   return {x:x+cos(angle)*shift,y:y+sin(angle)*shift,h:height-(near&&vertical?5.5:0),e:near?(height>10?.698:.577):.82,a:angle,z:base/frame}
  }
  function fly(target){
@@ -151,6 +151,7 @@ export function world(canvas,night=false){
        markerSizes.observe(el)
        return {el,width:el.offsetWidth,height:el.offsetHeight,pos:el.dataset.pos.split(',').map(Number)}
      })
+     markers.sort((a,b)=>Number(b.el.hasAttribute('data-selected'))-Number(a.el.hasAttribute('data-selected')))
      north=scope.querySelector('#north')
    }
    const occupied=[]
@@ -273,8 +274,9 @@ export function world(canvas,night=false){
    if(travel)snap()
    pose=null
    const p=ground(x,y,q)
-   q.z=clamp(q.z*k,base/Math.min(160,Math.max(95,base*1.45)),base/23)
+   q.z=clamp(q.z*k,base/(onNavigate?160:Math.min(160,Math.max(95,base*1.45))),base/23)
    shift(q,p,ground(x,y,q))
+   onNavigate?.(units(q.z),q.x,q.y,true)
  }
  canvas.onwheel=e=>{e.preventDefault();zoom(Math.exp(-clamp(e.deltaY*(e.deltaMode===1?16:1),-160,160)*.00186),e.clientX,e.clientY)}
  canvas.oncontextmenu=e=>e.preventDefault()
@@ -299,6 +301,7 @@ export function world(canvas,night=false){
     v.a+=dx*.005;v.e=clamp(v.e+dy*.004,.49,1.29)
   }else shift(v,ground(p.clientX,p.clientY,v),ground(e.clientX,e.clientY,v))
   touches.set(e.pointerId,e);snap()
+  onNavigate?.(units(v.z),v.x,v.y,touches.size===2)
  }
  schedule()
  return {
@@ -335,6 +338,7 @@ export function world(canvas,night=false){
       schedule()
     }
   },
+  height:H,
   setNight(on){target=on?1:0},
   focus(pos,angle,near=false){pose={pos,angle,near};fly(compose(pose))},
   frame(center,span){

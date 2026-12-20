@@ -10,14 +10,17 @@ import { useTheme } from './ThemeProvider'
 import { UnmappedSources } from './AppSidebar'
 import type { KnowledgeNode, Project, Region } from '@/lib/api'
 import { identity, learnerScope } from '@/lib/identity'
-import { routeSearch, matchRoute, type routeSteps } from '@/lib/study-route'
+import { routeSearch, matchRoute, type CourseSection, type routeSteps } from '@/lib/study-route'
 import type { CourseWorld } from '@/lib/course-world'
-import { buildGeography } from '@/lib/course-geography'
+import { buildGeography, geographyKey, lessonClusters, zoomLayer, type Surface } from '@/lib/course-geography'
 import { world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
 import { GlassCard } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-card'
 import { GlassLayer } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-layer'
 
 const desktop = '(min-width: 960px)'
+
+type ScanView = { layer: ReturnType<typeof zoomLayer>; x: number; y: number }
+type Stop = { group: number | null; areaId?: string; selected: string | null; scan?: ScanView; camera: object }
 
 type Props = {
   project: Project
@@ -54,11 +57,40 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
   })
   // Score changes and job counters must never remount the world or reset the camera.
   const { sections, references, byId, order } = course
-  const geography = useMemo(() => buildGeography(project, course), [course, project.cross_links])
+  const [height, setHeight] = useState<Surface>()
+  const [areaId, setAreaId] = useState<string>()
+  const [scan, setScan] = useState<ScanView>()
+  const lastScan = useRef<ScanView>(undefined)
+  const span = useRef(54)
+  const history = useRef<Stop[]>([])
+  const layoutKey = useMemo(() => geographyKey(project, course), [course, project.cross_links])
+  const geography = useMemo(() => buildGeography(project, course, height), [layoutKey, height])
   const done = (id: string) => project.progress[id]?.explored || project.progress[id]?.mastered
   const next = route.pending[0]
   const resume = recent && byId.has(recent) && !done(recent) ? recent : next
-  const area = group === null ? undefined : sections[group]
+  const chapter = group === null ? undefined : sections[group]
+  const area = (areaId && course.areas.get(areaId)) || chapter
+  const parents = area?.path.slice(1,-1).flatMap(m => course.areas.get('map:'+m.id) ?? []) ?? []
+  // Update React only across a scale boundary or one pan cell. Right-drag
+  // continues to project labels in the renderer without a React frame loop.
+  function navigate(distance: number, x: number, y: number, zoom: boolean) {
+    const last = lastScan.current
+    if (!last && !zoom) return
+    const layer = zoom ? zoomLayer(distance,span.current) : last!.layer
+    if (last?.layer === layer && Math.hypot(last.x-x,last.y-y)<8) return
+    lastScan.current = {layer,x,y}
+    setScan(lastScan.current)
+    if (layer === 'chapters') {
+      setGroup(null)
+      setAreaId(undefined)
+      setSelected(null)
+      onLocate(undefined)
+    }
+  }
+  function scanning(view?: ScanView) {
+    lastScan.current = view
+    setScan(view)
+  }
 
   useLayoutEffect(() => {
     const element = canvas.current!
@@ -76,7 +108,9 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
     width.addEventListener('change', resize)
     element.addEventListener('webglcontextlost', fallback)
     try {
-      renderer.current = world(element, document.documentElement.classList.contains('dark'))
+      renderer.current = world(element, document.documentElement.classList.contains('dark'), navigate)
+      const sample = renderer.current.height
+      setHeight(() => sample)
     } catch (error) {
       console.warn('无法启动三维地图，保留课程目录', error)
       fallback()
@@ -89,9 +123,13 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
     }
   }, [])
   useLayoutEffect(() => {
-    renderer.current?.frame(geography.bounds.center, geography.bounds.span)
+    if (!height) return
+    span.current = geography.bounds.span
+    history.current = []
+    if (initialNodeId && byId.has(initialNodeId)) locate(initialNodeId, false)
+    else overview()
     renderer.current?.refresh(wide && directory)
-  }, [geography.key])
+  }, [geography])
   useLayoutEffect(() => {
     renderer.current?.setNight(dark)
     canvas.current?.parentElement?.querySelectorAll('[data-glass-host]').forEach(el =>
@@ -100,45 +138,67 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
   useLayoutEffect(() => renderer.current?.setPaused(paused), [paused])
   useLayoutEffect(() => {
     renderer.current?.refresh(wide && directory)
-  }, [wide, directory, group, sections, selected])
+  }, [wide, directory, group, sections, areaId, scan, selected])
 
   function focus(at: number[], close = false) {
     if (close && !wide && !unavailable) setDirectory(false)
     renderer.current?.focus(at.slice(0,3), at[3], close)
   }
-  function enter(index: number, fromDirectory = false) {
-    const section = sections[index]
-    if (!section) return
+  function remember() {
+    const camera = renderer.current?.save()
+    if (!camera) return
+    const stack = history.current
+    stack.push({ group, areaId, selected, scan, camera })
+    if (stack.length > 32) stack.shift()
+  }
+  function back() {
+    const stop = history.current.pop()
+    if (!stop) return overview()
+    setGroup(stop.group)
+    setAreaId(stop.areaId)
+    setSelected(stop.selected)
+    onLocate(stop.selected ?? undefined)
+    scanning(stop.scan)
+    renderer.current?.restore(stop.camera)
+  }
+  function enter(section: CourseSection, fromDirectory = false) {
+    if (area !== section || selected || scan) remember()
     if (!fromDirectory && !wide) setDirectory(false)
     onLocate(undefined)
-    setGroup(index)
+    setGroup(byId.get(section.ids[0])!.group)
+    setAreaId(section.id)
     setSelected(null)
+    scanning()
     const landmark = geography.regions.get(section.id)
     if (landmark) focus([...landmark.pos, landmark.angle])
   }
   function overview() {
+    history.current = []
+    scanning()
     onLocate(undefined)
+    setAreaId(undefined)
     setGroup(null)
     setSelected(null)
     renderer.current?.frame(geography.bounds.center, geography.bounds.span)
   }
-  function locate(id: string) {
+  function locate(id: string, keep = true) {
     const item = byId.get(id)
-    if (!item) return
+    if (!item) return false
+    if (keep && (selected !== id || scan)) remember()
     setGroup(item.group)
+    setAreaId(item.area.id)
+    scanning()
     onLocate(id)
     setSelected(id)
     const landmark = geography.lessons.get(id)
     if (landmark) focus([...landmark.pos, landmark.angle], true)
+    return true
   }
   function read(id: string) {
     const item = byId.get(id)
     if (item) onOpenNode(item.node, item.region)
   }
   // Also follow the official reader's next lesson, the bag and tutor jumps.
-  useLayoutEffect(() => {
-    if (initialNodeId) locate(initialNodeId)
-  }, [])
   const lastRead = useRef<string | null>(null)
   useEffect(() => {
     if (activeNodeId && activeNodeId !== lastRead.current && byId.has(activeNodeId)) {
@@ -153,15 +213,33 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
     ids: !query ? ids : ids.filter(key => routeSearch(course, key, query)),
   })).filter(item => item.ids.length)
   const sources = references.filter(({node}) => matchRoute([], node.title, query))
-  const markers = area
-    ? area.ids.map(id => ({
-        id, title: byId.get(id)!.node.title, pos: geography.lessons.get(id)?.pos ?? [0, 0, 0] as [number, number, number], onClick: () => read(id),
-        current: id === selected, completed: done(id),
-      }))
-    : sections.map(({ id, title, ids }, i) => ({
-        id, title, pos: geography.regions.get(id)?.pos ?? [0, 0, 0] as [number, number, number], onClick: () => enter(i),
-        current: false, completed: ids.every(done),
-      }))
+  function pin(id: string) {
+    const item = byId.get(id)!
+    return { id, ids:[id], lesson: true, title: item.node.title, pos: geography.lessons.get(id)!.pos,
+      onClick: () => read(id), current: id === selected, completed: !!done(id) }
+  }
+  function district(section: CourseSection) {
+    const { id, title, ids } = section
+    return { id, ids, lesson: false, title, pos: geography.regions.get(id)!.pos, onClick: () => enter(section),
+      current: false, completed: ids.every(done) }
+  }
+  function contents(section: CourseSection) {
+    const clusters = lessonClusters(section.direct, section.map ? course.sheets.get(section.map.id)?.positions : undefined)
+    const direct = clusters.length ? clusters.flatMap(ids => {
+      if (ids.length === 1 || (selected && ids.includes(selected))) return ids.map(pin)
+      const first = pin(ids[0])
+      return [{ ...first, id: 'cluster:'+ids[0], ids, lesson:false, completed:ids.every(done),
+        title: first.title + '等', onClick: () => locate(ids[0]) }]
+    }) : section.direct.map(pin)
+    return [...section.children.map(district), ...direct]
+  }
+  let markers = scan?.layer === 'lessons' ? order.map(pin)
+    : scan?.layer === 'districts' ? sections.flatMap(contents)
+    : area ? contents(area) : sections.map(district)
+  if (scan && markers.length > 28) {
+    const dist = (m: typeof markers[number]) => m.current ? -1 : (m.pos[0]-scan.x)**2 + (m.pos[1]-scan.y)**2
+    markers = markers.sort((a,b) => dist(a)-dist(b)).slice(0,28)
+  }
 
   // The existing shader samples in viewport coordinates. The header clips
   // the top 56px of this full-height scene without translating the texture.
@@ -170,13 +248,15 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
       className="absolute inset-0 size-full touch-none" />
     <div data-map-obstacle="" className="pointer-events-none absolute inset-x-0 top-0 h-14" />
     {!unavailable && markers.map(m =>
-      <div key={(area?.id ?? '') + '/' + m.id} data-glass-skip="" data-pos={m.pos.join(',')}
+      <div key={(m.lesson ? 'point/' : 'area/') + m.id} data-selected={m.current || undefined}
+        data-kind={m.lesson ? 'lesson' : 'area'} data-glass-skip="" data-pos={m.pos.join(',')}
         className="invisible absolute top-0 left-0 w-fit">
-        <Button data-glass-host="" variant="ghost" aria-label={m.title} title={m.title} onClick={m.onClick}
+        <Button data-glass-host="" variant="ghost" data-lesson-id={m.lesson ? m.id : undefined} aria-label={m.title} title={m.title} onClick={m.onClick}
           className="relative isolate h-10 max-w-[min(60vw,16rem)] rounded-full border border-white/50 bg-white/80 px-4 text-neutral-900 shadow-md dark:bg-neutral-900/70 dark:text-white">
           <GlassLayer tint={dark ? .6 : .79} blur={2} />
           {m.completed ? <CircleCheck /> : m.current ? <BookOpen /> : <MapPin />}
           <span className="truncate">{m.title}</span>
+          {!m.lesson && <span className="flex items-center gap-0.5 text-xs tabular-nums">{m.ids.length} 节<ChevronRight /></span>}
         </Button>
       </div>)}
 
@@ -198,7 +278,7 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
             <div className="min-h-0 overflow-y-auto overscroll-contain px-2" aria-label="课程目录">
               {result.map(({title, id, i, ids, total, complete}) => <section key={id} className="py-1">
                 <Button variant="ghost" size="sm" className="w-full justify-start rounded-lg font-semibold"
-                  onClick={() => group === i && !query ? overview() : enter(i, true)}
+                  onClick={() => group === i && !query ? overview() : enter(sections[i], true)}
                   title={title} aria-expanded={!!query || group === i || unavailable}>
                   <span className="truncate">{title}</span>
                   <span className="ml-auto text-xs tabular-nums opacity-70">{complete}/{total}</span>
@@ -250,13 +330,19 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
     </div>
     {!unavailable && <GlassCard data-map-obstacle="" data-glass-skip=""
       className="absolute bottom-5 left-4 flex max-w-[calc(100vw-2rem)] items-center gap-0.5 rounded-full p-1">
+      {history.current.length > 0 && <Button variant="ghost" size="icon-sm" className="rounded-full" onClick={back} aria-label="返回上一视角"><ArrowLeft /></Button>}
       {area ? <Button variant="ghost" className="min-w-0 rounded-full" onClick={overview} aria-label="返回全图">
-        <ArrowLeft /><span className="hidden max-w-40 truncate sm:inline">{area.title}</span>
+        <Compass /><span className="hidden sm:inline">全图</span>
       </Button> : <Button variant="ghost" size="icon" aria-label="回到全图" onClick={overview}><Compass /></Button>}
+      {area && <div className="flex min-w-0 items-center overflow-x-auto" aria-label="地图层级">
+        {parents.map(p => <Button key={p.id} variant="ghost" size="sm" title={p.title}
+          className="max-w-36 shrink-0 rounded-full" onClick={() => enter(p)}><span className="truncate">{p.title}</span><ChevronRight /></Button>)}
+        <span className="max-w-40 shrink-0 truncate px-2 text-sm font-semibold" aria-current="location" title={area.title}>{area.title}</span>
+      </div>}
       <Button variant="ghost" size="icon-sm" aria-label="拉远" onClick={() => renderer.current?.zoom(.8)}><Minus /></Button>
       <Button variant="ghost" size="icon-sm" aria-label="拉近" onClick={() => renderer.current?.zoom(1.25)}><Plus /></Button>
       <Button variant="ghost" size="icon-sm" aria-label="重置视角"
-        onClick={() => group === null ? overview() : enter(group)}><Scan /></Button>
+        onClick={() => area ? enter(area) : overview()}><Scan /></Button>
     </GlassCard>}
   </div>
 }
