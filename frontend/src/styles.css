@@ -644,7 +644,12 @@
   from { transform: translateX(-10px); opacity: .1; }
   to { transform: none; }
 }
-.terra-utility-panel.dark {
+.terra-utility-panel.terra-sanctum {
+  background: color-mix(in srgb, var(--background) 91%, transparent);
+  backdrop-filter: blur(24px) saturate(130%);
+  box-shadow: 12px 0 48px #12243a24;
+}
+.dark .terra-utility-panel.terra-sanctum {
   --card: #192336;
   --foreground: #e8effb;
   --card-foreground: var(--foreground);
@@ -894,6 +899,19 @@
 
 
 .terra-world-header {
+  background: #f9faf5eb;
+  color: #193444;
+  border-bottom-color: #19344426;
+  backdrop-filter: blur(16px);
+}
+:root:not(.dark) .terra-bag-trigger {
+  background: #e4f1ef;
+  color: #105d58;
+  border-color: #a7cbc6;
+  box-shadow: inset 0 1px 0 #fffe;
+}
+:root:not(.dark) .terra-bag-trigger:hover { background: #cce5e1; }
+.dark .terra-world-header {
   color-scheme: dark;
   background: rgba(10, 16, 28, .86);
   backdrop-filter: blur(16px);

@@ -83,8 +83,8 @@ function ThemeToggleButton() {
 function KnowTerraShell() {
   const [landscape, setLandscape] = useState(() => {
     const atlas = new URLSearchParams(location.search).get('atlas')
-    if (atlas) return atlas === 'landscape'
-    return localStorage.getItem(projectPreference() + ':atlas') === 'landscape'
+    if (atlas === 'classic' || atlas === 'landscape') return atlas === 'landscape'
+    return localStorage.getItem(projectPreference() + ':atlas') !== 'classic'
   })
   useEffect(() => {
     // Start the optional shader while the course is still being fetched.
@@ -161,8 +161,7 @@ function KnowTerraShell() {
     }
   }
 
-  async function loadProject(id: string) {
-    const request = ++latestProject.current
+  async function loadProject(id: string, request = ++latestProject.current) {
     setLoadingProject(true)
     setError('')
     try {
@@ -176,10 +175,12 @@ function KnowTerraShell() {
   }
 
   async function boot() {
+    const request = ++latestProject.current
     setLoadingProject(true)
     setError('')
     try {
       const [status, projects] = await Promise.all([api.status(), api.projects()])
+      if (request !== latestProject.current) return
       setService(status)
       setList(projects)
       const last = localStorage.getItem(projectPreference()) ?? (identity().mode === 'local' ? localStorage.getItem('knowterra-world') : null)
@@ -187,9 +188,10 @@ function KnowTerraShell() {
       const exists = (id?: string | null) => projects.find(item => item.id === id)?.id
       const initial = exists(requested) ?? exists(last) ?? exists(status.atlas_example_id) ?? exists(status.example_id) ?? projects[0]?.id
       if (!initial) throw new Error('此账号尚未分配课程。')
-      await loadProject(initial)
-      if (requested && requested !== initial) setError('链接中的课程不存在，已打开可用课程。')
+      await loadProject(initial, request)
+      if (latestProject.current === request && requested && requested !== initial) setError('链接中的课程不存在，已打开可用课程。')
     } catch (cause) {
+      if (request !== latestProject.current) return
       setError(errorText(cause))
       setLoadingProject(false)
     }
@@ -510,7 +512,7 @@ function KnowTerraShell() {
       if (open) bagOpeningDestination.current = false
       setBagOpen(open)
     }}>
-      <SheetContent side="left" className="terra-utility-panel dark w-[min(90vw,22rem)] max-w-none gap-0 p-0 sm:max-w-none"
+      <SheetContent side="left" className="terra-utility-panel terra-sanctum w-[min(90vw,22rem)] max-w-none gap-0 p-0 sm:max-w-none"
         showCloseButton={false} aria-describedby={undefined}
         onCloseAutoFocus={event => {
           if (bagOpeningDestination.current) event.preventDefault()
@@ -538,7 +540,7 @@ function KnowTerraShell() {
       </SheetContent>
 
       <main className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background">
-        <header className="terra-world-header dark flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 text-foreground sm:px-4">
+        <header className="terra-world-header flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 text-foreground sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
             <SheetTrigger asChild>
               <Button ref={bagTrigger} variant="ghost" size="icon-sm" className="terra-bag-trigger -ml-1"

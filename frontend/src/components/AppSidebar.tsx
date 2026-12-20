@@ -16,7 +16,9 @@ import {
   SidebarHeader, SidebarMenu, SidebarMenuButton,
   SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
 } from '@/components/ui/sidebar'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useState } from 'react'
+import { GlassTabBar } from './GlassSegments'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
 import type { KnowledgeNode, MaterialSummary, Project, ProjectSummary, Region } from '@/lib/api'
 import { regionTone } from '@/lib/region-colors'
 import { cn } from '@/lib/utils'
@@ -70,6 +72,7 @@ export function AppSidebar({
   onOpenSource,
   onOpenCreateProject,
 }: AppSidebarProps) {
+  const [section, setSection] = useState('outline')
   return (
     <Sidebar collapsible="none" className="w-full min-w-0 bg-transparent" aria-label="工程导航">
       <SidebarHeader className="gap-2 border-b px-3 py-3">
@@ -81,6 +84,7 @@ export function AppSidebar({
                   size="default"
                   variant="outline"
                   className="justify-between bg-background"
+                  aria-label="切换工程"
                   tooltip={project.title}
                 >
                   <span className="flex min-w-0 items-center gap-2">
@@ -149,19 +153,12 @@ export function AppSidebar({
       </SidebarHeader>
 
       <SidebarContent>
-        <Tabs defaultValue="outline" className="flex min-h-0 flex-1 flex-col gap-0">
+        <Tabs value={section} onValueChange={setSection} className="flex min-h-0 flex-1 flex-col gap-0">
           <div className="border-b px-3 py-2">
-            <TabsList className="grid h-8 w-full grid-cols-2">
-              <TabsTrigger value="outline" className="text-xs">
-                目录
-              </TabsTrigger>
-              <TabsTrigger value="materials" className="gap-1.5 text-xs">
-                <span>资料</span>
-                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
-                  {project.materials.length}
-                </Badge>
-              </TabsTrigger>
-            </TabsList>
+            <GlassTabBar value={section} label="工程导航" className="w-full text-xs" options={[
+              { value:'outline', label:'目录' },
+              { value:'materials', label:`资料 · ${project.materials.length}` },
+            ]} />
           </div>
 
           <TabsContent value="outline" className="mt-0 min-h-0 flex-1 overflow-y-auto">
