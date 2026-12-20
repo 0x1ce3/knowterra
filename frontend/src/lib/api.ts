@@ -1,7 +1,7 @@
 import { accountRequest } from './identity.ts'
 import type { TraversalPhase } from './binary-traversal'
 import type { InteractionBlock } from './interaction'
-
+import { staticApi } from './static-api'
 export type MaterialFormat = 'example' | 'pdf' | 'pptx'
 export type ProjectFormat = 'example' | 'custom'
 
@@ -457,6 +457,7 @@ export interface ServiceStatus {
   atlas_example_id?: string
   model_configured: boolean
   example_id: string
+  static_preview?: boolean
 }
 
 export interface ProgressResult {
@@ -597,7 +598,11 @@ export interface ReleaseHistory {
     page_count: number; question_count: number; scope: 'body'|'full'}[]
 }
 
-export const api = {
+export const isStaticPreview = (
+  import.meta.env.VITE_STATIC_PREVIEW === '1' || import.meta.env.VITE_STATIC_PREVIEW === 'true'
+)
+
+const httpApi = {
   knowledgeAudit: (projectId: string, signal?: AbortSignal) =>
     request<KnowledgeAudit>(`/projects/${projectId}/knowledge-audit`, { signal }),
   projectAnalytics: (projectId: string, signal?: AbortSignal) =>
@@ -734,6 +739,8 @@ export const api = {
     })
   ),
 }
+
+export const api: typeof httpApi = isStaticPreview ? staticApi : httpApi
 
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : '操作失败，请重试。'

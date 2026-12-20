@@ -11,6 +11,14 @@
 
 **初赛阶段**　R-6、R-7 已验收，分支已推送至 de87481。见[初赛材料准备](知洲-初赛材料清单与准备方案.md)、[本轮核验](#prelim-learning)与[实测报告](初赛-R7-大世界与阅读舱验收.md)。
 
+**2026-12-18 · 1.6B 后端合入主分支（PR #2 / `49ebb62`）与遗留问题**　已合入 `codex/backend-1.6b`（`055dbc4`）。基线单测 678 项中 677 通过、1 跳过（缺本地 `r12/r13` 快照），170 条规则台账通过，`test_interaction.py` 14/14 通过（含 Node `v24.22.3` 对照 [interaction.ts](../frontend/src/lib/interaction.ts)），`npm --prefix frontend run build` 与静态预览导出通过，旧版 SQLite 迁移（已审微课、旧 `lesson_attempts`、`progress`、`chat_sessions`）实测通过。以下未解决与未验证项保留至后续前端对齐关闭：
+
+| 优先级与跟进阶段 | 受影响行为及下一步 | 可复现核验与通过条件 |
+|---|---|---|
+| P0 · UI-10.2 前端对齐 | 自定义课程经 `lesson_interactions.py` / `lab.py` 生成 `version: 2`、`view: "interaction"` 的 `LabBlock` 时，载荷不含 `frames`；`main` 现有 [GenericLab.tsx](../frontend/src/components/labs/GenericLab.tsx) 直接解构 `frames.findIndex(...)`，在阅读舱或卡片页渲染会抛出 `TypeError`。下一步从 `huoshan0112` 接入 `InteractionLab` 与 `LabBlock` 联合类型分支（保留现样式与静态预览）。 | 构造含 `InteractionSpec(version=2)` 的项目并运行前端；打开课节「交互实验」页签与 `DocumentCard`，运行 `node --test frontend/tests/interaction.test.mjs` 与 `npm --prefix frontend run build`，页面无控制台报错且可完成预测交互与判分。 |
+| P1 · UI-10.3 班级模式与版本管理对齐 | 开启 `KNOWTERRA_CLASSROOM_FILE` 时，当前 `main` 前端缺少 `ClassroomGate` 登录入口，练习/测验未传 `submission_id` 与 `draft_key`，教师工作台发布未传 `expected` 且缺少版本历史/回滚操作（本地默认模式不受影响）。下一步在前端对齐登录态、交卷收据及发布/回滚接口。 | 在设置 `KNOWTERRA_CLASSROOM_FILE` 的环境下以学生/教师账号登录并运行端到端回归：学生仅读取 `lesson_publications` 发布版且幂等交卷返回原收据，教师可对比版本差异并按 `expected` 发布与回滚。 |
+| P1 · 提交后环境与在线复验 | 1.6B 合入后尚未实测 PostgreSQL 后端、真实 `KNOWTERRA_CLASSROOM_FILE` 浏览器联调及在线 MaaS 陌生课件生成。下一步在目标数据库与配置就绪后按同版补充验证。 | 在 PostgreSQL + 班级配置与真实 MaaS 环境下执行健康检查、建图、微课生成、学生作答与教师发布/回滚，全部接口无 5xx 且跨端数据一致。 |
+
 **早期进度**　UI-9.2E 已验收。UI-9.3A 已完成真实文件离线容量测试（`485f3c5`）。UI-9.3B.1 已通过验收（`bfdad32`）。UI-9.3C 已通过验收（`20c4b94`）。C.1 和精修（`c63fdfd`）、C.2（`f453193`）、C.3（`ae2fd5c`）、C.4（`a4af281`）、C.5（`4191a65`）、C.6（代码 `c1d2445`，规划 `ab93356`）已验收。C.8（代码 `03c59a1`，记录 `38c691b`）已通过[离线验收](UI-9.3C.8-离线验收.md)并推送。9.3D [首轮真实生成验收](UI-9.3D-真实生成验收.md)未通过，9.3D.1–D.3 [专项收尾](UI-9.3D.3-集中收尾.md)结束，整体质量仍待验证。D.3 已验收推送（`78db407`），R-1 完成前端首版（`ce960f9`），后续按[初赛顺序](#preliminary)推进。原测试的固定页段仅用于回放历史负载，不能作为学生地图或教学覆盖的依据。
 
 > 学生上传一门陌生课程，能从远处认出各章，进入山谷看清知识点之间的关系，操作星晶理解一个问题。学完回到原地，刚刚走过的那一段路从雾里显现。下次打开，仍能认出自己的世界。

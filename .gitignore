@@ -9,4 +9,5 @@ __pycache__/
 .security/
 node_modules/
 dist/
+frontend/public/static-preview/
 *.tsbuildinfo

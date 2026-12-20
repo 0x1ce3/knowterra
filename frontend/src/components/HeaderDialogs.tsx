@@ -15,7 +15,7 @@ import { Progress } from '@/components/ui/progress'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
-  api, errorText, sourceLabel,
+  api, errorText, isStaticPreview, sourceLabel,
   type Citation, type MaterialDetail, type Project, type ProjectStreamEvent,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -232,9 +232,9 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
             <Alert>
               <AlertCircle className="size-4" />
               <AlertTitle className="flex items-center justify-between gap-2">
-                <span>未配置模型</span>
+                <span>{isStaticPreview ? '静态预览模式不支持上传生成' : '未配置模型'}</span>
                 <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={onConfig}>
-                  配置
+                  {isStaticPreview ? '说明' : '配置'}
                 </Button>
               </AlertTitle>
             </Alert>
@@ -296,9 +296,18 @@ export function SettingsDialog({ configured }: { configured: boolean }) {
   return (
     <DialogContent className="sm:max-w-lg">
       <DialogHeader>
-        <DialogTitle>模型配置</DialogTitle>
+        <DialogTitle>{isStaticPreview ? '静态预览说明' : '模型配置'}</DialogTitle>
       </DialogHeader>
       <div className="space-y-4 text-sm">
+        {isStaticPreview ? (
+          <Alert>
+            <AlertCircle className="size-4" />
+            <AlertTitle>纯静态网站预览（无数据库 / 无大模型后端）</AlertTitle>
+            <AlertDescription>
+              当前站点仅用于在线预览内置示范课程、三维群岛探索、微课实验、本地测验与教师工作台；学习进度缓存在当前浏览器本地。如需上传课件或使用 AI 助教，请在本地或服务器部署完整后端并配置以下环境变量。
+            </AlertDescription>
+          </Alert>
+        ) : null}
         <div className="overflow-hidden rounded-md border">
           <Table>
             <TableHeader>
@@ -323,10 +332,12 @@ export function SettingsDialog({ configured }: { configured: boolean }) {
             </TableBody>
           </Table>
         </div>
-        <Alert>
-          {configured ? <CheckCircle2 className="size-4" /> : <AlertCircle className="size-4" />}
-          <AlertTitle>{configured ? '已配置' : '未配置'}</AlertTitle>
-        </Alert>
+        {!isStaticPreview && (
+          <Alert>
+            {configured ? <CheckCircle2 className="size-4" /> : <AlertCircle className="size-4" />}
+            <AlertTitle>{configured ? '已配置' : '未配置'}</AlertTitle>
+          </Alert>
+        )}
       </div>
     </DialogContent>
   )

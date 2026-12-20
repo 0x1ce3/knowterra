@@ -2,7 +2,7 @@ import { useReadingState } from '@/components/ReadingMemory'
 import { useEffect, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { LessonCode, LessonImage, LessonPage } from '@/lib/api'
+import { isStaticPreview, type LessonCode, type LessonImage, type LessonPage } from '@/lib/api'
 import { lineLabel, searchLines } from '@/lib/lesson-media'
 import { cn } from '@/lib/utils'
 import { StepControls } from './labs/StepControls'
@@ -15,7 +15,7 @@ export function AnnotatedSlide({ projectId, slide, focusNote }: { projectId: str
   const arrow = useId()
   const reading = slide.reading
   const points = reading?.kind === 'current' ? reading.points : null
-  const [missing, setMissing] = useState(false)
+  const [missing, setMissing] = useState(isStaticPreview)
   const { material_id, page } = slide.source
   const url = `/api/projects/${projectId}/materials/${material_id}/pages/${page}/image`
   return (
@@ -141,9 +141,11 @@ export function AnnotatedCode({ projectId, sourceCode, activeLine, onLine }: {
     <figure className="@container/media min-w-0 space-y-3 rounded-lg border bg-card p-3">
       <figcaption className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
         课件源代码 · 第 {page} 页 · {sourceCode.first_line ? '原页文本行号' : '片段行号'}
-        <Button asChild variant="outline" size="sm">
-          <a href={url} target="_blank" rel="noreferrer">查看代码原页</a>
-        </Button>
+        {!isStaticPreview && (
+          <Button asChild variant="outline" size="sm">
+            <a href={url} target="_blank" rel="noreferrer">查看代码原页</a>
+          </Button>
+        )}
       </figcaption>
       <div className="grid gap-3 @[41rem]/media:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <pre className="overflow-x-auto rounded-md bg-muted/60 py-2 text-xs leading-6"><code>
