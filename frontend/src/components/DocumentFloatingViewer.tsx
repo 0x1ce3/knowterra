@@ -248,6 +248,7 @@ function NodeDocumentViewer({
       ref={backdrop}
       className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
       role="dialog"
+      data-reading-node={node.id}
       data-tutor-open={tutorVisible || undefined}
       data-fullscreen={fullscreen || undefined}
       aria-label={node.title}

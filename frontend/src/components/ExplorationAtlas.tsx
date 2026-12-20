@@ -1,9 +1,8 @@
 import { arrangePortals, portals, type Portal } from '@/lib/atlas-portals'
-import { newMastery } from '@/lib/practice-route'
+import { ChapterPreparation, CrossChapterLinks, useMapFeedback, WeakBadge } from './AtlasLearning'
 import { chooseRealm, themes } from '@/lib/realm-themes'
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, Compass, MapPin, Navigation, Route } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, Compass, MapPin, Navigation } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { clearance, composeWorld, edition, savedEdition } from '@/lib/world-recipe'
 import { Badge } from '@/components/ui/badge'
@@ -13,8 +12,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { isTeachingTarget, progressFor, type routeSteps } from '@/lib/study-route'
 import { Journey } from './Journey'
 import { Progress } from '@/components/ui/progress'
-import { api, errorText, type ChapterOrchestrateStatus, type ExplorationMap, type KnowledgeNode,
-  type Project, type Region } from '@/lib/api'
+import type { ExplorationMap, KnowledgeNode, Project, Region } from '@/lib/api'
 import { assignAtlasBiomes, atlasBiomeVariables } from '@/lib/atlas-biomes'
 import type { Atlas3DEdgeInput, Atlas3DSiteInput, Atlas3DStatus } from '@/lib/atlas-3d-scene'
 import type { Atlas3DCanvasHandle } from './Atlas3DCanvas'
@@ -23,21 +21,10 @@ import { spatialZones, locateZones, sceneKey, localCoasts } from '@/lib/spatial-
 import { clearingLayout, walls, vistas, assembleIsland, type Layers, clearingProgress, ecologyFor, habitats, type Habitat, type Island, wonders, type Wonder, landforms, planIslands } from '@/lib/island-plan'
 import type { Site } from '@/lib/world-view'
 import { chapterScope, type CourseWorld } from '@/lib/course-world'
-import { crystalKind, trace } from '@/lib/crystal-kind'
+import { teachingCrystal, trace } from '@/lib/crystal-kind'
 
 const WorldCanvas = lazy(() => import('./WorldCanvas'))
 const ClassicCanvas = lazy(() => import('./Atlas3DCanvas'))
-
-interface ProgressGain {
-  explored: boolean
-  mastered: boolean
-}
-interface MapFeedback {
-  id: number
-  gains: Map<string, ProgressGain>
-}
-
-
 
 const guideLabels = { domain: '本洲导览', chapter: '本章导览', section: '本节导览' }
 
@@ -49,77 +36,6 @@ function studyLabel(progress: Project['progress'][string]) {
   return progress?.mastered ? '已掌握' : progress?.explored ? '已探索' : progress ? '探索中' : '待探索'
 }
 
-function WeakBadge({ count }: { count: number }) {
-  return count > 0 ? <Badge variant="outline" className="border-amber-300/30 text-amber-100">
-    待巩固 · {count}
-  </Badge> : null
-}
-
-function ChapterPreparation({ projectId, chapterId, needsLessons }: {
-  projectId: string; chapterId: string; needsLessons: boolean
-}) {
-  const [status, setStatus] = useState<ChapterOrchestrateStatus | null>(null)
-  const [error, setError] = useState('')
-  const [attempt, setAttempt] = useState(0)
-  const [submitting, setSubmitting] = useState(false)
-  const shouldCheck = needsLessons || attempt > 0
-
-  useEffect(() => {
-    if (!shouldCheck) return
-    const controller = new AbortController()
-    let timer: number | undefined
-
-    async function poll() {
-      const next = await api.chapterOrchestrateStatus(projectId, chapterId, controller.signal)
-      if (controller.signal.aborted) return
-      setStatus(next)
-      setSubmitting(false)
-      if (next.summary.queued + next.summary.running > 0) {
-        timer = window.setTimeout(() => void poll().catch(handleError), 2000)
-      }
-    }
-
-    function handleError(cause: unknown) {
-      if (controller.signal.aborted) return
-      setError(errorText(cause))
-      setSubmitting(false)
-    }
-
-    async function start() {
-      if (attempt > 0) await api.orchestrateChapter(projectId, chapterId, controller.signal)
-      if (!controller.signal.aborted) await poll()
-    }
-
-    void start().catch(handleError)
-    return () => {
-      controller.abort()
-      window.clearTimeout(timer)
-    }
-  }, [projectId, chapterId, shouldCheck, attempt])
-
-  const summary = status?.summary
-  const active = Boolean(summary && summary.queued + summary.running > 0)
-  const ready = summary?.ready ?? 0
-  const total = status?.nodes.length ?? 0
-  const complete = Boolean(summary && ready === total)
-  if (!needsLessons && !active && !submitting && !attempt) return null
-
-  return <div className="flex flex-wrap items-center gap-2">
-    {!complete && <Button size="sm" variant="outline" className="h-7" disabled={submitting || (active && !error)}
-      onClick={() => {
-        setError('')
-        setSubmitting(true)
-        setAttempt(current => current + 1)
-      }}>{submitting ? '正在提交…' : '预生成本章'}</Button>}
-    {summary && (attempt > 0 || active || complete) && <span role="status" className="text-xs text-slate-300">
-      本章预生成：{ready}/{total} 就绪{summary.failed > 0 && ` · ${summary.failed} 项待重试`}
-    </span>}
-    {error && <Alert variant="destructive" className="w-full py-1.5">
-      <AlertDescription>{error}</AlertDescription>
-    </Alert>}
-  </div>
-}
-
 interface ExplorationAtlasProps {
   course: CourseWorld
   route: ReturnType<typeof routeSteps>
@@ -129,6 +45,7 @@ interface ExplorationAtlasProps {
   atlasVersion?: string
   project: Project
   feedbackPaused: boolean
+  weakCounts: Map<string,number>
   onOpenNode: (node: KnowledgeNode, region: Region) => void
 }
 
@@ -151,7 +68,7 @@ const terrainLabels = {
   caldera:'火山盆地', lagoon:'千湖湿地', spine:'天脊长洲', bloom:'星瓣丘陵',
 } as const
 
-export function ExplorationAtlas({ root, course, route, project, feedbackPaused, onOpenNode, atlasVersion, followNode, onLocate }: ExplorationAtlasProps) {
+export function ExplorationAtlas({ root, course, route, project, feedbackPaused, weakCounts, onOpenNode, atlasVersion, followNode, onLocate }: ExplorationAtlasProps) {
   const rawAtlas = project.atlas_world
   const { atlas, entries, index, destinations } = course
   const classic = new URLSearchParams(window.location.search).has('classic')
@@ -199,43 +116,7 @@ export function ExplorationAtlas({ root, course, route, project, feedbackPaused,
   }, [])
 
   const breadcrumb = useRef<HTMLDivElement>(null)
-  const previousProgress = useRef(project.progress)
-  const pendingGains = useRef(new Map<string, ProgressGain>())
-  const feedbackSequence = useRef(0)
-  const [feedback, setFeedback] = useState<MapFeedback | null>(null)
-
-  useEffect(() => {
-    if (previousProgress.current !== project.progress) {
-      for (const [id, progress] of Object.entries(project.progress)) {
-        const previous = previousProgress.current[id]
-        const explored = Boolean(progress?.explored && !previous?.explored)
-        const mastered = newMastery(previous, progress)
-        if (!progress?.mastered && pendingGains.current.get(id)?.mastered) {
-          if (pendingGains.current.get(id)?.explored) pendingGains.current.set(id, { explored: true, mastered: false })
-          else pendingGains.current.delete(id)
-        }
-        if (!explored && !mastered) continue
-        const pending = pendingGains.current.get(id)
-        pendingGains.current.set(id, {
-          explored: explored || Boolean(pending?.explored),
-          mastered: mastered || Boolean(pending?.mastered),
-        })
-      }
-      previousProgress.current = project.progress
-    }
-    if (feedbackPaused || !pendingGains.current.size) return
-    setFeedback({ id: ++feedbackSequence.current, gains: pendingGains.current })
-    pendingGains.current = new Map()
-  }, [project.progress, feedbackPaused])
-
-  useEffect(() => {
-    if (!feedback) return
-    if (window.matchMedia('(pointer: coarse) and (prefers-reduced-motion: no-preference)').matches) {
-      navigator.vibrate?.(45)
-    }
-    const timer = window.setTimeout(() => setFeedback(null), 3600)
-    return () => window.clearTimeout(timer)
-  }, [feedback])
+  const feedback = useMapFeedback(project, feedbackPaused)
 
   useLayoutEffect(() => {
     if (breadcrumb.current) breadcrumb.current.scrollLeft = breadcrumb.current.scrollWidth
@@ -332,25 +213,6 @@ export function ExplorationAtlas({ root, course, route, project, feedbackPaused,
 
   const ids = scope.ids
   const chapter = useMemo(() => chapterScope(project, course, current), [current, project, course])
-
-  const seenProgress = useRef(project.progress)
-  const [refreshedMetrics, setRefreshedMetrics] = useState<Project | null>(null)
-  const hasMetrics = Boolean(project.exploration_summary)
-  useEffect(() => {
-    if (!hasMetrics || feedbackPaused || seenProgress.current === project.progress) return
-    const controller = new AbortController()
-    void api.project(project.id, controller.signal).then(snapshot => {
-      if (controller.signal.aborted) return
-      seenProgress.current = project.progress
-      setRefreshedMetrics(snapshot)
-    }).catch(() => {})
-    return () => controller.abort()
-  }, [project.id, project.progress, feedbackPaused, hasMetrics])
-
-  const serverProject = refreshedMetrics ?? project
-  const weakCounts = useMemo(() => new Map(serverProject.regions.flatMap(region =>
-    region.nodes.map(node => [node.id, node.weak_count ?? 0] as const)
-  )), [serverProject.regions])
 
   const leafStatus = useCallback((id: string): Atlas3DStatus => {
     const progress = project.progress[id]
@@ -504,7 +366,7 @@ export function ExplorationAtlas({ root, course, route, project, feedbackPaused,
     [crossLinks, scopeIds],
   )
 
-  const activeFeedback = feedbackPaused ? null : feedback
+  const activeFeedback = feedback
   const progressGain = metrics.progressIds.filter(id => activeFeedback?.gains.get(id)?.explored).length
   const startPercent = progressGain && metrics.total
     ? Math.max(0, metrics.percent - Math.round(progressGain / metrics.total * 100)) : metrics.percent
@@ -573,8 +435,6 @@ export function ExplorationAtlas({ root, course, route, project, feedbackPaused,
       const output = traversal ? trace(traversal).at(-1)?.output : undefined
       const compareOrders = output && traversal && traversal.mode === 'orders' &&
         /三种输出|三序|三种遍历/.test(traversal.title + (entry.node.lesson?.goal ?? ''))
-      const applied = /迁移|综合应用|换个场景/.test(entry.node.title)
-      const contrast = /辨析|能否唯一|唯一性|判断.*唯一/.test(entry.node.title)
       const comparison = compareOrders && traversal
         ? (['pre', 'in', 'post'] as const).map(order =>
             trace({ ...traversal, default_order: order }).at(-1)?.output ?? [])
@@ -587,8 +447,7 @@ export function ExplorationAtlas({ root, course, route, project, feedbackPaused,
         realm, theme,
         terrain: false,
         order: output && traversal && !compareOrders && traversal.mode === 'orders' ? traversal.default_order : undefined,
-        family: compareOrders || contrast ? 'K05' : applied ? 'K06'
-          : crystalKind(blocks, /应用|综合/.test(entry.node.title)),
+        family: teachingCrystal(entry.node, Boolean(compareOrders)),
         output,
         comparison,
         goal: entry.node.lesson?.goal ?? undefined,
@@ -952,45 +811,8 @@ export function ExplorationAtlas({ root, course, route, project, feedbackPaused,
               {chapter && <ChapterPreparation key={`${current.id}:${chapter.id}`} projectId={project.id}
                 chapterId={chapter.id} needsLessons={chapter.nodes.some(node => !node.lesson
                   || node.lesson.status === 'partial' || node.lesson.status === 'failed')} />}
-              {relatedLinks.length > 0 && (
-                <Collapsible key={current.id} className="terra-routes rounded-lg border">
-                  <CollapsibleTrigger asChild>
-                    <Button variant="ghost" size="sm" className="h-7 w-full justify-start gap-1.5 text-xs">
-                      <Route aria-hidden="true" />星际航线
-                      <span className="text-slate-300 tabular-nums">{relatedLinks.length}</span>
-                      <ChevronDown className="terra-route-chevron ml-auto" aria-hidden="true" />
-                    </Button>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="max-h-36 space-y-1 overflow-y-auto overscroll-contain p-1">
-                    {relatedLinks.map(link => (
-                      <div key={`${link.source}->${link.target}`} className="terra-route-row space-y-1 rounded-md border px-2 py-1.5 text-xs">
-                        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:gap-2">
-                          {([link.source, link.target] as const).map((id, side) => {
-                            const entry = entries.get(id)
-                            const title = side === 0 ? link.source_title : link.target_title
-                            const scopeTitle = side === 0 ? link.source_scope : link.target_scope
-                            return <Fragment key={id}>
-                              {side === 1 && <ArrowRight className="size-3 shrink-0 text-sky-300" aria-label="指向" />}
-                              <div className="min-w-0">
-                                <p className="truncate text-slate-400" title={scopeTitle}>{scopeTitle}</p>
-                                {entry ? <Button variant="link" size="sm" className="h-auto max-w-full p-0 text-start text-xs text-sky-200 whitespace-normal wrap-anywhere"
-                                  onClick={() => index.paths.has(id) ? goTo(id) : onOpenNode(entry.node, entry.region)}>{title}</Button> : <span>{title}</span>}
-                              </div>
-                            </Fragment>
-                          })}
-                        </div>
-                        <p className="flex flex-wrap items-baseline gap-1 text-slate-300 wrap-anywhere">
-                          <Badge variant="outline" className="border-sky-300/25 text-[10px] text-sky-100">
-                            {route.prerequisites.get(link.target)?.has(link.source) ? '先修' :
-                              plan?.parallel[link.source]?.includes(link.target) ? '并列' : '关联'}
-                          </Badge>
-                          {link.label}
-                        </p>
-                      </div>
-                    ))}
-                  </CollapsibleContent>
-                </Collapsible>
-              )}
+              <CrossChapterLinks key={current.id} relatedLinks={relatedLinks} entries={course.byId} route={route}
+                plan={plan} goTo={visitDestination} classic />
             </div>
           )}
           <div role="status" aria-atomic="true" className={completed.length ? 'text-sm font-medium text-emerald-200' : 'sr-only'}>

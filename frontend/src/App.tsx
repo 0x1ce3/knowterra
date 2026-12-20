@@ -2,9 +2,9 @@ import { ClassroomGate, AccountButton } from '@/components/ClassroomGate'
 import { canConfigure, identity, projectPreference } from '@/lib/identity'
 import { isTeachingTarget, readingTargets, routeSteps } from '@/lib/study-route'
 import { courseWorld } from '@/lib/course-world'
-import { mergeCompletedLesson, mergePrefetched } from '@/lib/lesson-sync'
+import { mergeCompletedLesson, mergeDeliveries } from '@/lib/lesson-sync'
 import {
-  AlertCircle, Backpack, ClipboardList, LoaderCircle, Map, MessageSquare, Moon, Mountain, Settings2, Sun,
+  AlertCircle, Backpack, ClipboardList, LoaderCircle, Map as MapIcon, MessageSquare, Moon, Mountain, Settings2, Sun,
 } from 'lucide-react'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -41,6 +41,10 @@ import { Tutor } from './components/Tutor'
 type Overlay = 'create' | 'settings' | 'source' | 'material' | null
 
 const CourseLandscape = lazy(() => import('./components/CourseLandscape'))
+
+function attemptCount(project: Project) {
+  return Object.values(project.progress).reduce((n, state) => n + (state?.attempts ?? 0), 0)
+}
 
 function summaryOf(project: Project): ProjectSummary {
   const allNodes = readingTargets(project.regions)
@@ -124,11 +128,17 @@ function KnowTerraShell() {
   } | null>(null)
 
   const latestProject = useRef(0)
+  // A quiz changes cumulative errors independently of the lesson draft.
+  // Keep the refresh above both map views and never replay a project snapshot.
+  const [lastErrors, setLastErrors] = useState<Map<string, number>>()
+  const seenAttempts = useRef(0)
   const sourceRequest = useRef(0)
   const materialRequest = useRef(0)
 
   function showProject(next: Project) {
     setFollowNode(undefined)
+    setLastErrors(undefined)
+    seenAttempts.current = attemptCount(next)
     setProject(next)
     setOpenNodeId(null)
     setInitialPageId(null)
@@ -321,14 +331,23 @@ function KnowTerraShell() {
   const route = useMemo(() => project && course && routeSteps(course.index, project.edges,
     project.progress, project.study_route, course.destinations), [course, project?.progress])
   const targets = course?.targets ?? []
-  const cachedCount = useRef(0)
-  cachedCount.current = useMemo(() => targets.filter(n =>
-    n.lesson ? n.lesson.status !== 'failed' : n.blocks.length).length, [targets])
+  const delivery = useMemo(() => {
+    let ready=0, available=0
+    for (const {lesson,blocks} of targets) {
+      if (!lesson && !blocks.length || lesson?.status === 'failed') continue
+      available++
+      if (lesson?.status !== 'partial' && !lesson?.publication_issue) ready++
+    }
+    return {ready,available}
+  },[targets])
+  const live = useRef({project,delivery,openNodeId})
+  live.current = {project,delivery,openNodeId}
   useEffect(() => {
     if (!prefetchProjectId) return
     const projectId = prefetchProjectId
     const controller = new AbortController()
-    let synced = cachedCount.current
+    let synced = live.current.delivery
+    let deferredId: string | null = null
     let timer: number
     async function update() {
       try {
@@ -336,13 +355,19 @@ function KnowTerraShell() {
         if (controller.signal.aborted) return
         setPrefetch({ projectId, counts })
         const delivered = counts.ready + counts.partial
-        // One snapshot per batch of finished lessons. Polling the counters alone
-        // leaves the directory stale and sends an unnecessary foreground POST.
-        if (delivered > Math.max(cachedCount.current, synced)) {
+        const {project:requested,delivery:cached} = live.current
+        // An actively repaired chapter can improve the ready count alone.
+        if (requested?.id === projectId && (delivered > Math.max(cached.available,synced.available) ||
+            counts.ready > Math.max(cached.ready,synced.ready) || (deferredId && deferredId !== live.current.openNodeId))) {
           const fresh = await api.project(projectId, controller.signal)
           if (controller.signal.aborted) return
-          setProject(current => current ? mergePrefetched(current, fresh) : null)
-          synced = delivered
+          const active = live.current.openNodeId
+          setProject(current => current ? mergeDeliveries(current, fresh, requested, active) : null)
+          // If reading a draft, give it a chance to update after close.
+          const reading = active && requested.regions.flatMap(r=>r.nodes).find(n=>n.id===active)?.lesson
+          deferredId = reading && reading.status !== 'ready' &&
+            fresh.regions.some(r => r.nodes.some(n => n.id === active && n.lesson?.status === 'ready')) ? active : null
+          synced = { ready: counts.ready, available: delivered }
         }
       } catch {
         // Keep polling when the local server is temporarily unavailable.
@@ -378,6 +403,21 @@ function KnowTerraShell() {
 
   const openEntry = openNodeId ? course?.entries.get(openNodeId) : undefined
 
+  const weakCounts = useMemo(() => new Map(targets.map(node =>
+    [node.id, lastErrors?.get(node.id) ?? node.weak_count ?? 0] as const)), [targets, lastErrors])
+  const attempts = project ? attemptCount(project) : 0
+  useEffect(() => {
+    if (!project || openEntry || attempts === seenAttempts.current) return
+    const controller = new AbortController()
+    const { id, created_at } = project
+    void api.project(id, controller.signal).then(fresh => {
+      if (controller.signal.aborted || fresh.id !== id || fresh.created_at !== created_at) return
+      seenAttempts.current = attempts
+      setLastErrors(new Map(fresh.regions.flatMap(r => r.nodes.map(n => [n.id, n.weak_count ?? 0] as const))))
+    }).catch(() => { /* Keep the last verified count until a later refresh. */ })
+    return () => controller.abort()
+  }, [project?.id, project?.created_at, attempts, landscape, !!openEntry])
+
   if (!project || !course || !route) {
     return (
       <main className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6">
@@ -410,7 +450,7 @@ function KnowTerraShell() {
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {landscape ? (
         <Suspense fallback={<LoaderCircle role="status" aria-label="载入大陆" className="m-auto animate-spin" />}>
-          <CourseLandscape key={project.id} project={project} course={course} route={route}
+          <CourseLandscape key={project.id} project={project} course={course} route={route} weakCounts={weakCounts}
             initialNodeId={followNode} onLocate={setFollowNode}
             activeNodeId={openNodeId} onOpenNode={openNodeCard}
             onSource={openSource} paused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)} />
@@ -418,7 +458,7 @@ function KnowTerraShell() {
       ) : project.exploration_map ? (
         <ExplorationAtlas
           key={project.id}
-          root={project.exploration_map} course={course} route={route}
+          root={project.exploration_map} course={course} route={route} weakCounts={weakCounts}
           onLocate={setFollowNode}
           atlasVersion={service?.atlas_version}
           feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)}
@@ -531,7 +571,7 @@ function KnowTerraShell() {
           <div className="flex shrink-0 items-center gap-1 sm:gap-3">
             <Button variant="ghost" size="sm" className="px-2" onClick={switchAtlas}
               aria-label={landscape ? '切换到原地图' : '切换到连续大陆'}>
-              {landscape ? <Map /> : <Mountain />}
+              {landscape ? <MapIcon /> : <Mountain />}
               <span className="hidden lg:inline">{landscape ? '原地图' : '连续大陆'}</span>
             </Button>
             <Tooltip>

@@ -13,6 +13,7 @@ type Props = {
   route: ReturnType<typeof routeSteps>
   entries: Map<string, {node: KnowledgeNode; region: Project['regions'][number]}>
   project: Project
+  lightTrigger?: boolean
   weakCounts: Map<string,number>
   goTo: (id:string)=>boolean
 }
@@ -42,7 +43,7 @@ function TrailChart(){
 }
 
 // Keep typing and list filtering local so no WebGL scene is rebuilt while searching.
-export function Journey({course,index,route,entries,project,weakCounts,goTo}:Props){
+export function Journey({course,index,route,entries,project,weakCounts,goTo,lightTrigger}:Props){
   const [open,setOpen]=useState(false)
   const [query,setQuery]=useState('')
   const [error,setError]=useState(false)
@@ -65,7 +66,8 @@ export function Journey({course,index,route,entries,project,weakCounts,goTo}:Pro
   }}>
     <DialogTrigger asChild>
       <Button variant="ghost" size="sm" aria-label="学习路径与跨层传送"
-        className="h-7 gap-1 rounded-lg bg-sky-300/10 px-2 text-xs text-sky-100 hover:bg-sky-300/20">
+        className={lightTrigger ? 'h-7 gap-1 rounded-full px-2 text-xs text-inherit' :
+          'h-7 gap-1 rounded-lg bg-sky-300/10 px-2 text-xs text-sky-100 hover:bg-sky-300/20'}>
         <Route className="size-3.5" />路径
       </Button>
     </DialogTrigger>

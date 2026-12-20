@@ -52,10 +52,18 @@ async function main() {
       await page.screenshot({path:path.join(out,name+'.png'), mask:[page.locator('aside[aria-label="AI 助教"] [aria-live=polite]')]})
     }
     const go=async (project,atlas)=>{
-      await page.goto(base+'/?project='+encodeURIComponent(project)+(atlas?'&atlas='+atlas:''))
-      await btn(/^切换到/).waitFor()
-      if(atlas==='landscape') await page.locator('[data-atlas-root]').waitFor()
-      if(atlas==='classic') await btn('学习路径与跨层传送').waitFor()
+      const start=Date.now()
+      try {
+        await page.goto(base+'/?project='+encodeURIComponent(project)+(atlas?'&atlas='+atlas:''))
+        await btn(/^切换到/).waitFor()
+        if(atlas==='landscape') await page.locator('[data-atlas-root]').waitFor()
+        if(atlas==='classic') await btn('学习路径与跨层传送').waitFor()
+      } catch(error) {
+        record('load-failure',{project,atlas,ms:Date.now()-start,errors})
+        await shot('load-failure').catch(()=>{})
+        throw error
+      }
+      if(process.env.KT_AUDIT_LOCATE==='1') record('load',{project,atlas,ms:Date.now()-start})
       await pause()
     }
     const oldNav=async()=> {
@@ -109,6 +117,92 @@ async function main() {
     }
     if (process.env.KT_AUDIT_FRAMES === '1') {
       await auditFrames(page,go,fieldId,groupButtons,btn,record)
+      assert.deepEqual(errors,[])
+      return
+    }
+    if (process.env.KT_AUDIT_LEARNING === '1') {
+      await go(fieldId,'landscape')
+      const groups = groupButtons
+      const link = field.cross_links[0]
+      const target = field.regions.flatMap(r=>r.nodes).find(n=>n.id.endsWith('circular-axis'))
+      const pin = id=>page.locator('[data-selected] [data-lesson-id="'+id+'"]')
+      const select = async id=>{
+        const row=page.locator('[data-course-node="'+id+'"]')
+        await row.locator('..').getByRole('button',{name:/^定位/}).click()
+      }
+      const sent = [], polled=[]
+      // Exercise the production timer and request cancellation without
+      // letting the browser submit a single job to the local service.
+      await page.route('**/orchestrate',async route=>{
+        const req=route.request()
+        const id=req.url().split('/').at(-2)
+        if(req.method()==='POST'){
+          sent.push(id)
+          return route.fulfill({status:202,json:{chapter_id:id,ordered_nodes:[],queued_nodes:[],skipped_ready:[]}})
+        }
+        polled.push(id)
+        const active=sent.length>0
+        await route.fulfill({json:{chapter_id:id,summary:{ready:1,running:+active,queued:0,failed:0,pending:+!active},nodes:[{},{}]}})
+      })
+      await groups.first().click()
+      await btn('预生成本章').click()
+      await page.getByText(/本章预生成.*1.*2/).waitFor()
+      assert.deepEqual(sent,[link.target_scope.id])
+      await pause()
+      await btn('返回全图').click()
+      const polls=polled.length
+      await page.waitForTimeout(2350)
+      assert.equal(polled.length,polls)
+      record('chapter-stopped',{sent,polls})
+      await btn('学习路径与跨层传送').click()
+      await page.getByLabel('搜索章节或知识点').fill(target.title)
+      await page.locator('[data-journey-node="'+target.id+'"]').click()
+      await pin(target.id).waitFor()
+      await pause()
+      const point=await pin(target.id).boundingBox()
+      const pos=await pin(target.id).locator('..').getAttribute('data-pos')
+      const prior=page.getByLabel('相邻知识点').getByRole('button').first()
+      await prior.click()
+      await pause()
+      assert.equal(await pin(target.id).count(),0)
+      await btn('返回上一视角').click()
+      await pin(target.id).waitFor()
+      await pause()
+      const restored=await pin(target.id).boundingBox()
+      assert.equal(await pin(target.id).locator('..').getAttribute('data-pos'),pos)
+      assert.ok(Math.abs(restored.x-point.x)<1 && Math.abs(restored.y-point.y)<1)
+      record('return',{id:target.id,point,restored})
+      await btn('返回全图').click()
+      await btn(/跨章关联/).click()
+      await page.locator('[data-scope]').waitFor()
+      await page.locator('.directory .terra-route-row').getByRole('button',{name:link.source_title,exact:true}).click()
+      await pin(link.source).waitFor()
+      await btn('返回上一视角').click()
+      await page.locator('[data-scope="world"]').waitFor()
+      record('linked',{from:link.source, to:link.target})
+      await groups.first().click()
+      await page.emulateMedia({reducedMotion:'no-preference'})
+      const keys=await page.locator('[data-course-node]').evaluateAll(es=>es.slice(0,3).map(e=>e.dataset.courseNode))
+      for (const id of keys) await select(id)
+      await page.waitForTimeout(2250)
+      await pin(keys.at(-1)).waitFor()
+      await pin(keys.at(-1)).focus()
+      record('interrupt',{selected:keys.at(-1),relations:await page.locator('[data-relation]').count(),...await stats()})
+      await shot('14-last-jump')
+      await page.emulateMedia({reducedMotion:'reduce'})
+      await page.setViewportSize(narrow)
+      await pause()
+      await btn('学习路径与跨层传送').click()
+      await page.getByLabel('搜索章节或知识点').fill(target.title)
+      await page.locator('[data-journey-node="'+target.id+'"]').click()
+      await pause()
+      await pin(target.id).waitFor()
+      await pin(target.id).click({trial:true})
+      const mobile=await stats()
+      assert.ok(mobile.visible && !mobile.overflow && !mobile.overlaps)
+      record('mobile-journey',mobile)
+      await shot('15-mobile-warp')
+      record('errors',errors)
       assert.deepEqual(errors,[])
       return
     }
@@ -508,6 +602,7 @@ async function auditLocations(page, go, get, projects, groups, btn, record) {
           await page.mouse.click(m.x,m.y)
           const dialog=page.getByRole('dialog',{name:node.title,exact:true})
           await dialog.waitFor()
+          assert.equal(await dialog.getAttribute('data-reading-node'),id)
           row.opened=true
           const pages=node.lesson?.pages.filter(p=>!p.placeholder) || []
           if(pages.length){

@@ -1,6 +1,6 @@
 import type { ExplorationMap, KnowledgeNode, Project } from './api'
 import { keys, slots } from '../asset-lab/recipe.ts'
-import { courseDirectory, isTeachingTarget, type CourseDirectory } from './study-route.ts'
+import { courseDirectory, isTeachingTarget, prerequisite, type CourseDirectory } from './study-route.ts'
 import { spatialZones } from './spatial-zones.ts'
 
 function hasWorld(map: ExplorationMap, atlas: NonNullable<Project['atlas_world']>): boolean {
@@ -57,3 +57,40 @@ export function courseWorld(project: Project) {
   return { ...directory, atlas, sheets, seed: raw?.seed || project.id }
 }
 export type CourseWorld = ReturnType<typeof courseWorld>
+
+// A leaf can sit inside several maps. Prefer its real chapter, only fall
+// back to a region when the whole set of teaching IDs matches that region.
+export function chapterForArea(project: Project, course: CourseWorld, section?: CourseDirectory['sections'][number]) {
+  if (project.format !== 'custom' || !section) return null
+  let fallback: ReturnType<typeof chapterScope> = null
+  for (const map of section.path.slice(1).reverse()) {
+    const candidate = chapterScope(project,course,map)
+    if (candidate && course.entries.get(candidate.id)?.node.level === 'chapter') return candidate
+    fallback ??= candidate
+  }
+  if (section.map || !section.id.startsWith('region:')) return fallback
+  const region = course.byId.get(section.ids[0])?.region
+  if (!region || course.entries.get(region.id)?.node.level === 'chapter') return null
+  const nodes = region.nodes.filter(isTeachingTarget)
+  return nodes.length === section.ids.length && nodes.every(n=>section.ids.includes(n.id)) ? {id:region.id,nodes} : null
+}
+
+export function routeNeighbors(course: CourseWorld, project: Project, focus: readonly string[]) {
+  const scope = new Set(focus)
+  const result = new Map<string, Set<'先修'|'后续'|'关联'>>()
+  function add(id: string, kind: '先修'|'后续'|'关联') {
+    if (scope.has(id) || !course.byId.has(id)) return
+    const row = result.get(id) ?? new Set()
+    row.add(kind)
+    result.set(id, row)
+  }
+  for (const edge of project.edges) {
+    if (scope.has(edge.target)) add(edge.source, prerequisite(edge) ? '先修' : '关联')
+    if (scope.has(edge.source)) add(edge.target, prerequisite(edge) ? '后续' : '关联')
+  }
+  for (const link of project.cross_links ?? []) {
+    if (scope.has(link.target) && !result.has(link.source)) add(link.source,'关联')
+    if (scope.has(link.source) && !result.has(link.target)) add(link.target,'关联')
+  }
+  return result
+}

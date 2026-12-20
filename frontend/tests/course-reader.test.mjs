@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { course } from '../prototypes/V4.7-实验交互/src/course.js'
 import { courseDirectory, courseIndex, routeSteps, readingTargets, continuation, matchRoute } from '../src/lib/study-route.ts'
-import { firstReadingPage, mergeCompletedLesson, mergePrefetched, readingKey } from '../src/lib/lesson-sync.ts'
+import { firstReadingPage, mergeCompletedLesson, mergePrefetched, mergeDeliveries, readingKey } from '../src/lib/lesson-sync.ts'
 
 const node = (id, title = id, teaching_role = 'lesson') => ({
   id, title, teaching_role, blocks: [], source_refs: [], origin: { revision: 'source-1' },
@@ -140,4 +140,21 @@ test('bookmarks are stable across layout but isolated by identity, project, less
     readingKey('local','alice','p',{...a,lesson:{delivery_key:'draft-2'}}),
     readingKey('local','alice','p',{...a,origin:{revision:'changed'}}),
   ]) assert.notEqual(variant,key)
+})
+
+test('chapter repair delivers an improved draft despite unchanged total, never over an open or published lesson', () => {
+  const p = project([region('region', ['a','b','c','d','e'].map(id=>({...node(id),lesson:{status:'partial',pages:[]}})))])
+  const [a,b,c,d,e] = p.regions[0].nodes
+  c.lesson.reviewed_by_teacher=true
+  d.lesson.published_at='today'
+  const snapshot = structuredClone(p)
+  for (const n of snapshot.regions[0].nodes) n.lesson={status:'ready',pages:[{id:'repaired'}]}
+  const updated = {...e,lesson:{...e.lesson}}
+  const live = {...p,progress:{a:{attempts:3}},regions:[region('region',[a,b,c,d,updated])]}
+  const out = mergeDeliveries(live,snapshot,p,'b')
+  assert.equal(out.regions[0].nodes[0].lesson.status,'ready')
+  assert.deepEqual(out.regions[0].nodes.slice(1),[b,c,d,updated])
+  assert.equal(out.progress, live.progress)
+  assert.equal(mergeDeliveries(live,snapshot,{...p,created_at:'old'}),live)
+  assert.equal(mergeDeliveries(live,{...snapshot,id:'other'},p),live)
 })

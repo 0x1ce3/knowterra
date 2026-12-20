@@ -22,6 +22,23 @@ export function mergePrefetched(current: Project, snapshot: Project) {
   return changed ? { ...current, regions } : current
 }
 
+// Counts can move from partial to ready without increasing the number
+// of available lessons. Check the exact draft seen before the GET. Never
+// replace an open lesson, a newer foreground result or a teacher release.
+export function mergeDeliveries(current: Project, fresh: Project, requested: Project, readingId?: string | null) {
+  if ([current,fresh].some(p => p.id !== requested.id || p.created_at !== requested.created_at)) return current
+  let merged = mergePrefetched(current,fresh)
+  const original = new Map(requested.regions.flatMap(r=>r.nodes.map(n=>[n.id,n] as const)))
+  for (const region of fresh.regions) for (const node of region.nodes) {
+    if (node.id === readingId || node.lesson?.status !== 'ready' || node.lesson.publication_issue) continue
+    const old = original.get(node.id)
+    if (!old?.lesson || old.lesson.published_at || old.lesson.reviewed_by_teacher) continue
+    if (old.lesson.status !== 'partial' && old.lesson.status !== 'failed' && !old.lesson.publication_issue) continue
+    merged = mergeCompletedLesson(merged,fresh,node.id,old)
+  }
+  return merged
+}
+
 // Reader jobs may finish after somebody publishes or replaces the draft.
 // Only apply the requested node to its original version. An explicit teacher
 // refresh / rewrite / rollback has no pending reader request to compare.

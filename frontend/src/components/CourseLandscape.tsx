@@ -2,16 +2,21 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, Circle, CircleCheck,
   Compass, LocateFixed, MapPin, Minus, PanelLeft, Plus, Scan, Search, X,
+  GitBranch, BookOpenText, Workflow, Sigma, Scale, GraduationCap, CircleDot, CheckCheck,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Journey } from './Journey'
+import { ChapterPreparation, CrossChapterLinks, WeakBadge, useMapFeedback } from './AtlasLearning'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { teachingCrystal, states } from '@/lib/crystal-kind'
 import { Input } from '@/components/ui/input'
 import { useTheme } from './ThemeProvider'
 import { UnmappedSources } from './AppSidebar'
 import type { KnowledgeNode, Project, Region } from '@/lib/api'
 import { identity, learnerScope } from '@/lib/identity'
-import { routeSearch, matchRoute, type CourseSection, type routeSteps } from '@/lib/study-route'
-import type { CourseWorld } from '@/lib/course-world'
+import { progressFor, routeSearch, matchRoute, type CourseSection, type routeSteps } from '@/lib/study-route'
+import { chapterForArea, routeNeighbors, type CourseWorld } from '@/lib/course-world'
 import { buildGeography, geographyKey, lessonClusters, zoomLayer, type Surface } from '@/lib/course-geography'
 import { world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
 import { GlassCard } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-card'
@@ -22,7 +27,13 @@ const desktop = '(min-width: 960px)'
 type ScanView = { layer: ReturnType<typeof zoomLayer>; x: number; y: number }
 type Stop = { group: number | null; areaId?: string; selected: string | null; scan?: ScanView; camera: object }
 
+const kinds = {
+  K01: [GitBranch,'结构'], K02: [BookOpenText,'概念'], K03: [Workflow,'过程'],
+  K04: [Sigma,'推导'], K05: [Scale,'辨析'], K06: [GraduationCap,'迁移'],
+} as const
+
 type Props = {
+  weakCounts: Map<string,number>
   project: Project
   course: CourseWorld
   route: ReturnType<typeof routeSteps>
@@ -40,7 +51,7 @@ function lessonState(n: KnowledgeNode) {
   return n.lesson || n.blocks.length ? '可阅读' : '待生成'
 }
 
-export default function CourseLandscape({ project, course, route, initialNodeId, onLocate, paused, activeNodeId, onOpenNode, onSource }: Props) {
+export default function CourseLandscape({ project, course, route, weakCounts, initialNodeId, onLocate, paused, activeNodeId, onOpenNode, onSource }: Props) {
   const { resolvedTheme } = useTheme()
   const dark = resolvedTheme === 'dark'
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -49,6 +60,9 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
   const [wide, setWide] = useState(() => matchMedia(desktop).matches)
   const [directory, setDirectory] = useState(wide)
   const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [hover, setHover] = useState<string>()
+  const feedback = useMapFeedback(project,paused)
   const [group, setGroup] = useState<number | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const recentKey = 'knowterra:recent:' + JSON.stringify([identity().mode, learnerScope(), project.id, project.created_at])
@@ -67,10 +81,26 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
   const geography = useMemo(() => buildGeography(project, course, height), [layoutKey, height])
   const done = (id: string) => project.progress[id]?.explored || project.progress[id]?.mastered
   const next = route.pending[0]
-  const resume = recent && byId.has(recent) && !done(recent) ? recent : next
+  const resume = recent && byId.has(recent) && !done(recent) ? recent : undefined
   const chapter = group === null ? undefined : sections[group]
   const area = (areaId && course.areas.get(areaId)) || chapter
   const parents = area?.path.slice(1,-1).flatMap(m => course.areas.get('map:'+m.id) ?? []) ?? []
+  const prepare = useMemo(() => chapterForArea(project, course, area), [course,area,project.format])
+  const scope = area?.ids ?? order
+  const metrics = progressFor(scope,project.progress,weakCounts)
+  const links = useMemo(() => {
+    const inside = new Set(scope)
+    return (project.cross_links ?? []).filter(e => byId.has(e.source) && byId.has(e.target) &&
+      (inside.has(e.source) || inside.has(e.target)))
+  }, [project.cross_links,scope,byId])
+  const families = useMemo(() => new Map([...byId].map(([id,entry]) =>
+    [id,kinds[teachingCrystal(entry.node)]] as const)), [byId])
+  const depthBar = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const bar = depthBar.current
+    if (bar) bar.scrollLeft = bar.scrollWidth
+    setHover(undefined)
+  }, [area, selected, scan, paused])
   // Update React only across a scale boundary or one pan cell. Right-drag
   // continues to project labels in the renderer without a React frame loop.
   function navigate(distance: number, x: number, y: number, zoom: boolean) {
@@ -194,6 +224,13 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
     if (landmark) focus([...landmark.pos, landmark.angle], true)
     return true
   }
+  function jump(id: string) {
+    if (!byId.has(id)) return false
+    setQuery('')
+    setFilter('all')
+    if (unavailable) { read(id); return true }
+    return locate(id)
+  }
   function read(id: string) {
     const item = byId.get(id)
     if (item) onOpenNode(item.node, item.region)
@@ -210,9 +247,11 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
   }, [activeNodeId, selected, byId, recentKey])
   const result = sections.map(({ title, ids, id }, i) => ({
     title, id, i, total: ids.length, complete: ids.filter(done).length,
-    ids: !query ? ids : ids.filter(key => routeSearch(course, key, query)),
+    ids: ids.filter(key => (filter === 'all' || (filter === 'read') === !!done(key))
+      && (!query || routeSearch(course, key, query))),
   })).filter(item => item.ids.length)
-  const sources = references.filter(({node}) => matchRoute([], node.title, query))
+  const searching = !!query || filter !== 'all'
+  const sources = filter !== 'all' ? [] : references.filter(({node}) => matchRoute([], node.title, query))
   function pin(id: string) {
     const item = byId.get(id)!
     return { id, ids:[id], lesson: true, title: item.node.title, pos: geography.lessons.get(id)!.pos,
@@ -241,24 +280,54 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
     markers = markers.sort((a,b) => dist(a)-dist(b)).slice(0,28)
   }
 
+  const focused = markers.find(m => m.id === hover)?.ids ?? (selected ? [selected] : [])
+  const neighbors = routeNeighbors(course,project,focused)
+  const adjacent = useMemo(() => selected ? routeNeighbors(course,project,[selected]) : new Map<string,Set<string>>(),
+    [course,project.edges,project.cross_links,selected])
+  const announcement = feedback && [...feedback.gains].flatMap(([id,gain]) =>
+    byId.has(id) ? [byId.get(id)!.node.title + (gain.mastered ? ' · 已掌握' : ' · 已探索')] : []).join('、')
+
   // The existing shader samples in viewport coordinates. The header clips
   // the top 56px of this full-height scene without translating the texture.
   return <div data-atlas-root="" className="absolute inset-x-0 bottom-0 h-dvh overflow-hidden bg-muted" inert={paused}>
     <canvas ref={canvas} data-atlas-source="" aria-label="课程大陆"
       className="absolute inset-0 size-full touch-none" />
     <div data-map-obstacle="" className="pointer-events-none absolute inset-x-0 top-0 h-14" />
-    {!unavailable && markers.map(m =>
-      <div key={(m.lesson ? 'point/' : 'area/') + m.id} data-selected={m.current || undefined}
-        data-kind={m.lesson ? 'lesson' : 'area'} data-glass-skip="" data-pos={m.pos.join(',')}
+    {!unavailable && markers.map(m => {
+      const state = progressFor(m.ids,project.progress,weakCounts)
+      const goal = !!next && m.ids.includes(next)
+      const gain = m.ids.some(id => feedback?.gains.has(id))
+      const near = m.ids.find(id => neighbors.has(id))
+      const relation = near && [...neighbors.get(near)!].join(' / ')
+      const [Icon,kind] = m.lesson ? families.get(m.id)! : [MapPin,'区域'] as const
+      const detail = [kind,states[state.status],goal && '下一站',state.weakCount && '待巩固 '+state.weakCount,relation].filter(Boolean).join(' · ')
+      return <div key={(m.lesson ? 'point/' : 'area/') + m.id} data-selected={m.current || undefined}
+        data-kind={m.lesson ? 'lesson' : 'area'} data-status={state.status} data-glass-skip="" data-pos={m.pos.join(',')}
         className="invisible absolute top-0 left-0 w-fit">
-        <Button data-glass-host="" variant="ghost" data-lesson-id={m.lesson ? m.id : undefined} aria-label={m.title} title={m.title} onClick={m.onClick}
-          className="relative isolate h-10 max-w-[min(60vw,16rem)] rounded-full border border-white/50 bg-white/80 px-4 text-neutral-900 shadow-md dark:bg-neutral-900/70 dark:text-white">
+        {state.status === 'unseen' && <span aria-hidden className="pointer-events-none absolute -inset-x-5 -inset-y-7 rounded-full bg-radial from-slate-200/60 via-slate-300/30 to-transparent dark:from-slate-600/70 dark:via-slate-700/35" />}
+        {gain && <span key={feedback?.id} aria-hidden className="pointer-events-none absolute inset-0 rounded-full ring-2 ring-teal-400 motion-safe:animate-ping motion-safe:[animation-iteration-count:2]" />}
+        <Button data-glass-host="" variant="ghost" data-lesson-id={m.lesson ? m.id : undefined} aria-label={m.title}
+          aria-description={detail} title={m.title+' · '+detail} onClick={m.onClick}
+          data-next={goal || undefined} data-relation={relation || undefined}
+          onPointerEnter={() => setHover(m.id)} onPointerLeave={() => setHover(undefined)}
+          onFocus={() => setHover(m.id)} onBlur={() => setHover(undefined)}
+          className={`relative isolate h-10 max-w-[min(64vw,16rem)] rounded-full border border-white/50 bg-white/80 px-3 text-neutral-900 shadow-md dark:bg-neutral-900/70 dark:text-white
+            ${m.current || hover===m.id ? 'ring-2 ring-sky-500' : relation ? 'ring-2 ring-cyan-400' : goal ? 'ring-2 ring-blue-400/80' : ''}
+            ${m.completed ? 'border-emerald-500/60' : ''}`}>
           <GlassLayer tint={dark ? .6 : .79} blur={2} />
-          {m.completed ? <CircleCheck /> : m.current ? <BookOpen /> : <MapPin />}
+          {state.status==='complete' ? <CheckCheck className="text-emerald-700 dark:text-emerald-300" />
+            : m.completed ? <CircleCheck /> : m.current ? <BookOpen /> : <Icon />}
           <span className="truncate">{m.title}</span>
+          {m.lesson && byId.get(m.id)?.guide && <span className="text-[10px]">导览</span>}
+          {goal && <span className="text-[10px] text-blue-800 dark:text-blue-200">下一站</span>}
+          {state.weakCount > 0 && <span aria-label={'待巩固 '+state.weakCount} title={'累计答错 '+state.weakCount+' 次，包含已订正记录'} className="rounded-full bg-amber-400/25 px-1.5 text-xs tabular-nums text-amber-950 dark:text-amber-100">{state.weakCount}</span>}
           {!m.lesson && <span className="flex items-center gap-0.5 text-xs tabular-nums">{m.ids.length} 节<ChevronRight /></span>}
         </Button>
-      </div>)}
+        {relation && hover && <span aria-hidden className="pointer-events-none absolute -top-2 left-3 rounded-full bg-cyan-950 px-1.5 text-[10px] text-white">{relation}</span>}
+      </div>
+    })}
+    {announcement && <div key={feedback?.id} role="status" data-exploration-gain=""
+      className="pointer-events-none absolute top-20 right-5 max-w-[60%] truncate rounded-full bg-emerald-950/90 px-4 py-2 text-sm text-white">{announcement}</div>}
 
     <div data-glass-skip="" className="absolute top-[4.5rem] left-4 z-10">
       {directory || unavailable ?
@@ -270,22 +339,52 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
               {!unavailable && <Button variant="ghost" size="icon-sm" aria-label="收起目录" onClick={() => setDirectory(false)}><X /></Button>}
             </div>
             {unavailable && <span role="status" className="px-4 text-xs">三维地图不可用，仍可从目录阅读</span>}
+            <div className="flex items-center justify-between px-4 text-xs tabular-nums" data-scope={area?.id ?? 'world'}
+              title={(area?.title ?? project.title)+' · 含导览，共 '+metrics.total+' 个知识点'}>
+              <span>{area ? '本区' : '全课'}探索 {metrics.explored}/{metrics.total}</span>
+              <span>掌握 {metrics.mastered}/{metrics.total}</span>
+              <WeakBadge count={metrics.weakCount} />
+            </div>
             <div className="relative mx-3">
               <Search className="pointer-events-none absolute top-2.5 left-3 size-4 opacity-60" />
               <Input value={query} onChange={e => setQuery(e.target.value)} aria-label="搜索知识点"
                 placeholder="搜索章节、知识点" className="rounded-full border-current/10 bg-black/5 pl-9 text-inherit" />
             </div>
+            <div className="mx-3 flex items-center justify-between">
+              <ToggleGroup type="single" size="sm" value={filter} onValueChange={value => value && setFilter(value)}
+                aria-label="阅读筛选" className="rounded-full bg-black/5 p-0.5">
+                {(['all','unread','read'] as const).map((mode,i) =>
+                  <ToggleGroupItem key={mode} value={mode} className="h-6 rounded-full! px-3 text-xs data-[state=on]:bg-background data-[state=on]:text-foreground">
+                    {['全部','未读','已读'][i]}
+                  </ToggleGroupItem>)}
+              </ToggleGroup>
+              <Journey course={course} index={course.index} entries={course.entries} route={route} project={project}
+                weakCounts={weakCounts} goTo={jump} lightTrigger />
+            </div>
             <div className="min-h-0 overflow-y-auto overscroll-contain px-2" aria-label="课程目录">
+              <div className="mx-1 space-y-1">
+                {prepare && <ChapterPreparation key={prepare.id} projectId={project.id} chapterId={prepare.id}
+                  needsLessons={prepare.nodes.some(node => !node.lesson || ['partial','failed'].includes(node.lesson.status ?? ''))} />}
+                <CrossChapterLinks key={area?.id} relatedLinks={links} entries={byId} route={route} plan={project.study_route} goTo={jump} />
+                {selected && adjacent.size > 0 && <div className="flex gap-1 overflow-x-auto" aria-label="相邻知识点">
+                  {[...adjacent].map(([id,k]) => <Button variant="ghost" size="sm" key={id} className="h-7 max-w-48 shrink-0 rounded-full bg-black/5 text-xs"
+                    title={byId.get(id)!.node.title} onClick={() => jump(id)}>
+                    {[...k].join('/')}<span className="truncate">{byId.get(id)!.node.title}</span>
+                  </Button>)}
+                </div>}
+              </div>
               {result.map(({title, id, i, ids, total, complete}) => <section key={id} className="py-1">
                 <Button variant="ghost" size="sm" className="w-full justify-start rounded-lg font-semibold"
-                  onClick={() => group === i && !query ? overview() : enter(sections[i], true)}
-                  title={title} aria-expanded={!!query || group === i || unavailable}>
+                  onClick={() => group === i && !searching ? overview() : enter(sections[i], true)}
+                  title={title} aria-expanded={searching || group === i || unavailable}>
                   <span className="truncate">{title}</span>
                   <span className="ml-auto text-xs tabular-nums opacity-70">{complete}/{total}</span>
                   <ChevronRight className={group === i ? 'rotate-90' : ''} />
                 </Button>
-                {(query || group === i || unavailable) && ids.map(key => {
+                {(searching || group === i || unavailable) && ids.map(key => {
                   const {node, path, guide, area: owner} = byId.get(key)!
+                  const state = project.progress[key]
+                  const assessment = state?.assessment
                   const trail = path.slice(2).map(m => m.title).filter(t => t !== node.title).join(' / ')
                   return <div key={key} className="flex items-center rounded-xl aria-current:bg-current/10"
                     aria-current={key === selected ? 'step' : undefined}>
@@ -293,13 +392,19 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
                       data-path={JSON.stringify(path.map(m => m.id))} data-step={route.number.get(key)} aria-label={node.title}
                       className="h-auto min-w-0 flex-1 justify-start gap-2 rounded-xl py-2 font-normal"
                       onClick={() => read(key)}>
-                      {done(key) ? <Check /> : <Circle className="size-3 opacity-50" />}
+                      {state?.mastered ? <CheckCheck /> : done(key) ? <Check /> : state ? <CircleDot /> : <Circle className="size-3 opacity-50" />}
                       <span className="flex min-w-0 flex-col items-start gap-0.5 text-left">
                         {trail && <span className="w-full truncate text-[11px] opacity-70">{trail}</span>}
                         <span className="whitespace-normal">{node.title}</span>
-                        <span className="text-[11px] opacity-70">{guide && '导览 · '}{lessonState(node)}
+                        <span className="text-[11px] opacity-70">{guide ? '导览' : families.get(key)![1]} · {lessonState(node)}
                           {project.study_route?.conflicts.includes(key) ? ' · 顺序待核' : project.study_route?.parallel[key]?.length ? ' · 并列可选' : ''}
-                          {project.progress[key]?.mastered && ' · 已掌握'}{key === next && ' · 下一站'}</span>
+                          {state?.mastered ? ' · 已掌握' : state?.explored ? ' · 已探索' : state ? ' · 探索中' : ''}{key === next && ' · 下一站'}</span>
+                        {state?.historical_mastered && !state.mastered && <span className="text-xs">曾掌握 · 当前版待复核</span>}
+                        {assessment && assessment.attempted > 0 && <span className="text-xs whitespace-normal">
+                          首答通过 {assessment.first_passes} 组{assessment.corrected>0 && ' · 订正 '+assessment.corrected+' 题'}
+                          {assessment.has_transfer && assessment.transfer !== null && (assessment.transfer ? ' · 迁移通过' : ' · 迁移待巩固')}
+                        </span>}
+                        <WeakBadge count={weakCounts.get(key) ?? 0} />
                         {key === next && !project.study_route?.conflicts.includes(key) && project.study_route?.reasons[key] &&
                           <span className="text-xs whitespace-normal">{project.study_route.reasons[key]}</span>}
                       </span>
@@ -316,11 +421,14 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
                   onClick={() => onSource(ref.material_id, ref.page)} className="h-auto max-w-full whitespace-normal break-all">
                     {project.materials.find(m => m.id === ref.material_id)?.filename} · 第 {ref.page} 页</Button>)}
               </section>)}
-              {!query && <UnmappedSources project={project} onOpenSource={onSource} />}
+              {!searching && <UnmappedSources project={project} onOpenSource={onSource} />}
               {!result.length && !sources.length && <p className="p-3 text-sm">未找到知识点</p>}
             </div>
-            {resume && <Button className="mx-3 shrink-0 rounded-full" onClick={() => read(resume)}>
-              <span className="truncate">{resume === recent ? '继续学习' : '下一站'} · {byId.get(resume)!.node.title}</span><ArrowRight />
+            {resume && resume !== next && <Button variant="ghost" size="sm" className="mx-3 shrink-0 rounded-full" onClick={() => read(resume)}>
+              <BookOpen /><span className="truncate">继续学习 · {byId.get(resume)!.node.title}</span>
+            </Button>}
+            {next && <Button className="mx-3 shrink-0 rounded-full" onClick={() => read(next)}>
+              <span className="truncate">下一站 · {byId.get(next)!.node.title}</span><ArrowRight />
             </Button>}
           </Card>
         </GlassCard> :
@@ -329,15 +437,17 @@ export default function CourseLandscape({ project, course, route, initialNodeId,
         </Button>}
     </div>
     {!unavailable && <GlassCard data-map-obstacle="" data-glass-skip=""
-      className="absolute bottom-5 left-4 flex max-w-[calc(100vw-2rem)] items-center gap-0.5 rounded-full p-1">
+      className="absolute bottom-5 left-4 flex max-w-[calc(100vw-2rem)] items-center gap-0.5 rounded-full p-1 max-sm:[&_button]:px-1">
       {history.current.length > 0 && <Button variant="ghost" size="icon-sm" className="rounded-full" onClick={back} aria-label="返回上一视角"><ArrowLeft /></Button>}
       {area ? <Button variant="ghost" className="min-w-0 rounded-full" onClick={overview} aria-label="返回全图">
         <Compass /><span className="hidden sm:inline">全图</span>
       </Button> : <Button variant="ghost" size="icon" aria-label="回到全图" onClick={overview}><Compass /></Button>}
-      {area && <div className="flex min-w-0 items-center overflow-x-auto" aria-label="地图层级">
+      {!directory && <Journey course={course} index={course.index} entries={course.entries} route={route} project={project}
+        weakCounts={weakCounts} goTo={jump} lightTrigger />}
+      {area && <div ref={depthBar} className="flex min-w-0 items-center overflow-x-auto" aria-label="地图层级">
         {parents.map(p => <Button key={p.id} variant="ghost" size="sm" title={p.title}
           className="max-w-36 shrink-0 rounded-full" onClick={() => enter(p)}><span className="truncate">{p.title}</span><ChevronRight /></Button>)}
-        <span className="max-w-40 shrink-0 truncate px-2 text-sm font-semibold" aria-current="location" title={area.title}>{area.title}</span>
+        <span className="max-w-[26vw] shrink-0 truncate px-1 text-sm font-semibold sm:max-w-40" aria-current="location" title={area.title}>{area.title}</span>
       </div>}
       <Button variant="ghost" size="icon-sm" aria-label="拉远" onClick={() => renderer.current?.zoom(.8)}><Minus /></Button>
       <Button variant="ghost" size="icon-sm" aria-label="拉近" onClick={() => renderer.current?.zoom(1.25)}><Plus /></Button>

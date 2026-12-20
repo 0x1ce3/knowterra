@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { courseWorld, chapterScope } from '../src/lib/course-world.ts'
+import { courseWorld, chapterScope, chapterForArea, routeNeighbors } from '../src/lib/course-world.ts'
 import { routeSteps, routeSearch } from '../src/lib/study-route.ts'
 import { locateZones } from '../src/lib/spatial-zones.ts'
 import { mergeCompletedLesson, mergePrefetched, readingKey } from '../src/lib/lesson-sync.ts'
@@ -82,4 +82,30 @@ test('flat legacy and lessons on the root are neither assigned invented ancestor
   assert.deepEqual(w.byId.get('b').path.map(m=>m.id),['root'])
   assert.equal(w.byId.get('b').unassigned,false)
   assert.equal(w.byId.get('missing').unassigned,true)
+})
+
+test('a deep section uses the ancestor chapter, flat projects use the exact region only',()=>{
+  const p=fixture(), w=courseWorld(p)
+  assert.equal(chapterForArea(p,w,w.byId.get('x').area).id,'c')
+  assert.equal(chapterForArea(p,w,w.byId.get('missing').area),null)
+  assert.equal(chapterForArea(p,w,w.byId.get('b').area),null)
+  assert.equal(chapterForArea({...p,format:'builtin'},w,w.byId.get('x').area),null)
+  delete p.exploration_map
+  const flat=courseWorld(p)
+  const r=chapterForArea(p,flat,flat.byId.get('a').area)
+  assert.equal(r.id,'text')
+  assert.deepEqual(r.nodes.map(n=>n.id),['s','a','b','missing'])
+})
+
+test('navigation distinguishes direct requirements, cross-links and unrelated lessons with the same title',()=>{
+  const p=fixture(),w=courseWorld(p)
+  p.cross_links=[{source:'x',target:'a'},{source:'x',target:'s'},{source:'x',target:'ref'}]
+  const sides=routeNeighbors(w,p,['x'])
+  assert.deepEqual([...sides.get('a')],['先修'])
+  assert.deepEqual([...sides.get('b')],['关联'])
+  assert.deepEqual([...sides.get('s')],['关联'])
+  assert.equal(sides.has('ref'),false)
+  assert.equal(sides.has('missing'),false)
+  assert.deepEqual([...routeNeighbors(w,p,['a']).get('x')],['后续'])
+  assert.deepEqual([...routeNeighbors(w,p,['a','x','s']).keys()],['b'])
 })
