@@ -1,4 +1,4 @@
-import { useReadingState } from '@/components/ReadingMemory'
+import { useReadingNumber, useReadingState } from '@/components/ReadingMemory'
 import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -8,13 +8,14 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 export function TreeRepresentation({ root, children, challengeNode }: {
   root: string; children: Record<string, string[]>; challengeNode?: string | null
 }) {
-  const [selected, setSelected] = useReadingState('TreeRepresentation.selected', challengeNode ?? root)
+  const labels = Object.keys(children)
+  const [selected, setSelected] = useReadingNumber('TreeRepresentation.selected', labels.indexOf(challengeNode ?? root), 0, labels.length - 1)
   const [guesses, setGuesses] = useReadingState<string[]>('TreeRepresentation.guesses', [])
   const [failed, setFailed] = useReadingState('TreeRepresentation.failed', false)
-  const [revealed, setRevealed] = useReadingState('TreeRepresentation.revealed', !challengeNode)
-  const [view, setView] = useReadingState<'original' | 'pointers'>('TreeRepresentation.view', 'original')
-  const node = Object.hasOwn(children, selected) ? selected : root
-  const labels = Object.keys(children)
+  const [revealed, setRevealed] = useReadingNumber('TreeRepresentation.revealed', challengeNode ? 0 : 1, 0, 1)
+  const [pointers, setPointers] = useReadingNumber('TreeRepresentation.view', 0, 0, 1)
+  const view = pointers ? 'pointers' : 'original'
+  const node = labels[selected]
   const parent = labels.find(label => children[label].includes(node))
   const siblings = parent === undefined ? [] : children[parent]
   const nextSibling = siblings[siblings.indexOf(node) + 1]
@@ -41,16 +42,16 @@ export function TreeRepresentation({ root, children, challengeNode }: {
               const expected = children[challengeNode]
               if (expected.length === guesses.length && expected.every((child, index) => guesses[index] === child)) {
                 setFailed(false)
-                setRevealed(true)
+                setRevealed(1)
               } else setFailed(true)
             }}>验证顺序</Button>
-            <Button variant="outline" size="sm" onClick={() => setRevealed(true)}>看指针演示</Button>
+            <Button variant="outline" size="sm" onClick={() => setRevealed(1)}>看指针演示</Button>
           </div>
         </div>
       )}
-      {revealed && <>
+      {Boolean(revealed) && <>
         <div className="flex flex-wrap items-center gap-3">
-          <Select value={node} onValueChange={setSelected}>
+          <Select value={node} onValueChange={label => setSelected(labels.indexOf(label))}>
             <SelectTrigger aria-label="选择树结点">
               <SelectValue />
             </SelectTrigger>
@@ -58,8 +59,13 @@ export function TreeRepresentation({ root, children, challengeNode }: {
               {labels.map(label => <SelectItem key={label} value={label}>{label}</SelectItem>)}
             </SelectContent>
           </Select>
+          {challengeNode && <Button variant="outline" size="sm" onClick={() => {
+            setRevealed(0)
+            setGuesses([])
+            setFailed(false)
+          }}>重新预测</Button>}
           <ToggleGroup type="single" value={view} variant="outline"
-            onValueChange={value => { if (value === 'original' || value === 'pointers') setView(value) }}>
+            onValueChange={value => { if (value === 'original' || value === 'pointers') setPointers(value === 'pointers' ? 1 : 0) }}>
             <ToggleGroupItem value="original">原树关系</ToggleGroupItem>
             <ToggleGroupItem value="pointers">儿子–兄弟指针</ToggleGroupItem>
           </ToggleGroup>

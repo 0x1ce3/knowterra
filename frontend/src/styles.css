@@ -147,6 +147,23 @@
   padding-block: 0.25rem;
 }
 
+/* Use KaTeX's own break points. Keep the original TeX, MathML, and the
+   scroll fallback for indivisible objects such as large matrices. */
+.terra-sanctum .lesson-formula .katex-display > .katex,
+.terra-sanctum .lesson-formula .katex-display > .katex > .katex-html {
+  white-space: normal;
+  line-height: 2.25;
+}
+
+/* Prefer a relation over an arbitrary line break halfway through a long sum. */
+.terra-sanctum .lesson-formula .katex-html:has(> .katex-base:nth-child(6)) > .katex-base:has(> .mrel) {
+  display: inline;
+}
+.terra-sanctum .lesson-formula .katex-html:has(> .katex-base:nth-child(6)) > .katex-base:has(> .mrel)::after {
+  content: '\a';
+  white-space: pre;
+}
+
 @property --biome-glow { syntax: "<color>"; inherits: true; initial-value: #94a3b8; }
 @property --biome-coast { syntax: "<color>"; inherits: true; initial-value: #cbd5e1; }
 @property --biome-fog { syntax: "<color>"; inherits: true; initial-value: #1e293b; }

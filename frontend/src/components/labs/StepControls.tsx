@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Slider } from '@/components/ui/slider'
+import { LabSlider } from './LabSlider'
 
 interface StepControlsProps {
   step: number
@@ -61,15 +61,10 @@ export function StepControls({ step, length, onChange, nextDisabled, lastReachab
       >
         <RotateCcw className="size-3.5" />
       </Button>
-      <Slider
-        aria-label="演示进度"
-        className="min-w-10 flex-1"
-        min={0}
-        max={length - 1}
-        step={1}
-        value={[step]}
-        onValueChange={([value]) => seek(Math.min(value, lastReachable ?? length - 1))}
-      />
+      <div className="min-w-16 flex-1">
+        <LabSlider label="演示进度" min={0} max={length - 1} step={1} value={step}
+          onChange={value => seek(Math.min(value, lastReachable ?? length - 1))} />
+      </div>
       <Badge variant="secondary" className="min-w-12 justify-center font-mono text-xs tabular-nums">
         {step + 1} / {length}
       </Badge>

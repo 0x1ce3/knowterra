@@ -1,6 +1,6 @@
-import { useReadingState } from '@/components/ReadingMemory'
+import { useReadingNumber, useReadingState } from '@/components/ReadingMemory'
 import dagre from '@dagrejs/dagre'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useId, useMemo } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -88,33 +88,23 @@ export function GenericLab({ lab }: { lab: LabBlock }) {
 
 function FrameLab({ lab }: { lab: LegacyLabBlock }) {
   const { frames } = lab
-  const [step, setStep] = useReadingState('GenericLab.step', 0)
-  const [playing, setPlaying] = useState(false)
-  const [solved, setSolved] = useReadingState<number[]>('GenericLab.solved', [])
+  const [cursor, setStep] = useReadingNumber('GenericLab.step', 0, 0, frames.length - 1)
+  // Checkpoints are reached in order. A count is sufficient to resume them.
+  const [solved, setSolved] = useReadingNumber('GenericLab.solved', 0, 0, frames.filter(f => f.checkpoint).length)
   const [wrong, setWrong] = useReadingState<number | null>('GenericLab.wrong', null)
-  const nextGate = frames.findIndex((frame, index) => frame.checkpoint && !solved.includes(index))
+  const nextGate = frames.flatMap((frame, i) => frame.checkpoint ? [i] : [])[solved] ?? -1
   const lastReachable = nextGate < 0 ? frames.length - 1 : nextGate
+  const step = Math.min(cursor, lastReachable)
   const frame = frames[step]
   const checkpoint = frame.checkpoint
-  const answered = solved.includes(step)
+  const answered = nextGate === -1 || step < nextGate
   const canAdvance = step < lastReachable
   const graph = useMemo(() => lab.view === 'bfs' ? graphLayout(frames[0]) : null, [lab.view, frames])
   const positions = graph ?? chainLayout(frame)
   const labels = new Map(frame.nodes.map(node => [node.id, node.label]))
 
-  useEffect(() => {
-    if (!playing || !canAdvance) return
-    const timer = window.setTimeout(() => {
-      setWrong(null)
-      setStep(step + 1)
-      if (step + 1 >= lastReachable) setPlaying(false)
-    }, 850)
-    return () => window.clearTimeout(timer)
-  }, [playing, canAdvance, step, lastReachable])
-
   function goTo(next: number) {
     const reachable = Math.max(0, Math.min(next, lastReachable))
-    setPlaying(false)
     if (reachable !== step) {
       setWrong(null)
       setStep(reachable)
@@ -124,7 +114,7 @@ function FrameLab({ lab }: { lab: LegacyLabBlock }) {
   function reset() {
     goTo(0)
     setWrong(null)
-    setSolved([])
+    setSolved(0)
   }
 
   return (
@@ -161,7 +151,7 @@ function FrameLab({ lab }: { lab: LegacyLabBlock }) {
                       disabled={answered} onClick={() => {
                         if (index === checkpoint.answer_index) {
                           setWrong(null)
-                          setSolved(previous => [...previous, step])
+                          setSolved(solved + 1)
                         } else setWrong(index)
                       }}>{option}</Button>
                   ))}
@@ -170,13 +160,8 @@ function FrameLab({ lab }: { lab: LegacyLabBlock }) {
                 {answered && <p className="text-sm" role="status">{checkpoint.explanation}</p>}
               </section>
             )}
-            <div className="flex items-center justify-between gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={!canAdvance} onClick={() => setPlaying(value => !value)}>
-                {playing && canAdvance ? '暂停' : '播放'}
-              </Button>
-              {step === frames.length - 1 && nextGate < 0 && <span className="text-sm" role="status">实验已完成</span>}
-            </div>
-            <StepControls step={step} length={frames.length} onChange={goTo} onReset={reset}
+            {step === frames.length - 1 && nextGate < 0 && <span className="text-sm" role="status">实验已完成</span>}
+            <StepControls playback step={step} length={frames.length} onChange={goTo} onReset={reset}
               lastReachable={lastReachable} nextDisabled={!canAdvance} />
           </div>
         </div>

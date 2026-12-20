@@ -1,10 +1,11 @@
-import { useReadingState } from '@/components/ReadingMemory'
+import { useReadingNumber, useReadingState } from '@/components/ReadingMemory'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { Block, LessonPage } from '@/lib/api'
 import { recursiveFrames } from '@/lib/binary-traversal'
+import { canBindLab, traversalNote } from '@/lib/reading-flow'
 import { lineLabel, traversalLines } from '@/lib/lesson-media'
 import { matchWalk, pairedTraversal, treeSketch } from '@/lib/reading-layout'
 import { AnnotatedSlide } from './LessonMedia'
@@ -15,7 +16,7 @@ import { StepControls } from './labs/StepControls'
 export function lessonWalk(page: LessonPage, pages: LessonPage[]) {
   const pair = pairedTraversal(page, pages)
   const blocks = page.blocks.filter(b => b.type === 'steps')
-  if (!pair || blocks.length !== 1 || page.blocks.some(b => b.type === 'prediction')) return
+  if (!pair || !canBindLab(pair.block, [], []) || blocks.length !== 1 || page.blocks.some(b => b.type === 'prediction')) return
   const { block, code } = pair
   const order = block.default_order ?? 'pre'
   const tree = treeSketch(block.root, block.children)
@@ -32,20 +33,12 @@ export function LessonWalk({ walk, projectId, onExperiment }: {
   projectId: string
   onExperiment?: (step:number) => void
 }) {
-  const [index, select] = useReadingState('LessonWalk.index', 0)
+  const [index, select] = useReadingNumber('LessonWalk.index', 0, 0, walk.frames.length - 1)
   const [sourceOpen, setSourceOpen] = useReadingState('LessonWalk.source', false)
   const { tree, frames, lines, code, image, steps } = walk
   const frame = frames[index]
   const step = steps.steps[index]
   const line = lines[frame.phase!]!
-  const notes = image?.notes.flatMap((n,i) => {
-    const id = frame.returnedFrom ?? frame.node
-    const tokens = n.label.match(/[A-Za-z]\d*/g)
-    if (tokens?.length !== 1 || tokens[0] !== id) return []
-    if (frame.returnedFrom && !n.detail.includes('回到 ' + frame.node)) return []
-    if (!frame.returnedFrom && !/打印|输出|访问/.test(n.label)) return []
-    return [i]
-  })
   return <section aria-label="同步讲解" className="@container/walk space-y-3">
     <div className="grid items-start gap-4 @[40rem]/walk:grid-cols-[1fr_1.05fr]">
       <div className="min-w-0 space-y-3">
@@ -75,7 +68,7 @@ export function LessonWalk({ walk, projectId, onExperiment }: {
       {image && <Collapsible open={sourceOpen} onOpenChange={setSourceOpen} className="min-w-0 flex-1">
         <CollapsibleTrigger asChild><Button variant="outline">对照原图 · 第 {image.source.page} 页</Button></CollapsibleTrigger>
         <CollapsibleContent className="pt-2">
-          <AnnotatedSlide projectId={projectId} slide={image} focusNote={notes?.length === 1 ? notes[0] : -1} />
+          <AnnotatedSlide projectId={projectId} slide={image} focusNote={traversalNote(image, frame)} />
         </CollapsibleContent>
       </Collapsible>}
     </div>
@@ -83,7 +76,7 @@ export function LessonWalk({ walk, projectId, onExperiment }: {
 }
 
 export function Derivation({ items, render }: { items: Block[]; render: (block: Block) => React.ReactNode }) {
-  const [index, select] = useReadingState('derivation.index', 0)
+  const [index, select] = useReadingNumber('derivation.index', 0, 0, items.length - 1)
   const [all, setAll] = useReadingState('derivation.all', false)
   return <Card className="gap-4 p-4 shadow-none" aria-label="推导过程">
     <div className="flex flex-wrap items-center justify-between gap-2">

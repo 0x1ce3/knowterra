@@ -5,7 +5,7 @@ import { firstReadingPage, readingKey } from '@/lib/lesson-sync'
 import { acknowledgeSubmission, corrections, feedbackDetails, learnerKey, legacyChoices, practiceStart, prepareSubmission, readDraft, saveDraft } from '@/lib/practice-route'
 import { identity, learnerScope } from '@/lib/identity'
 import { SubmissionHistory, VersionNotice, type StaleAnswers } from './SubmissionHistory'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,7 +13,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { createPortal } from 'react-dom'
 import { ReadingRoute } from './ReadingRoute'
 import { TreeSketch } from './TreeSketch'
-import { companionIndex, derivation, forkLabels, isScreenCue, readingRole, readingScreens, resolvePageKind,
+import { companionIndex, pairedTraversal, forkLabels, isScreenCue, readingRole, readingScreens, resolvePageKind,
   reviewIndex, sharedExample, treeSketch, type ReadingScreen } from '@/lib/reading-layout'
 import { Derivation, LessonWalk, lessonWalk } from './LessonWalk'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -22,12 +22,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type NodeProgress, type Project, type ReadingPageContext } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import type { TraversalFocus } from './BinaryTraversal'
 import { DocumentSection } from './DocumentCard'
 import { LabSessionScope } from './labs/InteractionLab'
-import { ReadingMemory, ReadingPart, useReadingState } from './ReadingMemory'
+import { ReadingMemory, ReadingPart, useReadingNumber, useReadingState } from './ReadingMemory'
 import { sessionKey } from '@/lib/interaction-guidance'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
-import { contextBlocksFor, evidenceImagesFor, hasExperiment, isExperimentBlock, readingFlowParts } from '@/lib/reading-flow'
+import { activityDirectory, activityLabel, canBindLab, evidenceImagesFor, hasExperiment, hasModel, proofRuns, readingFlowParts, traversalNote } from '@/lib/reading-flow'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
+
+const ReferenceLab = lazy(() => import('./labs/ReferenceLab'))
+type ReferenceId = 'fourier' | 'wavefunction'
 
 type UpdateProgress = (projectId: string, nodeId: string, progress: NodeProgress) => void
 
@@ -73,49 +78,50 @@ function PageHeading({ page, navigation }: { page: LessonPage; navigation?: Scre
   </header>
 }
 
-function ReadingPage({ project, page, pages, onRelated, onSource, experiment, onOpenLab, entry, navigation }: {
-  project: Project; page: LessonPage; pages?: LessonPage[]; onRelated: (id: string) => void
+function ReadingPage({ project, sourceRefs, page, pages, onRelated, onSource, experiment, onOpenLab, entry, navigation }: {
+  project: Project; sourceRefs: KnowledgeNode['source_refs']; page: LessonPage; pages?: LessonPage[]; onRelated: (id: string) => void
   experiment?: boolean; onOpenLab?: (id: string, step?:number) => void
   entry?: {step:number}
   navigation?: ScreenNavigation
   onSource: (materialId: string, page: number) => void
 }) {
+  const [focus, setFocus] = useState<TraversalFocus>()
   const [activeLine, setActiveLine] = useReadingState<number | null>('line', null)
   const [summaryOpen, setSummaryOpen] = useReadingState('summary', false)
-  const [answeredPredictions, setAnsweredPredictions] = useReadingState<number[]>('answered', [])
+  const [through, setThrough] = useReadingNumber('answeredThrough', -1, -1, page.blocks.length - 1)
   const kind = resolvePageKind(page)
-  const legacy = page.kind == null
-  const isGuided = (b: LessonPage['blocks'][number]) => b.type === 'lab' && b.view === 'interaction'
-  const guided = page.blocks.some(isGuided)
-  const showExperimentContext = legacy && page.stage === 'interact' && !guided
-  const nextPrediction = legacy && page.stage === 'interact'
-    ? page.blocks.findIndex((block, index) => block.type === 'prediction' && !answeredPredictions.includes(index))
+  const guided = page.blocks.some(b => b.type === 'lab' && b.view === 'interaction')
+  const nextPrediction = page.stage === 'interact' && !page.kind
+    ? page.blocks.findIndex((block, index) => block.type === 'prediction' && index > through && canBindLab(block, [], []))
     : -1
   const blocks = nextPrediction < 0 ? page.blocks : page.blocks.slice(0, nextPrediction + 1)
-  const walk = !experiment && !guided && pages && lessonWalk(page, pages)
-  const proof = !walk && derivation(page)
-  const inline = !experiment && guided
-  const sourceOrder = new Map(blocks.map((block, index) => [block, index]))
-  const visibleBlocks = inline ? blocks.filter(b => !isGuided(b))
-    : showExperimentContext || !experiment ? blocks : blocks.filter(block => isExperimentBlock(page, block))
-  // A derivation already renders formula/steps as its own guided sequence.
-  // Remove those source blocks from the surrounding context so the same proof
-  // is never shown twice in the integrated lab flow.
-  const explanationBlocks = experiment ? contextBlocksFor({ ...page, blocks }).filter(block =>
-    !proof || (block.type !== 'formula' && block.type !== 'steps')) : []
-  const treeLab = experiment && visibleBlocks.some(b => b.type === 'binary-traversal')
-  const linkedTraversal = page.code
-    ? visibleBlocks.find(block => block.type === 'binary-traversal' && block.code_lines) ??
-      visibleBlocks.find(block => block.type === 'binary-traversal')
-    : undefined
+  const refs = useMemo(() => [...(page.sources ?? []), ...(sourceRefs ?? [])], [page.sources, sourceRefs])
+  const walk = useMemo(() => !guided && pages && lessonWalk(page, pages), [guided, page, pages])
+  const proofs = useMemo(() => proofRuns(page), [page])
+  const validBlocks = useMemo(() => page.blocks.map(b => canBindLab(b, project.materials, refs)), [page.blocks, project.materials, refs])
+  const traversals = blocks.filter(b => b.type === 'binary-traversal')
+  const linkedTraversal = traversals.length === 1 && validBlocks[blocks.indexOf(traversals[0])]
+    ? traversals[0] : undefined
+  const needsSource = blocks.some((_, i) => !validBlocks[i])
+  const sourceLinks = needsSource ? refs.filter((source, i) =>
+    project.materials.some(m => m.id === source.material_id && source.page >= 1 && source.page <= m.page_count)
+    && refs.findIndex(s => s.material_id === source.material_id && s.page === source.page) === i) : page.sources
+  const [inspect, setInspect] = useReadingState('inspectOriginal', false)
+  const predicting = focus?.pending ?? Boolean(linkedTraversal?.prediction)
+  const pending = predicting && !inspect
+  const onTraversal = useCallback((state: TraversalFocus) => {
+    setFocus(state)
+    setActiveLine(state.line)
+  }, [setActiveLine])
   const related = project.regions.flatMap(region => region.nodes).find(node => node.id === page.next_node_id)
-  const includeImages = !experiment || showExperimentContext || Boolean(evidenceImagesFor(page).length)
-  const slides = includeImages ? evidenceImagesFor(page, Boolean(experiment || showExperimentContext)) : []
-  const code = !experiment || Boolean(page.code) ? page.code : null
-  const companion = experiment || slides.length || code || hasExperiment(page) ? -1 : companionIndex(visibleBlocks, kind === 'hook')
-  const paired = !experiment && !guided && (slides.length > 0 || Boolean(code) || companion >= 0)
-  const fork = companion < 0 ? undefined : forkLabels(visibleBlocks[companion])
-  const example = pages && companion >= 0 && visibleBlocks[companion].type === 'prediction'
+  const pair = linkedTraversal && pages && pairedTraversal(page, pages)
+  const slides = !page.images.length && pair?.image && pair.lab.id === page.id
+    ? [pair.image] : evidenceImagesFor(page, Boolean(experiment || page.stage === 'interact'))
+  const companion = experiment || slides.length || page.code || hasModel(page) || proofs.size
+    ? -1 : companionIndex(blocks, kind === 'hook' && !needsSource)
+  const paired = !guided && (slides.length > 0 || Boolean(page.code) || companion >= 0)
+  const fork = companion < 0 ? undefined : forkLabels(blocks[companion])
+  const example = pages && companion >= 0 && blocks[companion].type === 'prediction'
     ? sharedExample(page, pages) : undefined
   const sketch = fork && treeSketch('root', { root: ['left', 'right'], left: [null, null], right: [null, null] },
     { root: fork[0], left: fork[1], right: fork[2] })
@@ -124,75 +130,76 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
     <p className="text-xs font-semibold text-[var(--beat-ink)]">{kind === 'counter' ? '避坑要点' : '本页要点'}</p>
     <LessonText className="font-medium leading-7 text-foreground" text={page.claim} />
   </Card>
-  // Lead with the verified question. Keep potentially revealing commentary
-  // below the activity, out of the focused lab and the prediction panel.
-  const deferSummary = (!experiment && guided) || (kind === 'hook' && visibleBlocks.some(block => block.type === 'prediction'))
-  const slideViews = slides.map((slide, i) => <ReadingPart key={i} id={'image-' + i}><AnnotatedSlide projectId={project.id} slide={slide} /></ReadingPart>)
-  const codeView = code && <AnnotatedCode projectId={project.id} sourceCode={code} activeLine={activeLine} onLine={setActiveLine} />
+  const deferSummary = guided || blocks.some(b => b.type === 'prediction' || (b.type === 'binary-traversal' && b.prediction))
+  const evidence = <>
+    {focus?.changed && <Badge variant="outline">课件原例 · 当前为变式，暂停同步</Badge>}
+    {slides.map((slide, i) => <ReadingPart key={i} id={'image-' + i}>
+      <AnnotatedSlide projectId={project.id} slide={pending ? { ...slide, notes: [], reading: undefined } : slide}
+        focusNote={pair?.image === slide ? traversalNote(slide, focus?.frame) : undefined} />
+    </ReadingPart>)}
+    {page.code && (!focus?.hasCode || (!pending && page.code.notes.length > 0)) && <AnnotatedCode
+      projectId={project.id} sourceCode={pending ? { ...page.code, notes: [] } : page.code}
+      notesOnly={focus?.hasCode} activeLine={activeLine} onLine={setActiveLine} />}
+    {example && <TreeSketch title="本节演示用树" tree={example} />}
+    {companion >= 0 && !example && (sketch
+      ? <TreeSketch title={blocks[companion].title} tree={sketch} />
+      : <ReadingPart id={'block-' + companion}><DocumentSection block={blocks[companion]} /></ReadingPart>)}
+  </>
   const flowParts = readingFlowParts({ ...page, blocks }, Boolean(experiment))
-  return (
-    <article className={cn('mx-auto grid w-full min-w-0 grid-cols-1 items-start gap-y-5 wrap-anywhere',
-      paired ? '@[65rem]/reader:grid-cols-[minmax(0,1.16fr)_minmax(0,1fr)] @[65rem]/reader:grid-rows-[auto_1fr] @[65rem]/reader:gap-x-8'
-        : experiment || walk || proof || hasExperiment(page) ? 'max-w-6xl' : 'max-w-3xl')}
-      data-reading-flow={flowParts.join(' ')}>
-      {experiment && <section aria-label="本页依据与讲解" className="min-w-0 space-y-5 rounded-2xl border border-[var(--beat-rule)] bg-[var(--beat-paper)]/70 p-4 shadow-sm sm:p-6">
-        <PageHeading page={page} navigation={navigation} />
-        {!deferSummary && summary}
-        <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />
-        {proof && <Derivation items={proof} render={block => <DocumentSection block={block} />} />}
-        {explanationBlocks.map((block, index) => <ReadingPart key={index} id={'context-block-' + index}>
-          <DocumentSection block={block} />
-        </ReadingPart>)}
-        {slideViews}
-        {codeView}
-      </section>}
-      {!treeLab && !(experiment && guided) && <div className="min-w-0 space-y-5">
-        {!experiment && <PageHeading page={page} navigation={navigation} />}
-        {!deferSummary && summary}
-        {!inline && !experiment && <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />}
-      </div>}
-      {paired && <aside aria-label="本页图解与示例"
-        className="min-w-0 space-y-5 @[65rem]/reader:col-start-2 @[65rem]/reader:row-span-2 @[65rem]/reader:row-start-1">
-        {slideViews}
-        {codeView}
-        {example && <TreeSketch title="本节演示用树" tree={example} />}
-        {companion >= 0 && !example && (sketch
-          ? <TreeSketch title={visibleBlocks[companion].title} tree={sketch} />
-          : <ReadingPart id={'block-' + companion}><DocumentSection block={visibleBlocks[companion]} /></ReadingPart>)}
-      </aside>}
-      <div className="min-w-0 space-y-5">
-        {inline && <>
-          {blocks.map((block, index) => isGuided(block) &&
-            <ReadingPart key={index} id={'block-' + index}><DocumentSection block={block} heading={page.title} /></ReadingPart>)}
-          <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />
-        </>}
-        {!paired && !experiment && !treeLab && slideViews}
-        {page.trace && <ReadingPart id="search"><SearchTrace trace={page.trace} codeText={page.code?.text} onLine={setActiveLine} /></ReadingPart>}
-        {proof && !experiment ? <Derivation items={proof} render={block => <DocumentSection block={block} />} /> :
-          visibleBlocks.map((block, index) => (index !== companion || example) &&
-          <ReadingPart key={index} id={'block-' + sourceOrder.get(block)}>
-            {walk && block === walk.steps
-            ? <LessonWalk walk={walk} projectId={project.id}
-                onExperiment={onOpenLab ? step => onOpenLab(walk.lab.id,step) : undefined} />
-            : <DocumentSection block={block}
-              onPredictionAnswered={block.type === 'prediction' && sourceOrder.get(block) === nextPrediction
-                ? () => setAnsweredPredictions(previous => [...previous, nextPrediction])
-                : undefined}
-              onLine={block === linkedTraversal ? setActiveLine : undefined}
+  // A segment is mounted once. Its original block index stays the same in
+  // reading and focus mode, even when an earlier proof expands to many steps.
+  const segments = []
+  for (let i = 0; i < blocks.length;) {
+    const index = i++
+    if (index === companion && !example) continue
+    const block = blocks[index]
+    const proof = !walk && proofs.get(index)
+    if (proof) i = proof.end
+    const valid = validBlocks[index]
+    const activity = block.type === 'lab' && block.view === 'interaction'
+    const view = <ReadingPart key={index} id={'block-' + index}>
+      {!valid ? <Alert role="status"><AlertDescription>实验数据或出处待核，暂不判分。{sourceLinks?.length
+        ? '可从下方的课件依据查看本节原文。' : '当前没有可核对的原页，请先阅读本页讲解。'}</AlertDescription></Alert>
+        : proof ? <Derivation items={proof.items} render={item => <DocumentSection block={item} />} />
+        : walk && block === walk.steps
+          ? <LessonWalk walk={walk} projectId={project.id}
+              onExperiment={onOpenLab ? step => onOpenLab(walk.lab.id,step) : undefined} />
+          : <DocumentSection block={block} heading={activity || experiment ? page.title : undefined}
+              onPredictionAnswered={page.stage === 'interact' && !page.kind
+                ? answered => setThrough(answered ? index : index - 1) : undefined}
+              onTraversal={block === linkedTraversal ? onTraversal : undefined}
               entry={block === linkedTraversal ? entry : undefined}
               firstLine={block === linkedTraversal ? page.code?.first_line : undefined}
               codeText={block === linkedTraversal ? page.code?.text : undefined} />}
-          </ReadingPart>)}
-        {!paired && !experiment && codeView}
+    </ReadingPart>
+    segments.push({ activity, view })
+  }
+  return (
+    <article className={cn('mx-auto grid w-full min-w-0 grid-cols-1 items-start gap-x-6 gap-y-4 wrap-anywhere',
+      paired ? '@[64rem]/reader:grid-cols-[minmax(0,1.58fr)_minmax(0,1fr)]'
+        : experiment || walk || hasExperiment(page) ? 'max-w-6xl' : 'max-w-3xl')}
+      data-reading-flow={flowParts.join(' ')}>
+      <div className="min-w-0 space-y-4">
+        <PageHeading page={page} navigation={navigation} />
+        {!deferSummary && summary}
+        {segments.map(({ activity, view }) => activity && view)}
+        {predicting && <div className="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
+          <p>逐步执行或跳到预测点，作答后自动展开讲解。</p>
+          <Button size="sm" variant="link" onClick={() => setInspect(!inspect)}>{inspect ? '收起讲解' : '提前查看原讲解与批注'}</Button>
+        </div>}
+        {!pending && <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />}
+        {page.trace && <ReadingPart id="search"><SearchTrace trace={page.trace} codeText={page.code?.text} onLine={setActiveLine} /></ReadingPart>}
+        {segments.map(({ activity, view }) => !activity && view)}
+        {!paired && evidence}
         {deferSummary && summary && <Collapsible open={summaryOpen} onOpenChange={setSummaryOpen} className="space-y-2">
           <CollapsibleTrigger asChild><Button variant="outline" size="sm">核对本页要点</Button></CollapsibleTrigger>
           <CollapsibleContent>{summary}</CollapsibleContent>
         </Collapsible>}
-        {onOpenLab && hasExperiment(page) && <Button onClick={() => onOpenLab(page.id)}>打开本页实验</Button>}
-        {page.sources && page.sources.length > 0 && (
+        {!experiment && onOpenLab && hasExperiment(page) && <Button variant="outline" onClick={() => onOpenLab(page.id)}>专注查看 · {activityLabel(page)}</Button>}
+        {sourceLinks && sourceLinks.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 text-muted-foreground" aria-label="课件依据">
             <FileText aria-hidden="true" className="mr-1 size-4" />
-            {page.sources.map(source => {
+            {sourceLinks.map(source => {
               const title = project.materials.find(item => item.id === source.material_id)?.filename
               return <Button key={`${source.material_id}:${source.page}`} variant="link" size="sm" className="h-auto max-w-full whitespace-normal px-1 text-start text-xs leading-5 text-muted-foreground underline decoration-border underline-offset-4"
                 title={title} aria-label={`${title ?? '课件'} · 第 ${source.page} 页`} onClick={() => onSource(source.material_id, source.page)}>
@@ -204,6 +211,7 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
         {related && (kind !== 'close' || experiment) && <Button variant="outline" className="h-auto max-w-full whitespace-normal text-start"
           onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
       </div>
+      {paired && <aside aria-label="本页图解与示例" className="min-w-0 space-y-4">{evidence}</aside>}
     </article>
   )
 }
@@ -574,7 +582,6 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   const [tab, setTab] = useState<LessonTab>('reading')
   const [labId, setLabId] = useState<string>()
   const [entry, setEntry] = useState<{id:string;step:number}>()
-  const [memory] = useState(() => new Map<string, unknown>())
   const [practiceOpened, setPracticeOpened] = useState(false)
   const [generatedPracticeCount, setGeneratedPracticeCount] = useState(0)
   const practiceCount = lesson.practice_count || generatedPracticeCount
@@ -584,11 +591,13 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
     // Only the opened lesson warms its exercises. Explicit practice requests promote the same job.
     void api.requestPractice(project.id, node.id, false, true).catch(() => {})
   }, [modelConfigured, lesson.practice_pending, lesson.source, node.id, practiceCount, practiceOpened, preview, project.id])
-  const experimentPages = lesson.pages.filter(hasExperiment)
+  const activities = useMemo(() => activityDirectory(lesson.pages), [lesson.pages])
+  const [reference, setReference] = useState<ReferenceId>()
+  const preferred = activities.find(item => hasModel(item.page)) ?? activities[0]
   const canGenerateLab = !preview && Boolean(node.can_generate_lab)
-  const hasLab = experimentPages.length > 0 || canGenerateLab
+  const hasLab = activities.length > 0 || canGenerateLab
   const activeTab = (tab === 'practice' && !hasPractice) || (tab === 'lab' && !hasLab) ? 'reading' : tab
-  const activeLab = experimentPages.find(item => item.id === labId)?.id ?? experimentPages[0]?.id
+  const activeLab = activities.find(item => item.page.id === labId)?.page.id ?? preferred?.page.id
   const [scrollPositions] = useState(() => new Map<string, number>())
   const screens = useMemo(() => readingScreens(lesson.pages), [lesson.pages])
   const safeIndex = reviewIndex(lesson.pages, selectedId)
@@ -614,7 +623,7 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   const [markError, setMarkError] = useState('')
   const [review, setReview] = useState<Awaited<ReturnType<typeof api.lessonReview>> | null>(null)
 
-  const activePage = activeTab === 'lab' ? lesson.pages.find(item => item.id === activeLab) : page
+  const activePage = activeTab !== 'lab' ? page : reference ? undefined : lesson.pages.find(item => item.id === activeLab)
   useLayoutEffect(() => {
     onReadingPageChange?.(activePage && !preview ? { id: activePage.id, title: activePage.title, claim: activePage.claim } : null)
     return () => onReadingPageChange?.(null)
@@ -624,6 +633,7 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
     const updated = next.regions.flatMap(region => region.nodes).find(item => item.id === nodeId)
     const generatedPage = updated?.lesson?.pages.find(item => item.blocks.some(block => block.type === 'lab'))
     if (generatedPage) {
+      setReference(undefined)
       setLabId(generatedPage.id)
     }
     onExperimentReady(next, nodeId)
@@ -662,13 +672,18 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
     }
   }
 
-  function switchTab(next: LessonTab, reset = false, selectedLab = activeLab, destination = page?.id) {
+  function switchTab(next: LessonTab, reset = false, selectedLab = activeLab, destination = page?.id, sample?: ReferenceId) {
     interacted.current = true
     const scroller = heading.current?.closest<HTMLElement>('[data-lesson-scroll]')
-    if (scroller) scrollPositions.set(activeTab === 'practice' ? activeTab : activeTab + ':' + activePage?.id, scroller.scrollTop)
+    if (scroller) scrollPositions.set(activeTab === 'practice' ? activeTab :
+      activeTab === 'lab' && reference ? 'example:' + reference : activeTab + ':' + activePage?.id, scroller.scrollTop)
     if (next === 'practice') setPracticeOpened(true)
-    if (next === 'lab') setLabId(selectedLab)
-    const target = next === 'practice' ? next : next + ':' + (next === 'lab' ? selectedLab : destination)
+    if (next === 'lab') {
+      setLabId(selectedLab)
+      setReference(sample)
+    }
+    const target = sample ? 'example:' + sample : next === 'practice' ? next :
+      next + ':' + (next === 'lab' ? selectedLab : destination)
     setTab(next)
     requestAnimationFrame(() => {
       if (scroller?.isConnected) scroller.scrollTop = reset ? 0 : (scrollPositions.get(target) ?? 0)
@@ -678,6 +693,7 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   function goTo(next: number, resume?: string, reset = false) {
     if (next < 0 || next >= lesson.pages.length) return
     setResumeId(resume)
+    setReference(undefined)
     setSelectedId(lesson.pages[next].id)
     switchTab('reading', reset || Boolean(resume), activeLab, lesson.pages[next].id)
     requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }))
@@ -694,6 +710,7 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   // Lab persistence already has a versioned contract. Never put the new
   // bookmark key into it: existing answers would be orphaned, and a preview
   // would remount its controls the instant the delivery key arrived.
+  const referenceScope = JSON.stringify([identity().mode, legacyBookmark, labRevision])
   const scope = JSON.stringify([identity().mode, legacyBookmark, labRevision, activePage?.id])
   // The delivery key only arrives after preview. Keep the same in-memory
   // controls across that transition when the actual screen is unchanged.
@@ -703,16 +720,18 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
     if (!preview && !firstDelivery.current) firstDelivery.current = { key: labRevision }
   }, [preview, labRevision])
   const changed = firstDelivery.current && firstDelivery.current.key !== labRevision
-  const inMemoryScope = JSON.stringify([identity().mode, legacyBookmark, activePage?.id, changed ? ['revision', labRevision] : null])
+  const revision = changed ? labRevision : null
+  const memory = useMemo(() => new Map<string, unknown>(), [revision])
+  const inMemoryScope = JSON.stringify([identity().mode, legacyBookmark, activePage?.id])
   const screenKey = useMemo(() => sessionKey(inMemoryScope, JSON.stringify(activePage) ?? '')!, [inMemoryScope, activePage])
   const content = activePage && activeTab !== 'practice' && !activePage.placeholder && (
-    <ReadingMemory cells={memory}>
-      <ReadingPart id={screenKey}>
+    <ReadingMemory cells={memory} session={preview ? null : scope}>
+      <ReadingPart key={revision ?? ''} id={screenKey}>
         <LabSessionScope.Provider value={preview ? null : scope}>
-          <ReadingPage project={project} page={activePage} pages={lesson.pages}
+          <ReadingPage project={project} sourceRefs={node.source_refs} page={activePage} pages={lesson.pages}
             experiment={activeTab === 'lab'} onSource={onSource} onRelated={onRelated}
             navigation={activeTab === 'reading' ? navigationForPage() : undefined}
-            onOpenLab={activeTab === 'reading' ? openLab : undefined}
+            onOpenLab={openLab}
             entry={activeTab === 'lab' && entry?.id === activePage.id ? entry : undefined} />
         </LabSessionScope.Provider>
       </ReadingPart>
@@ -764,7 +783,10 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
         暂无可阅读的讲解页。
         <Button variant="outline" size="sm" onClick={onClose}>返回地图</Button>
       </AlertDescription></Alert> : <Tabs value={activeTab} onValueChange={value => {
-        if (value === 'lab') openLab(hasExperiment(page) ? page.id : activeLab ?? '')
+        if (value === 'lab') {
+          if (reference) switchTab('lab', false, activeLab, page.id, reference)
+          else openLab(hasExperiment(page) ? page.id : activeLab ?? '')
+        }
         else switchTab(value as LessonTab)
       }}>
         {tabBar ? createPortal(bar, tabBar) : bar}
@@ -786,8 +808,8 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
                 </AlertDescription>
               </Alert>
             )}
-            {review?.state === 'passed' && experimentPages.length > 0 && !page.placeholder && !hasExperiment(page) && (
-              <Button variant="outline" size="sm" onClick={() => openLab(experimentPages[0].id)}>
+            {review?.state === 'passed' && preferred && !page.placeholder && !hasExperiment(page) && (
+              <Button variant="outline" size="sm" onClick={() => openLab(preferred.page.id)}>
                 已通过练习，直接去实验
               </Button>
             )}
@@ -845,20 +867,44 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
         </TabsContent>
 
         {hasLab && <TabsContent value="lab" forceMount hidden={activeTab !== 'lab'} className="mx-auto w-full min-w-0 max-w-7xl space-y-5 p-4 sm:p-6">
-          <Button size="sm" variant="outline" onClick={() => switchTab('reading')}><ArrowLeft />回到刚才的讲解</Button>
-          {canGenerateLab && activeTab === 'lab' && <ExperimentGeneration projectId={project.id} nodeId={node.id}
-            onReady={showExperiment} />}
-          {experimentPages.length > 1 && (
-            <nav className="flex flex-wrap gap-2" aria-label="实验目录">
-              {experimentPages.map(item => (
-                <Button key={item.id} variant={item.id === activeLab ? 'secondary' : 'outline'} size="sm"
-                  aria-current={item.id === activeLab ? 'page' : undefined} onClick={() => openLab(item.id)}>
-                  {item.title}
-                </Button>
-              ))}
-            </nav>
-          )}
-          {activeTab === 'lab' && content}
+          <nav aria-label="实验目录" className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => switchTab('reading')}><ArrowLeft />回到刚才的讲解</Button>
+            <Select value={reference ?? (activeLab ? 'page:' + activeLab : '')} onValueChange={value => {
+              if (value === 'fourier' || value === 'wavefunction') {
+                switchTab('lab', false, activeLab, page.id, value)
+              } else openLab(value.slice(5))
+            }}>
+              <SelectTrigger size="sm" aria-label="选择实验或推导" className="order-last w-full min-w-0 max-w-full @[36rem]/reader:order-none @[36rem]/reader:max-w-md @[36rem]/reader:flex-1">
+                <SelectValue placeholder="选择独立示例" />
+              </SelectTrigger>
+              <SelectContent position="popper" className="z-[120] max-h-[min(22rem,60vh)] max-w-[90vw]">
+                {activities.length > 0 && <SelectGroup>
+                  <SelectLabel>本节课件</SelectLabel>
+                  {activities.map(({ page: item, number, label }) => <SelectItem key={item.id} value={'page:' + item.id}>
+                    {number} · {label}　{item.title}
+                  </SelectItem>)}
+                </SelectGroup>}
+                {!preview && <SelectGroup>
+                  <SelectLabel>独立示例 · 不计成绩</SelectLabel>
+                  <SelectItem value="fourier">Fourier 级数 · 三角波</SelectItem>
+                  <SelectItem value="wavefunction">波函数 · 区间概率</SelectItem>
+                </SelectGroup>}
+              </SelectContent>
+            </Select>
+            {!reference && activePage && activePage.id !== page.id &&
+              <Button variant="ghost" size="sm" onClick={() => goTo(lesson.pages.indexOf(activePage))}>读这一页</Button>}
+            {!reference && canGenerateLab && activeTab === 'lab' && <ExperimentGeneration projectId={project.id} nodeId={node.id}
+              onReady={showExperiment} />}
+          </nav>
+          {activeTab === 'lab' && (reference
+            ? <Suspense fallback={<p role="status">正在打开示例…</p>}>
+                <ReadingMemory cells={memory} session={referenceScope}>
+                  <ReadingPart id={sessionKey(referenceScope, 'example/' + reference)!}>
+                    <ReferenceLab id={reference} />
+                  </ReadingPart>
+                </ReadingMemory>
+              </Suspense>
+            : content)}
         </TabsContent>}
 
         {hasPractice && <TabsContent value="practice" forceMount hidden={activeTab !== 'practice'} className="mx-auto w-full min-w-0 max-w-3xl p-4 sm:p-7">

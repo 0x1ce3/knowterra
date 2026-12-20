@@ -1,13 +1,13 @@
-import { useReadingState } from '@/components/ReadingMemory'
+import { useReadingNumber, useReadingState } from '@/components/ReadingMemory'
 import { MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node } from '@xyflow/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { Block } from '@/lib/api'
-import { ordered, reconstruct, recursiveFrames, waitingFrames, type Order, type Tree } from '@/lib/binary-traversal'
+import { ordered, reconstruct, recursiveFrames, waitingFrames, type Frame, type Order, type Tree } from '@/lib/binary-traversal'
 import { lineLabel, traversalLines } from '@/lib/lesson-media'
 import { PredictionPrompt } from './PredictionPrompt'
 import { StepControls } from './labs/StepControls'
@@ -102,18 +102,29 @@ const instructions: Record<TraversalBlock['mode'], string> = {
 
 const split = (text: string) => text.trim().split(/[\s,，]+/).filter(Boolean)
 
-export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
+export type TraversalFocus = { line: number | null; frame?: Frame; hasCode: boolean; pending: boolean; changed: boolean }
+
+export function BinaryTraversal({ block, onTraversal, codeText, firstLine, entry }: {
   entry?: { step: number }
   block: TraversalBlock
-  onLine?: (line: number | null) => void
+  onTraversal?: (focus: TraversalFocus) => void
   codeText?: string
   firstLine?: number | null
 }) {
   const base = useMemo(() => ({ root: block.root, children: block.children }), [block.root, block.children])
   const startOrder = block.mode === 'reconstruct' && block.default_order !== 'post' ? 'pre' : block.default_order ?? 'pre'
-  const [order, setOrder] = useReadingState<Order>('BinaryTraversal.order', startOrder)
+  const orders: Order[] = block.mode === 'reconstruct' ? [startOrder]
+    : ['orders', 'stack', 'expression'].includes(block.mode) ? ['pre', 'in', 'post'] : [startOrder]
+  const [preset, setPreset] = useReadingNumber('BinaryTraversal.preset', orders.indexOf(startOrder), 0, orders.length - 1)
+  const [customOrder, setCustomOrder] = useReadingState<Order>('BinaryTraversal.order', startOrder)
+  const order = block.mode === 'reconstruct' ? customOrder : orders[preset]
+  function setOrder(value: Order) {
+    if (block.mode === 'reconstruct') setCustomOrder(value)
+    else setPreset(orders.indexOf(value))
+  }
   const [compact, setCompact] = useReadingState('BinaryTraversal.compact', () => Object.keys(base.children).length > 24)
-  const [swapped, setSwapped] = useReadingState('BinaryTraversal.swapped', false)
+  const [flip, setFlip] = useReadingNumber('BinaryTraversal.swap', 0, 0, ['reconstruct', 'expression'].includes(block.mode) ? 0 : 1)
+  const swapped = flip === 1
   const board = useRef<HTMLDivElement>(null)
   const [narrow, setNarrow] = useState(false)
   useEffect(() => {
@@ -125,8 +136,6 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
-  const [index, setIndex] = useReadingState('BinaryTraversal.index', 0)
-  const [answer, setAnswer] = useReadingState<number | null>('BinaryTraversal.answer', null)
   const [input, setInput] = useReadingState('BinaryTraversal.input', () => ordered(base, startOrder).join(' '))
   const [middle, setMiddle] = useReadingState('BinaryTraversal.middle', () => ordered(base, 'in').join(' '))
   const [submitted, setSubmitted] = useReadingState('BinaryTraversal.submitted', () => ({ input: ordered(base, startOrder), middle: ordered(base, 'in') }))
@@ -145,29 +154,45 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
     if (block.mode === 'reconstruct') return []
     return recursiveFrames(tree, order, block.mode, block.labels ?? {})
   }, [rebuilt, block.mode, block.labels, tree, order])
-  const activeIndex = Math.min(index, frames.length - 1)
-  const frame = frames[activeIndex]
   const originalSequences = block.mode !== 'reconstruct' ||
     (submitted.input.join(' ') === ordered(base, order).join(' ') && submitted.middle.join(' ') === ordered(base, 'in').join(' '))
   const guided = order === startOrder && !swapped && originalSequences
   const prediction = guided ? block.prediction : null
   const checkpoint = prediction ? frames.findIndex(item => item.node === prediction.node && item.phase === (prediction.phase ?? 'after_left')) : -1
+  const [choice, setChoice] = useReadingNumber('BinaryTraversal.answer', -1, -1, (prediction?.options.length ?? 0) - 1)
+  const answer = choice === -1 ? null : choice
+  // A custom reconstruction is a free-form input. Never resume its cursor
+  // against a different, default pair of sequences after closing the reader.
+  const [cursor, setCursor] = useReadingNumber('BinaryTraversal.index', 0, 0, rebuilt ? 0 : frames.length - 1)
+  const [customIndex, setCustomIndex] = useReadingState('BinaryTraversal.customIndex', 0)
+  const setIndex = rebuilt ? setCustomIndex : setCursor
+  const limit = checkpoint >= 0 && answer === null ? checkpoint : frames.length - 1
+  const activeIndex = Math.min(rebuilt ? customIndex : cursor, limit)
+  const frame = frames[activeIndex]
   const atCheckpoint = checkpoint >= 0 && activeIndex === checkpoint
   const lines = useMemo(() => codeText && guided ? traversalLines(codeText, block.mode, order, block.code_lines) : {},
     [codeText, guided, block.mode, order, block.code_lines])
   const phase = frame?.phase
   const awaiting = atCheckpoint && answer === null
   const codeLine = phase && !awaiting ? lines[phase] ?? null : null
+  const hasCode = guided && Boolean(codeText && Object.values(lines).some(Boolean))
+  const pending = checkpoint >= 0 && answer === null
+  const promptBox = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    onTraversal?.({ line: codeLine, frame: guided ? frame : undefined, hasCode, pending, changed: !guided })
+  }, [codeLine, guided, frame, hasCode, pending, onTraversal])
   useEffect(() => {
-    onLine?.(codeLine)
-  }, [codeLine, onLine])
+    if (!awaiting) return
+    const id = requestAnimationFrame(() => promptBox.current?.scrollIntoView({ block: 'nearest' }))
+    return () => cancelAnimationFrame(id)
+  }, [awaiting])
   const appliedEntry = useRef<typeof entry>(undefined)
   useEffect(() => {
     if (!entry || appliedEntry.current === entry) return
     appliedEntry.current = entry
-    setSwapped(false)
+    setFlip(0)
     setOrder(startOrder)
-    setAnswer(null)
+    setChoice(-1)
     const stop = block.prediction
     const target = stop ? recursiveFrames(base, startOrder, 'orders', block.labels ?? {}).findIndex(f =>
       f.node === stop.node && f.phase === (stop.phase ?? 'after_left')) : -1
@@ -177,13 +202,13 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
   if (!frame) return null
 
   function move(next: number) {
-    if (next === 0) setAnswer(null)
+    if (next === 0) setChoice(-1)
     setIndex(checkpoint >= 0 && answer === null ? Math.min(next, checkpoint) : next)
   }
 
   function changeOrder(value: string) {
     if (value !== 'pre' && value !== 'in' && value !== 'post') return
-    setAnswer(null)
+    setChoice(-1)
     setOrder(value)
     setIndex(0)
     if (block.mode === 'reconstruct') {
@@ -215,6 +240,11 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
   const [left, right] = (rebuilt?.tree ?? tree).children[frame.node]
   const display = (id: string | null) => id === null ? '空' :
     block.labels && Object.hasOwn(block.labels, id) ? block.labels[id] : id
+  const prompt = '暂停预测 · 当前结点 ' + display(frame.node)
+  const clue = frame.returnedFrom && block.mode === 'orders'
+    ? '刚从 ' + display(frame.returnedFrom) + ' 返回 ' + display(frame.node) +
+      '。先看已经输出了谁，再看这一层递归刚刚走完哪一侧。下一行还会执行访问操作吗？'
+    : undefined
   return (
     <div className="space-y-3" aria-label={block.title}>
       {!prediction && block.mode !== 'orders' && <p className="text-sm leading-relaxed">{instructions[block.mode]}</p>}
@@ -229,7 +259,7 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
             )}
             {block.mode !== 'reconstruct' && block.mode !== 'expression' && (
               <Button size="sm" variant="outline" aria-pressed={swapped}
-                onClick={() => { setSwapped(!swapped); setIndex(0); setAnswer(null) }}>交换根的左右子树</Button>
+                onClick={() => { setFlip(1 - flip); setIndex(0); setChoice(-1) }}>交换根的左右子树</Button>
             )}
             {checkpoint >= 0 && <Button size="sm" variant="outline" onClick={() => move(checkpoint)}>跳到预测点</Button>}
           </div>
@@ -244,9 +274,12 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
           )}
           {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
       <div className="@container/walk">
-      <div className="grid items-start gap-4 @[45rem]/walk:grid-cols-[minmax(16rem,0.9fr)_minmax(0,1.45fr)]">
+      <div className="grid items-start gap-4 @[39rem]/walk:grid-cols-[minmax(16rem,1fr)_minmax(0,1.2fr)]">
         <div className="min-w-0 space-y-3">
-          {guided && codeText && Object.values(lines).some(Boolean) && <div className="space-y-1.5">
+          {prediction && atCheckpoint && <div ref={promptBox} className="scroll-my-4">
+            <PredictionPrompt prediction={prediction} answer={answer} clue={clue} onAnswer={setChoice} onRetry={() => setChoice(-1)} />
+          </div>}
+          {hasCode && codeText && <div className="space-y-1.5">
             <div className="flex items-center justify-between text-sm font-semibold">
               <span>课件源代码</span>
               {codeLine && <Badge variant="secondary">{lineLabel(codeLine,firstLine)}</Badge>}
@@ -270,7 +303,7 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
               <span className="mr-1 text-muted-foreground">调用栈</span>
               {frame.path.map((id, i) => <Badge key={id} variant={i === frame.path!.length - 1 ? 'default' : 'secondary'}>{display(id)}</Badge>)}
             </div>}
-            <p className="leading-6">{awaiting ? '暂停预测 · 当前结点 ' + display(frame.node) : frame.action}</p>
+            <p className="leading-6">{awaiting ? prompt : frame.action}</p>
             {compact && !rebuilt && <p>结点 {display(frame.node)} · 左 {display(left)} · 右 {display(right)}</p>}
             {frame.pointer !== undefined && <p>当前指针 · {frame.pointer ?? '空'}</p>}
             {frame.pending && (
@@ -283,14 +316,14 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
             </div>}
           </div>
         </div>
-        <div ref={board} className="order-first min-w-0 space-y-2 @[45rem]/walk:order-last">
+        <div ref={board} className="order-first min-w-0 space-y-2 @[39rem]/walk:order-last">
         {compact ? (
           <ol className="nodrag nowheel max-h-64 space-y-2 overflow-y-auto rounded-md border p-3 text-sm" aria-label="步骤记录">
             {frames.slice(0, activeIndex + 1).map((step, i) => {
               const line = step.phase && (!awaiting || i < activeIndex) ? lines[step.phase] : null
               return <li key={i} aria-current={i === activeIndex ? 'step' : undefined}
                 className="break-words aria-[current=step]:font-semibold">
-                {i + 1}. {step.action} {line && lineLabel(line, firstLine)}
+                {i + 1}. {awaiting && i === activeIndex ? prompt : step.action} {line && lineLabel(line, firstLine)}
                 {step.pointer !== undefined && <span> · 指针 {step.pointer ?? '空'}</span>}
                 {step.pending && <span> · {block.mode === 'queue' ? '队列' : '栈'} {step.pending.join(' ') || '空'}</span>}
                 {!height && !rebuilt && <span> · 输出 {step.output.join(' ') || '空'}</span>}
@@ -307,7 +340,6 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
         </div>
       </div>
       </div>
-      {prediction && atCheckpoint && <PredictionPrompt prediction={prediction} answer={answer} onAnswer={setAnswer} />}
     </div>
   )
 }

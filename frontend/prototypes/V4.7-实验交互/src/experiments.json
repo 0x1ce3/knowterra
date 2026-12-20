@@ -39,7 +39,7 @@
       {"heading":"改变周期，保留高度","inspect":[{"name":"terms","value":3},{"name":"halfPeriod","value":2}],"body":"拓展时把一段改成 [−L, L] 上的 2 + |x|/L。令 u = x/L，原来的 cos(nπu) 变成 cos(nπx/L)。把 L 从 1 拉到 2，峰谷间距翻倍，竖直高度不变。"}
     ],
     "tasks":[
-      {"id":"harmonics","question":"取前 3 个非零余弦项，不计常数。最高的谐波次数是多少？","options":[
+      {"id":"harmonics","model":{"kind":"triangle-series","offset":2,"amplitude":1,"halfPeriod":1,"terms":3},"question":"取前 3 个非零余弦项，不计常数。最高的谐波次数是多少？","options":[
         {"id":"3","label":"3 次","hint":"项数和次数不一定相等。先代 n = 2 看看余弦系数是否为零。","inspect":[{"name":"terms","value":3},{"name":"halfPeriod","value":1}]},
         {"id":"5","label":"5 次"},
         {"id":"6","label":"6 次","hint":"第一个非零项从 1 次开始。每隔两个次数取一个，数三项试试。","inspect":[{"name":"terms","value":3},{"name":"halfPeriod","value":1}]}

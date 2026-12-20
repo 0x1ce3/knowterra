@@ -1,11 +1,11 @@
 import { createContext, Fragment, memo, useContext, useRef } from 'react'
-import { useReadingState } from '../ReadingMemory'
+import { useReadingNumber, useReadingState } from '../ReadingMemory'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
-import { Slider } from '@/components/ui/slider'
+import { LabSlider } from './LabSlider'
 import { inspectEvidence, isInteractionBlock, observeRange, type InteractionBlock, type RangeActivity } from '@/lib/interaction'
 import { guidance, readSession, saveSession, sessionKey, updateAttempt, type InteractionSession } from '@/lib/interaction-guidance'
 import { cn } from '@/lib/utils'
@@ -33,6 +33,15 @@ function Quote({ text, highlight }: { text: string; highlight?: string }) {
   ))
 }
 
+function useControls(name: string, lab?: InteractionBlock) {
+  const range = lab?.activity.kind === 'range' ? lab.activity : undefined
+  const center = range ? range.observe === 'increments' ? range.initial + 1 : range.target : 0
+  const [index, seek] = useReadingNumber(name + '.tick', center, 0, (range?.values.length ?? 1) - 1)
+  const [reference, anchor] = useReadingNumber(name + '.anchor', range?.initial ?? 0, 0, (range?.values.length ?? 1) - 1)
+  const [selected, inspect] = useReadingNumber(name + '.inspection', -1, -1, (lab?.sources.length ?? 0) - 1)
+  return { index, seek, reference, anchor, inspection: lab?.sources[selected]?.id, inspect }
+}
+
 function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; storageKey: string | null }) {
   // Independent local attempts. Swapping tasks unmounts the old evidence and
   // controls so a learner can't see the previous solution behind a new task.
@@ -48,17 +57,11 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
   const correct = checkpoint.correct_id === attempt.selected
   const first = attempt.first
   const corrected = correct && first !== undefined && first !== null && first !== checkpoint.correct_id
-  const task = practice ? 'variant' : 'main'
-  const center = activity.kind === 'range' ? activity.observe === 'increments' ? activity.initial + 1 : activity.target : 0
-  const [ticks, setTicks] = useReadingState<Record<string, number>>('ticks', {})
-  const [anchors, setAnchors] = useReadingState<Record<string, number>>('anchors', {})
-  const [inspections, setInspections] = useReadingState<Record<string, string>>('sources', {})
+  const baseControls = useControls('main', original)
+  const extraControls = useControls('variant', original.variant)
+  const { index, seek, reference, anchor, inspection, inspect } = practice ? extraControls : baseControls
   const [expanded, expand] = useReadingState('details', true)
-  const inspection = inspections[task]
-  const index = ticks[task] ?? center
-  const reading = resolved && activity.kind === 'range' ? observeRange(activity, index, anchors[task]) : null
-  const seek = (value: number) => setTicks(previous => ({ ...previous, [task]: value }))
-  const anchor = (value: number) => setAnchors(previous => ({ ...previous, [task]: value }))
+  const reading = resolved && activity.kind === 'range' ? observeRange(activity, index, reference) : null
   const evidence = inspectEvidence(lab, resolved ? inspection ?? undefined : attempt.selected, resolved)
 
   function remember(next: InteractionSession) {
@@ -104,7 +107,7 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
           {resolved && activity.kind === 'compare' && <div className="flex flex-wrap gap-2">
             {sources.map(source => <Button key={source.id} size="sm" variant="outline"
               aria-pressed={(inspection ?? checkpoint.correct_id) === source.id}
-              onClick={() => setInspections(previous => ({ ...previous, [task]: source.id }))}>核对{answerLabel(source.id)}</Button>)}
+              onClick={() => inspect(sources.indexOf(source))}>核对{answerLabel(source.id)}</Button>)}
           </div>}
           {evidence && 'verb' in evidence && <Card className="gap-2 bg-muted/40 p-3 shadow-none">
             <span className="text-xs text-muted-foreground">{resolved ? '原文中的直接关系' : attempt.selected ? '你的假设 · 待核对' : '只找直接相连的一步'}</span>
@@ -133,10 +136,10 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="h-auto max-w-full whitespace-normal"
-                disabled={(anchors[task] ?? activity.initial) === index}
+                disabled={reference === index}
                 onClick={() => anchor(index)}>以 {reading.current} 为参照</Button>
-              {anchors[task] !== undefined && anchors[task] !== activity.initial && <>
-                <Button size="sm" variant="outline" onClick={() => seek(anchors[task])}>回到参照点</Button>
+              {reference !== activity.initial && <>
+                <Button size="sm" variant="outline" onClick={() => seek(reference)}>回到参照点</Button>
                 <Button size="sm" variant="ghost" onClick={() => anchor(activity.initial)}>恢复原题参照</Button>
               </>}
             </div>
@@ -232,8 +235,7 @@ function RangeExplorer({ activity, index, setIndex }: { activity: RangeActivity;
           <dd className="text-base font-semibold text-primary">{output} {output_unit}</dd>
         </div>
       </dl>
-      <Slider aria-label={input_label} className="h-7" min={0} max={values.length - 1} step={1}
-        value={[index]} onValueChange={([value]) => setIndex(value)} />
+      <LabSlider label={input_label} min={0} max={values.length - 1} step={1} value={index} onChange={setIndex} />
       <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="outline" disabled={index === 0}
           onClick={() => setIndex(index - 1)}>前一格</Button>

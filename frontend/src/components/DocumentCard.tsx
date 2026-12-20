@@ -1,4 +1,4 @@
-import { BinaryTraversal } from './BinaryTraversal'
+import { BinaryTraversal, type TraversalFocus } from './BinaryTraversal'
 import { PredictionExercise } from './PredictionPrompt'
 import { TreeRepresentation } from './TreeRepresentation'
 import { LessonText } from './LessonText'
@@ -39,14 +39,14 @@ interface DocumentCardProps {
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
 }
 
-export function DocumentSection({ block, onLine, codeText, firstLine, onPredictionAnswered, entry, heading }: {
+export function DocumentSection({ block, onTraversal, codeText, firstLine, onPredictionAnswered, entry, heading }: {
   heading?: string
   entry?: { step: number }
   block: Block
-  onLine?: (line: number | null) => void
+  onTraversal?: (focus: TraversalFocus) => void
   codeText?: string
   firstLine?: number | null
-  onPredictionAnswered?: () => void
+  onPredictionAnswered?: (answered: boolean) => void
 }) {
   const isBoard = block.type !== 'formula' && block.type !== 'text' && block.type !== 'prediction'
   let content
@@ -55,7 +55,7 @@ export function DocumentSection({ block, onLine, codeText, firstLine, onPredicti
       content = <GenericLab lab={block} />
       break
     case 'binary-traversal':
-      content = <BinaryTraversal block={block} onLine={onLine} codeText={codeText} firstLine={firstLine} entry={entry} />
+      content = <BinaryTraversal block={block} onTraversal={onTraversal} codeText={codeText} firstLine={firstLine} entry={entry} />
       break
     case 'prediction':
       content = <PredictionExercise prediction={block} onAnswered={onPredictionAnswered} />
