@@ -1,12 +1,12 @@
 import { ExperimentQuestion, StudyButton } from '@/components/StudyGlass'
-import { FlaskConical, ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
+import { PanelRightClose, PanelRightOpen, FlaskConical, ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { continuation } from '@/lib/study-route'
 import { firstReadingPage, readingKey } from '@/lib/lesson-sync'
 import { acknowledgeSubmission, corrections, feedbackDetails, learnerKey, legacyChoices, practiceStart, prepareSubmission, readDraft, saveDraft } from '@/lib/practice-route'
 import { identity, learnerScope } from '@/lib/identity'
 import { SubmissionHistory, VersionNotice, type StaleAnswers } from './SubmissionHistory'
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -123,6 +123,33 @@ function ReadingPage({ project, sourceRefs, page, pages, onRelated, onSource, ex
   const companion = experiment || slides.length || page.code || hasModel(page) || proofs.size
     ? -1 : companionIndex(blocks, kind === 'hook' && !needsSource)
   const paired = !guided && (slides.length > 0 || Boolean(page.code) || companion >= 0)
+  const [showEvidence, setShowEvidence] = useReadingState('showEvidence', true)
+  const [offset] = useReadingState('evidenceScroll', () => ({ top: 0, returnTop: 0 }))
+  const side = useRef<HTMLElement>(null)
+  const switcher = useRef<HTMLButtonElement>(null)
+  const sideId = useId()
+  useLayoutEffect(() => {
+    const pane = side.current
+    if (!paired || !pane || !showEvidence) return
+    // Images and the code viewer can settle after the page is mounted.
+    const restore = () => { if (pane.scrollHeight > pane.clientHeight) pane.scrollTop = offset.top }
+    const observer = new ResizeObserver(restore)
+    if (pane.firstElementChild) observer.observe(pane.firstElementChild)
+    restore()
+    return () => observer.disconnect()
+  }, [showEvidence, paired, offset])
+  function jumpToEvidence() {
+    const pane = side.current
+    const reader = pane?.closest<HTMLElement>('[data-lesson-scroll]')
+    if (!pane || !reader) return
+    offset.returnTop = reader.scrollTop
+    setShowEvidence(true)
+    requestAnimationFrame(() => {
+      if (!pane.isConnected) return
+      pane.focus({ preventScroll: true })
+      reader.scrollTop += pane.getBoundingClientRect().top - reader.getBoundingClientRect().top - 8
+    })
+  }
   const fork = companion < 0 ? undefined : forkLabels(blocks[companion])
   const example = pages && companion >= 0 && blocks[companion].type === 'prediction'
     ? sharedExample(page, pages) : undefined
@@ -179,11 +206,20 @@ function ReadingPage({ project, sourceRefs, page, pages, onRelated, onSource, ex
   }
   return (
     <article className={cn('mx-auto grid w-full min-w-0 grid-cols-1 items-start gap-x-6 gap-y-4 wrap-anywhere',
-      paired ? '@[64rem]/reader:grid-cols-[minmax(0,1.58fr)_minmax(0,1fr)]'
+      paired && showEvidence ? '@[64rem]/reader:grid-cols-[minmax(0,1.58fr)_minmax(0,1fr)]'
         : experiment || walk || hasExperiment(page) ? 'max-w-6xl' : 'max-w-3xl')}
       data-reading-flow={flowParts.join(' ')}>
       <div className="min-w-0 space-y-4">
         <PageHeading page={page} navigation={navigation} />
+        {paired && <div className="flex flex-wrap items-center gap-2">
+          <StudyButton ref={switcher} type="button" variant="outline" size="sm" aria-controls={sideId}
+            aria-expanded={showEvidence} onClick={() => setShowEvidence(!showEvidence)}>
+            {showEvidence ? <PanelRightClose /> : <PanelRightOpen />}
+            {showEvidence ? '收起图解与示例' : '展开图解与示例'}
+          </StudyButton>
+          <Button type="button" variant="link" size="sm" className="@[64rem]/reader:hidden"
+            onClick={jumpToEvidence} aria-controls={sideId}>跳到图解</Button>
+        </div>}
         {!deferSummary && summary}
         {segments.map(({ activity, view }) => activity && view)}
         {predicting && <div className="flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
@@ -214,7 +250,22 @@ function ReadingPage({ project, sourceRefs, page, pages, onRelated, onSource, ex
         {related && (kind !== 'close' || experiment) && <Button variant="outline" className="h-auto max-w-full whitespace-normal text-start"
           onClick={() => onRelated(related.id)}>继续探索 · {related.title}</Button>}
       </div>
-      {paired && <aside aria-label="本页图解与示例" className="min-w-0 space-y-4">{evidence}</aside>}
+      {paired && <aside ref={side} id={sideId} tabIndex={-1} hidden={!showEvidence} aria-label="本页图解与示例"
+        className="min-w-0 @[64rem]/reader:sticky @[64rem]/reader:top-4 @[64rem]/reader:max-h-[calc(100cqh-2rem)] @[64rem]/reader:overflow-y-auto @[64rem]/reader:pr-2"
+        onScroll={e => {
+          const pane = e.currentTarget
+          if (pane.clientHeight && pane.scrollHeight > pane.clientHeight) offset.top = pane.scrollTop
+        }}>
+        <div className="space-y-4">
+          <Button type="button" className="@[64rem]/reader:hidden" variant="outline" size="sm"
+            onClick={() => {
+              const reader = side.current?.closest<HTMLElement>('[data-lesson-scroll]')
+              if (reader) reader.scrollTop = offset.returnTop
+              switcher.current?.focus({ preventScroll: true })
+            }}><ArrowLeft />返回正文</Button>
+          {evidence}
+        </div>
+      </aside>}
     </article>
   )
 }
