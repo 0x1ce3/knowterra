@@ -1,5 +1,5 @@
 import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type CSSProperties } from 'react'
 import { assignAtlasBiomes, atlasBiomes } from '@/lib/atlas-biomes'
 import { courseIndex } from '@/lib/study-route'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -18,6 +18,7 @@ const generationStatus: Record<NonNullable<LessonJob['phase']>, string> = {
 }
 
 function skipUnfold(view:HTMLElement){
+  delete view.dataset.preparingEntry
   for(const effect of view.getAnimations({subtree:true})){
     if(effect instanceof CSSAnimation && effect.animationName.startsWith('terra-sanctum-')) effect.finish()
   }
@@ -66,6 +67,29 @@ function NodeDocumentViewer({
 }: DocumentFloatingViewerProps) {
   const currentPage = useRef<ReadingPageContext | null>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
+  const backdrop = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const view = backdrop.current
+    if (!view || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    // A cold first paint may stall after the tab portal mounts. Start the
+    // compositor timeline once frames settle, with a bounded wait on slow devices.
+    view.dataset.preparingEntry = ''
+    const start = performance.now()
+    let last = start
+    let settled = 0
+    function ready(now: number) {
+      if (!view?.hasAttribute('data-preparing-entry')) return
+      settled = now - last <= 40 ? settled + 1 : 0
+      last = now
+      if (settled >= 3 || now - start >= 150) delete view.dataset.preparingEntry
+      else frame = requestAnimationFrame(ready)
+    }
+    let frame = requestAnimationFrame(ready)
+    return () => {
+      cancelAnimationFrame(frame)
+      delete view.dataset.preparingEntry
+    }
+  }, [])
   const [tabBar, setTabBar] = useState<HTMLDivElement | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [retry, setRetry] = useState(0)
@@ -78,15 +102,17 @@ function NodeDocumentViewer({
     : requested || (project.format === 'custom' && node.blocks.length === 0))
   const preparing = shouldPrepare && job.state !== 'failed'
   const previewPages = job.state === 'running' ? job.preview_pages ?? [] : []
-  const preview = previewPages.length > 0
+  // A retry keeps the saved reading position and pages until the server accepts the repair.
+  const preview = !node.lesson && previewPages.length > 0
   const lesson = preview ? { pages: previewPages, practice_count: 0 } : node.lesson
   const hasContent = Boolean(lesson)
   const handleReadingPage = useCallback((page: ReadingPageContext | null) => {
     currentPage.current = page
     onReadingPageChange?.(page)
   }, [onReadingPageChange])
-  const readyPages = job.ready_pages ?? previewPages.length
-  const totalPages = job.total_pages ?? 0
+  // One teaching action can make several reading screens available at once.
+  const readyActions = job.ready_pages ?? 0
+  const totalActions = job.total_pages ?? 0
 
   useEffect(() => {
     if (!preparing) return
@@ -130,6 +156,10 @@ function NodeDocumentViewer({
         connectionFailures = 0
         setReconnecting(false)
         if (next.state === 'ready' && next.project) {
+          if (next.error && node.lesson) {
+            setJob({ state: 'failed', error: next.error })
+            return
+          }
           setJob(next)
           setRegenerating(false)
           onLessonCreated(next.project, node.id)
@@ -203,12 +233,15 @@ function NodeDocumentViewer({
   const generationLabel = reconnecting ? '本地服务暂时断开，正在恢复连接。'
     : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
     : job.state === 'queued' ? '本节已优先排队。'
-    : job.phase === 'composition' && totalPages > 0 && readyPages < totalPages
-      ? `正在写第 ${readyPages + 1} / ${totalPages} 页`
+    : node.lesson?.practice_only && job.phase === 'composition' ? '正在生成并核验测验。'
+    : node.lesson && job.phase === 'composition' ? '正在补全讲解并核对课件。'
+    : job.phase === 'composition' && totalActions > 0 && readyActions < totalActions
+      ? `正在写第 ${readyActions + 1} 个环节`
       : generationStatus[job.phase ?? 'composition']
 
   return (
     <div
+      ref={backdrop}
       className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
       role="dialog"
       data-tutor-open={tutorVisible || undefined}
@@ -283,15 +316,16 @@ function NodeDocumentViewer({
                 {preview && (
                   <>
                     <p className="text-muted-foreground">
-                      已就绪 {readyPages}{totalPages > 0 ? ` / ${totalPages}` : ''} 页，后续页面生成中…
+                      {totalActions > 0 && <>讲解进度 {readyActions} / {totalActions} 个环节 · </>}{previewPages.length} 屏可读
                     </p>
-                    {totalPages > 0 && <Progress aria-label="微课生成进度" value={Math.min(100, 100 * readyPages / totalPages)} />}
+                    {totalActions > 0 && <Progress aria-label="微课生成进度" value={Math.min(100, 100 * readyActions / totalActions)} />}
                   </>
                 )}
               </div>
             ))}
             {lesson ? (
               <LessonReader key={initialPageId ?? undefined} tabBar={tabBar} initialPageId={initialPageId} onReadingPageChange={handleReadingPage} project={project} node={node} lesson={lesson} preview={preview}
+                modelConfigured={modelConfigured}
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated} onClose={onClose}
                 onExperimentReady={onLessonCreated} onRetry={modelConfigured ? retryLesson : undefined}
                 retryDisabled={preparing || job.state === 'failed'}

@@ -1,9 +1,11 @@
+import { useReadingState } from '@/components/ReadingMemory'
 import dagre from '@dagrejs/dagre'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import type { LabBlock, LabFrame } from '@/lib/api'
+import type { LabBlock, LabFrame, LegacyLabBlock } from '@/lib/api'
+import { InteractionLab } from './InteractionLab'
 import { StepControls } from './StepControls'
 
 interface Point { x: number; y: number }
@@ -78,11 +80,18 @@ function LabBoard({ frame, positions, directed }: {
 }
 
 export function GenericLab({ lab }: { lab: LabBlock }) {
+  if ((lab?.view === 'chain-insert' || lab?.view === 'bfs') && !('version' in lab) && lab.frames?.length) {
+    return <FrameLab lab={lab} />
+  }
+  return <InteractionLab lab={lab} />
+}
+
+function FrameLab({ lab }: { lab: LegacyLabBlock }) {
   const { frames } = lab
-  const [step, setStep] = useState(0)
+  const [step, setStep] = useReadingState('GenericLab.step', 0)
   const [playing, setPlaying] = useState(false)
-  const [solved, setSolved] = useState<number[]>([])
-  const [wrong, setWrong] = useState<number | null>(null)
+  const [solved, setSolved] = useReadingState<number[]>('GenericLab.solved', [])
+  const [wrong, setWrong] = useReadingState<number | null>('GenericLab.wrong', null)
   const nextGate = frames.findIndex((frame, index) => frame.checkpoint && !solved.includes(index))
   const lastReachable = nextGate < 0 ? frames.length - 1 : nextGate
   const frame = frames[step]
@@ -126,45 +135,51 @@ export function GenericLab({ lab }: { lab: LabBlock }) {
         goTo(step + (event.key === 'ArrowLeft' ? -1 : 1))
       }
     }}>
-      <CardContent className="space-y-4">
-        <LabBoard frame={frame} positions={positions} directed={lab.directed} />
-        {lab.view === 'bfs' && (
-          <div className="space-y-2 text-sm">
-            <div className="flex flex-wrap items-center gap-2" aria-label="从队首到队尾">
-              <span>队首 → 队尾</span>
-              {frame.queue.length ? frame.queue.map(id => <Badge variant="outline" key={id}>{labels.get(id)}</Badge>) : <span>空队列</span>}
-            </div>
-            <p className="text-muted-foreground">已出队 · {frame.visited.map(id => labels.get(id)).join(' → ') || '无'}</p>
+      <CardContent className="@container/frame">
+        <div className="grid gap-4 @[44rem]/frame:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div className="min-w-0 space-y-3">
+            <LabBoard frame={frame} positions={positions} directed={lab.directed} />
+            {lab.view === 'bfs' && (
+              <div className="space-y-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2" aria-label="从队首到队尾">
+                  <span>队首 → 队尾</span>
+                  {frame.queue.length ? frame.queue.map(id => <Badge variant="outline" key={id}>{labels.get(id)}</Badge>) : <span>空队列</span>}
+                </div>
+                <p className="text-muted-foreground">已出队 · {frame.visited.map(id => labels.get(id)).join(' → ') || '无'}</p>
+              </div>
+            )}
           </div>
-        )}
-        <p className="text-sm leading-relaxed" role="status">{frame.text}</p>
-        {checkpoint && (
-          <section aria-label="步骤预测" className="space-y-2 rounded-md border p-3">
-            <p className="text-sm font-medium">{checkpoint.question}</p>
-            <div className="flex flex-wrap gap-2">
-              {checkpoint.options.map((option, index) => (
-                <Button type="button" key={option} size="sm"
-                  variant={answered && index === checkpoint.answer_index ? 'default' : wrong === index ? 'destructive' : 'outline'}
-                  disabled={answered} onClick={() => {
-                    if (index === checkpoint.answer_index) {
-                      setWrong(null)
-                      setSolved(previous => [...previous, step])
-                    } else setWrong(index)
-                  }}>{option}</Button>
-              ))}
+          <div className="min-w-0 space-y-4">
+            <p className="text-sm leading-relaxed" role="status">{frame.text}</p>
+            {checkpoint && (
+              <section aria-label="步骤预测" className="space-y-2 rounded-md border p-3">
+                <p className="text-sm font-medium">{checkpoint.question}</p>
+                <div className="flex flex-wrap gap-2">
+                  {checkpoint.options.map((option, index) => (
+                    <Button type="button" key={option} size="sm"
+                      variant={answered && index === checkpoint.answer_index ? 'default' : wrong === index ? 'destructive' : 'outline'}
+                      disabled={answered} onClick={() => {
+                        if (index === checkpoint.answer_index) {
+                          setWrong(null)
+                          setSolved(previous => [...previous, step])
+                        } else setWrong(index)
+                      }}>{option}</Button>
+                  ))}
+                </div>
+                {wrong !== null && <p className="text-sm" role="status">再沿当前连线或队列顺序检查一步。</p>}
+                {answered && <p className="text-sm" role="status">{checkpoint.explanation}</p>}
+              </section>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <Button type="button" variant="outline" size="sm" disabled={!canAdvance} onClick={() => setPlaying(value => !value)}>
+                {playing && canAdvance ? '暂停' : '播放'}
+              </Button>
+              {step === frames.length - 1 && nextGate < 0 && <span className="text-sm" role="status">实验已完成</span>}
             </div>
-            {wrong !== null && <p className="text-sm" role="status">再沿当前连线或队列顺序检查一步。</p>}
-            {answered && <p className="text-sm" role="status">{checkpoint.explanation}</p>}
-          </section>
-        )}
-        <div className="flex items-center justify-between gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={!canAdvance} onClick={() => setPlaying(value => !value)}>
-            {playing && canAdvance ? '暂停' : '播放'}
-          </Button>
-          {step === frames.length - 1 && nextGate < 0 && <span className="text-sm" role="status">实验已完成</span>}
+            <StepControls step={step} length={frames.length} onChange={goTo} onReset={reset}
+              lastReachable={lastReachable} nextDisabled={!canAdvance} />
+          </div>
         </div>
-        <StepControls step={step} length={frames.length} onChange={goTo} onReset={reset}
-          lastReachable={lastReachable} nextDisabled={!canAdvance} />
       </CardContent>
     </Card>
   )

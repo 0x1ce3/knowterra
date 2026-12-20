@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
+import { LessonText } from './LessonText'
 import { KnowledgeAuditPanel } from './KnowledgeAuditPanel'
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible'
 import { Card, CardContent } from '@/components/ui/card'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import { Progress } from '@/components/ui/progress'
@@ -11,9 +13,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { needsSupplement, scoreLabel, teacherOverview } from '@/lib/teacher-quality'
 import {
   api, errorText, type KnowledgeNode, type LessonQualityResponse, type NodeHeatmapItem, type Project,
-  type ProjectAnalytics, type PublishLessonResponse, type QualityDimension,
+  type ProjectAnalytics, type ReleaseHistory, type PublishLessonResponse, type QualityDimension,
 } from '@/lib/api'
 
 const levelLabels = { domain: '洲', chapter: '章', section: '节', leaf: '知识点' }
@@ -27,7 +30,6 @@ const rateChart = {
 }
 const qualityChart = { score: { label: '得分', color: '#4f46e5' } }
 const percent = (rate: number) => Math.round(rate * 100)
-const scoreText = (score: number | null) => score === null ? '—' : score + ' / 25'
 
 type View = 'heatmap' | 'signals' | 'quality' | 'audit'
 type Action = { nodeId: string; pageId?: string }
@@ -43,7 +45,7 @@ interface WorkbenchProps {
   onPublished: (projectId: string, result: PublishLessonResponse) => void
 }
 
-function Publication({ reviewed }: { reviewed: boolean }) {
+function Publication({ reviewed, pending }: { reviewed: boolean; pending?: boolean }) {
   return (
     <Badge
       variant="outline"
@@ -51,7 +53,7 @@ function Publication({ reviewed }: { reviewed: boolean }) {
         ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
         : 'border-amber-300 bg-amber-50 text-amber-800'}
     >
-      {reviewed ? '已审核发布' : '待审核'}
+      {reviewed ? '已审核发布' : pending ? '已发布 · 新稿待审' : '待审核'}
     </Badge>
   )
 }
@@ -112,11 +114,15 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
       </TableHeader>
       <TableBody className="block sm:table-row-group">
         {rows.map(row => {
-          const available = generated.has(row.node_id)
+          const available = generated.has(row.node_id) && row.content_status !== 'missing'
           return <TableRow key={row.node_id} className="grid grid-cols-2 gap-x-2 py-1 sm:table-row">
             <TableCell className="col-span-2 min-w-0 whitespace-normal">
               <div className="font-medium wrap-anywhere">{row.title}</div>
-              <Badge variant="outline" className="mt-1">{levelLabels[row.level]}</Badge>
+              <div className="mt-1 flex flex-wrap gap-1">
+                <Badge variant="outline">{levelLabels[row.level]}</Badge>
+                {row.content_status === 'partial' && <Badge variant="outline" className="text-amber-800">{row.practice_only ? '仅补测验' : '正文待补'}</Badge>}
+                {row.practice_pending && <Badge variant="secondary">待组题</Badge>}
+              </div>
             </TableCell>
             <TableCell className="min-w-0"><span className="text-xs text-muted-foreground sm:hidden">探索率</span>
               <Rate label={row.title + '探索率'} rate={row.explored_rate} /></TableCell>
@@ -128,14 +134,15 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
               </div>}
             </TableCell>
             <TableCell><span className="text-xs text-muted-foreground sm:hidden">错题 </span>{row.wrong_count}</TableCell>
-            <TableCell><span className="text-xs text-muted-foreground sm:hidden">质量 </span>{scoreText(row.quality_total)}</TableCell>
-            <TableCell>{available ? <Publication reviewed={row.reviewed_by_teacher} /> :
-              <Badge variant="outline">待生成</Badge>}</TableCell>
+            <TableCell><span className="text-xs text-muted-foreground sm:hidden">质量 </span>
+              {scoreLabel(row.quality_status, row.quality_total)}</TableCell>
+            <TableCell>{available ? <Publication reviewed={row.reviewed_by_teacher} pending={row.has_published_version} /> :
+              <Badge variant="outline">{row.content_status === 'missing' ? '待生成' : '—'}</Badge>}</TableCell>
             <TableCell className="col-span-2 whitespace-normal">
               <div className="flex flex-wrap gap-1">
                 <Button variant="ghost" size="sm" disabled={!available} onClick={() => onInspect(row.node_id)}>质检</Button>
-                <Button variant="ghost" size="sm" disabled={!available || withheld.has(row.node_id) || row.reviewed_by_teacher || busy}
-                  onClick={() => onPublish(row.node_id)}>发布</Button>
+                <Button variant="ghost" size="sm" disabled={!available || row.content_status !== 'ready' || withheld.has(row.node_id) || row.reviewed_by_teacher || busy}
+                  onClick={() => onPublish(row.node_id)}>核对发布</Button>
                 <Button variant="outline" size="sm" disabled={!available} onClick={() => onOpen(row.node_id)}>查看微课</Button>
               </div>
             </TableCell>
@@ -147,24 +154,46 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
   </div>
 }
 
-function Signals({ data, onInspect, onOpen, generated }: {
+function Signals({ data, overview, onInspect, onOpen, generated, firstPending }: {
   data: ProjectAnalytics
-  onInspect: (nodeId: string, pageId: string) => void
+  overview: ReturnType<typeof teacherOverview>
+  firstPending: Map<string, string | undefined>
+  onInspect: (nodeId: string, pageId?: string) => void
   onOpen: OpenLesson
   generated: Set<string>
 }) {
+  const { lessonAlerts, pageAlerts, partial, missing, rows, counts } = overview
+  const statusByNode = new Map(rows.map(row => [row.node_id, row.quality_status]))
   return <div className="grid min-w-0 gap-3 md:grid-cols-2">
     <Card className="min-w-0 py-4"><CardContent className="space-y-3 px-4">
-      <h3 className="font-semibold">AI 微课低质量预警</h3>
-      {!data.low_quality_pages.length && <p className="text-sm text-muted-foreground">暂无预警。</p>}
-      {data.low_quality_pages.map(item => <article key={item.node_id + ':' + item.page_id}
+      <h3 className="font-semibold">{overview.pendingLabel}</h3>
+      {[...partial, ...missing].map(row => <div key={row.node_id}
+        className="flex flex-wrap items-center gap-2 border-t pt-2 text-sm">
+        <span className="min-w-0 flex-1 wrap-anywhere">{row.title}</span>
+        {row.content_status === 'partial' && generated.has(row.node_id)
+          ? <Button variant="outline" size="sm" onClick={() => onOpen(row.node_id, firstPending.get(row.node_id))}>{row.practice_only ? '查看待补测验' : '查看待补内容'}</Button>
+          : <Badge variant="outline">{row.content_status === 'partial' ? '正文待补' : '待生成'}</Badge>}
+      </div>)}
+      <h3 className="font-semibold">五维评分预警</h3>
+      {!pageAlerts.length && !lessonAlerts.length && <p className="text-sm text-muted-foreground">
+        {counts.scored ? '已评分部分暂无预警。' : '暂无完整评分。'}
+      </p>}
+      {lessonAlerts.map(item => <article key={item.node_id} className="space-y-1 border-t pt-2 text-sm wrap-anywhere">
+        <div className="flex flex-wrap items-center gap-2"><strong>{item.node_title}</strong>
+          <Badge variant="outline">{scoreLabel(statusByNode.get(item.node_id), item.quality_total)}</Badge></div>
+        <p className="text-xs text-muted-foreground">整节低分 · 未定位到具体页</p>
+        <p>{item.reason}</p>
+        <Button variant="outline" size="sm" disabled={!generated.has(item.node_id)}
+          onClick={() => onInspect(item.node_id)}>查看整节质检</Button>
+      </article>)}
+      {pageAlerts.map(item => <article key={item.node_id + ':' + item.page_id}
         className="space-y-1 border-t pt-2 text-sm wrap-anywhere">
         <div className="flex flex-wrap items-center gap-2"><strong>{item.node_title}</strong>
-          <Badge variant="outline">{scoreText(item.quality_total)}</Badge></div>
+          <Badge variant="outline">{scoreLabel(statusByNode.get(item.node_id), item.quality_total)}</Badge></div>
         <p className="text-xs text-muted-foreground">薄弱页 {item.page_id}</p>
         <p>{item.reason}</p>
         <Button variant="outline" size="sm" disabled={!generated.has(item.node_id)}
-          onClick={() => onInspect(item.node_id, item.page_id)}>去重写</Button>
+          onClick={() => onInspect(item.node_id, item.page_id)}>定位薄弱页</Button>
       </article>)}
     </CardContent></Card>
     <Card className="min-w-0 py-4"><CardContent className="space-y-3 px-4">
@@ -184,9 +213,92 @@ function Signals({ data, onInspect, onOpen, generated }: {
   </div>
 }
 
-function LessonInspection({ project, node, targetPage, busy, modelConfigured, onRegenerate, onPublish }: {
+type Restore = (version: number, expected: string) => void
+
+function VersionPanel({ projectId, node, onRestore, onPublish, busy, blocked, onReload }: {
+  projectId: string; node: KnowledgeNode; onRestore: Restore; onPublish: (id: string) => void
+  busy: boolean; blocked: boolean; onReload: () => void
+}) {
+  const [report, setReport] = useState<ReleaseHistory>()
+  const [confirm, setConfirm] = useState<number>()
+  const [error, setError] = useState('')
+  const [attempt, retry] = useReducer(n => n + 1, 0)
+  useEffect(() => {
+    const controller = new AbortController()
+    setError('')
+    void api.lessonVersions(projectId, node.id, controller.signal)
+      .then(value => { if (!controller.signal.aborted) setReport(value) })
+      .catch(cause => { if (!controller.signal.aborted) setError(errorText(cause)) })
+    return () => controller.abort()
+  }, [projectId, node.id, attempt])
+  if (error) return <Alert><AlertDescription>{error}<Button size="sm" onClick={retry}>重试</Button></AlertDescription></Alert>
+  if (!report) return <span role="status" className="text-sm">核对发布版本…</span>
+  const latest = report.versions[0]
+  const released = node.lesson?.reviewed_by_teacher
+  const stale = node.lesson?.delivery_key !== report.revision
+  return <Card><CardContent className="space-y-2 text-sm">
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge variant="outline">{latest ? '学生版 v' + latest.version : '尚未发布'}</Badge>
+      {latest && <span>{latest.page_count} 页 · {latest.question_count ? latest.question_count + ' 题' : '仅正文'}</span>}
+      {stale ? <Button size="sm" variant="outline" onClick={onReload}>内容有更新，载入最新稿</Button>
+        : !released && <Button size="sm" disabled={blocked || busy} onClick={() => onPublish(node.id)}>
+          {report.scope === 'body' ? '仅发布正文' : '发布正文与 ' + report.question_count + ' 题'}
+        </Button>}
+    </div>
+    {!released && latest && <div className="flex flex-wrap items-center gap-1.5">
+      <span>待审修改</span>
+      {report.goal_changed && <Badge variant="secondary">目标调整</Badge>}
+      {report.order_changed && <Badge variant="secondary">页面顺序</Badge>}
+      {report.pages.map(p => <Collapsible key={p.page_id} className="w-full">
+        <CollapsibleTrigger asChild>
+          <Button size="sm" variant="link" className="h-auto max-w-full whitespace-normal px-0 text-left">
+            {({ added: '新增', removed: '移除', changed: '改写' })[p.change]} · {p.title} · 对照正文
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="grid max-h-72 gap-3 overflow-y-auto sm:grid-cols-2">
+          {[p.before, p.after].map((text, i) => <div key={i} className="min-w-0">
+            <strong>{i ? '待审稿' : '学生版'}</strong>
+            <LessonText className="mt-1 wrap-anywhere text-muted-foreground" text={text ?? '此版无本页'} />
+          </div>)}
+        </CollapsibleContent>
+      </Collapsible>)}
+      {report.questions_changed && <Badge variant="secondary">练习变更</Badge>}
+    </div>}
+    {!!report.question_count && <Collapsible>
+      <CollapsibleTrigger asChild><Button variant="link" size="sm" className="px-0">核对题目与反馈 · {report.question_count} 题</Button></CollapsibleTrigger>
+      <CollapsibleContent className="max-h-64 space-y-2 overflow-y-auto">
+        {report.practice.map((group, i) => group.map((q, j) => <div key={i + '-' + j} className="space-y-1 text-sm">
+          <strong>{i + 1}.{j + 1} {q.question}</strong>
+          {q.options.map((o, k) => <p key={k}>{k === q.answer_index ? '✓ ' : '· '}{o}
+            {q.feedback?.[k] && <span className="text-muted-foreground"> · {q.feedback[k]}</span>}</p>)}
+          <p>{q.explanation}</p>
+        </div>))}
+      </CollapsibleContent>
+    </Collapsible>}
+    {latest && <Collapsible>
+      <CollapsibleTrigger asChild><Button variant="outline" size="sm">发布记录 · {report.versions.length}</Button></CollapsibleTrigger>
+      <CollapsibleContent className="mt-2 max-h-56 space-y-2 overflow-y-auto">
+        {report.versions.map((v, i) => <div key={v.version} className="flex flex-wrap items-center gap-2">
+          <span>v{v.version} · {v.page_count} 页 · {v.question_count} 题 · {v.actor}
+            {v.published_at && ' · ' + new Date(v.published_at).toLocaleString('zh-CN')}
+            {v.restored_from && ' · 恢复自 v' + v.restored_from}</span>
+          {i > 0 && released && !stale && (confirm === v.version ? <>
+            <Button size="sm" disabled={busy} onClick={() => onRestore(v.version, report.revision)}>确认恢复并发布新版</Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirm(undefined)}>取消</Button>
+          </> : <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(v.version)}>恢复此版</Button>)}
+        </div>)}
+      </CollapsibleContent>
+    </Collapsible>}
+  </CardContent></Card>
+}
+
+function LessonInspection({ project, node, targetPage, busy, modelConfigured, onRegenerate, onPublish, summary, refresh, onRestore, onReload }: {
+  onRestore: Restore
+  onReload: () => void
   project: Project
   node: KnowledgeNode & { lesson: NonNullable<KnowledgeNode['lesson']> }
+  summary?: NodeHeatmapItem
+  refresh: () => void
   targetPage?: string
   busy: Action | null
   modelConfigured: boolean
@@ -211,6 +323,7 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
         setResponse(next)
         reads += 1
         if (next.quality === null && next.source === 'scripted' && next.status === 'ready'
+          && (!next.content_status || next.content_status === 'ready')
           && modelConfigured && reads < 10) timer = window.setTimeout(() => void fetchQuality(), 2500)
         else setPolling(false)
       } catch (cause) {
@@ -226,11 +339,20 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
     }
   }, [projectId, nodeId, modelConfigured])
 
+  // Opening a scripted lesson can complete an asynchronous score after analytics loaded.
+  useEffect(() => {
+    if (response?.quality_status && summary?.quality_status &&
+      (response.quality_status !== summary.quality_status || (response.quality?.total ?? null) !== summary.quality_total)) {
+      refresh()
+    }
+  }, [response, summary?.quality_status, summary?.quality_total, refresh])
+
   useEffect(() => {
     if (targetPage) selectedPage.current?.scrollIntoView({ block: 'nearest' })
   }, [targetPage])
 
-  const quality = response?.quality
+  const quality = response?.quality_status === 'stale' ? null : response?.quality
+  const partial = needsSupplement(lesson) || response?.content_status === 'partial'
   const flags = response?.review_flags ?? lesson.review_flags ?? []
   const withheld = lesson.generation_stats?.withheld_pages ?? 0
   const scoreData = quality ? (Object.keys(dimensions) as QualityDimension[]).map(key => ({
@@ -239,20 +361,22 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
 
   return <div className="min-w-0 space-y-4">
     <div className="flex flex-wrap items-center gap-2">
-      <Publication reviewed={Boolean(lesson.reviewed_by_teacher)} />
+      <Publication reviewed={Boolean(lesson.reviewed_by_teacher)} pending={summary?.has_published_version} />
       {lesson.published_at && lesson.reviewed_by_teacher && <time dateTime={lesson.published_at}
         className="text-xs text-muted-foreground">发布于 {new Date(lesson.published_at).toLocaleString('zh-CN')}</time>}
-      {!withheld && lesson.publication_issue && <Badge variant="outline">待完善</Badge>}
+      {!withheld && partial && <Badge variant="outline">{lesson.practice_only ? '仅补测验' : '正文待补'}</Badge>}
       {withheld > 0 && <Badge variant="outline">{withheld} 页推理待核对</Badge>}
-      <Button size="sm" disabled={Boolean(lesson.publication_issue) || withheld > 0 || Boolean(busy) || Boolean(lesson.reviewed_by_teacher)} onClick={() => onPublish(nodeId)}>
-        {busy?.nodeId === nodeId && !busy.pageId ? '发布中…' : '审核发布'}
-      </Button>
+      {lesson.practice_pending && <Badge variant="secondary">待组题</Badge>}
     </div>
+    <VersionPanel projectId={projectId} node={node} busy={Boolean(busy)} blocked={partial} onRestore={onRestore}
+      onPublish={onPublish} onReload={onReload} />
     <section aria-label="五维质量评分" className="space-y-2">
-      <h3 className="font-semibold">五维质量评分 {quality && <Badge variant="outline">{scoreText(quality.total)}</Badge>}</h3>
+      <h3 className="font-semibold">五维质量评分 {response && <Badge variant="outline">
+        {scoreLabel(response.quality_status, quality?.total ?? null)}
+      </Badge>}</h3>
       {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>
         : !quality ? <p role="status" className="text-sm text-muted-foreground">
-            {polling ? '正在计算五维评分…' : '评分暂未就绪。'}
+            {polling ? '正在获取五维评分…' : lesson.practice_only ? '请先补全测验。' : partial ? '请先补全正文。' : '暂无可用的五维评分。'}
           </p> : <>
             <ChartContainer config={qualityChart} className="h-48 w-full min-w-0" aria-label="五维得分对比">
               <BarChart layout="vertical" data={scoreData} margin={{ right: 12 }} accessibilityLayer>
@@ -288,12 +412,13 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
             <p className="text-xs text-muted-foreground wrap-anywhere">{page.id}</p>
             {quality?.weak_pages.includes(page.id) && <Badge variant="outline">薄弱页</Badge>}
           </div>
-          <Button size="sm" variant="outline"
-            disabled={project.format !== 'custom' || !modelConfigured || Boolean(busy) || page.placeholder || page.degraded}
-            title={page.placeholder || page.degraded ? '请先在微课中重新生成完整版' : undefined}
+          {page.placeholder || page.degraded ? <Badge variant="outline" className="text-amber-800">
+            {page.placeholder ? '占位页待补' : '简化页待补'}
+          </Badge> : <Button size="sm" variant="outline"
+            disabled={project.format !== 'custom' || !modelConfigured || Boolean(busy)}
             onClick={() => onRegenerate(nodeId, page.id)}>
             {busy?.nodeId === nodeId && busy.pageId === page.id ? '重写中…' : '单页重写'}
-          </Button>
+          </Button>}
         </li>)}
       </ul>
       {project.format === 'custom' && !modelConfigured && <p className="text-xs text-muted-foreground">重写需要先配置模型。</p>}
@@ -306,6 +431,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
   const [selection, setSelection] = useState<Action | null>(null)
   const [analytics, setAnalytics] = useState<ProjectAnalytics | null>(null)
   const [revision, setRevision] = useState(0)
+  const [analysisRevision, refresh] = useReducer((version: number) => version + 1, 0)
   const [analyticsError, setAnalyticsError] = useState('')
   const [mutationError, setMutationError] = useState('')
   const [notice, setNotice] = useState('')
@@ -313,49 +439,68 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
   const inFlight = useRef(false)
   const { id: projectId } = project
 
-  const lessons = project.regions.flatMap(region => region.nodes).filter(
+  const nodes = project.regions.flatMap(region => region.nodes)
+  const lessons = nodes.filter(
     (node): node is KnowledgeNode & { lesson: NonNullable<KnowledgeNode['lesson']> } => Boolean(node.lesson),
   )
   const generated = new Set(lessons.map(node => node.id))
-  const withheld = new Set(lessons.filter(node => node.lesson.publication_issue || node.lesson.generation_stats?.withheld_pages).map(node => node.id))
+  const firstPending = new Map(lessons.map(node => [
+    node.id, node.lesson.pages.find(page => page.placeholder || page.degraded)?.id,
+  ]))
+  const withheld = new Set(lessons.filter(node => needsSupplement(node.lesson)).map(node => node.id))
   const selected = lessons.find(node => node.id === selection?.nodeId) ?? lessons[0]
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setAnalytics(null)
+      setAnalyticsError('')
+      return
+    }
     const controller = new AbortController()
     void api.projectAnalytics(projectId, controller.signal).then(next => {
       if (controller.signal.aborted) return
       setAnalytics(next)
       setAnalyticsError('')
     }).catch(cause => {
-      if (!controller.signal.aborted) setAnalyticsError(errorText(cause))
+      if (!controller.signal.aborted) {
+        setAnalytics(null)
+        setAnalyticsError(errorText(cause))
+      }
     })
     return () => controller.abort()
-  }, [open, projectId, revision])
+  }, [open, projectId, revision, analysisRevision])
 
   function inspect(nodeId: string, pageId?: string) {
     setSelection({ nodeId, pageId })
     setTab('quality')
   }
 
-  async function mutate(nodeId: string, pageId?: string) {
+  async function mutate(nodeId: string, pageId?: string, restore?: {version: number; expected: string} | 'refresh') {
     if (inFlight.current) return
     inFlight.current = true
     setBusy({ nodeId, pageId })
     setMutationError('')
     setNotice('')
     try {
-      if (pageId) {
+      if (restore) {
+        const updated = restore === 'refresh' ? await api.project(projectId)
+          : await api.restoreLesson(projectId, nodeId, restore.version, restore.expected)
+        onLessonUpdated(updated, nodeId)
+        setNotice(restore === 'refresh' ? '已载入最新稿。' : '已恢复并发布新版本，历史答卷已保留。')
+      } else if (pageId) {
         const updated = await api.regenerateLessonPage(projectId, nodeId, pageId)
         onLessonUpdated(updated, nodeId)
         setNotice('本页已重写。')
       } else {
-        const published = await api.publishLesson(projectId, nodeId)
+        const expected = lessons.find(n => n.id === nodeId)?.lesson.delivery_key
+        if (!expected) throw new Error('请先载入最新稿。')
+        const published = await api.publishLesson(projectId, nodeId, expected)
         onPublished(projectId, published)
         setAnalytics(current => current && {
           ...current,
           node_heatmap: current.node_heatmap.map(row => row.node_id === nodeId ? {
             ...row, reviewed_by_teacher: published.reviewed_by_teacher, published_at: published.published_at,
+            has_published_version: undefined,
           } : row),
         })
         setNotice('微课已审核发布。')
@@ -363,23 +508,26 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
       setRevision(current => current + 1)
     } catch (cause) {
       setMutationError(errorText(cause))
+      setRevision(current => current + 1)
     } finally {
       inFlight.current = false
       setBusy(null)
     }
   }
 
-  const rows = analytics?.node_heatmap ?? []
+  const overview = analytics && teacherOverview(analytics, nodes)
+  const rows = overview?.rows ?? []
+  const releasedCount = rows.filter(row => row.reviewed_by_teacher || row.has_published_version).length
+  const draftCount = rows.filter(row => row.has_published_version && !row.reviewed_by_teacher).length
   const avgExplored = rows.length ? rows.reduce((sum, row) => sum + row.explored_rate, 0) / rows.length : 0
   const avgMastered = rows.length ? rows.reduce((sum, row) => sum + row.mastered_rate, 0) / rows.length : 0
-  const alertCount = analytics?.low_quality_pages.length ?? 0
 
   return <Sheet open={open} onOpenChange={onOpenChange}>
     <SheetContent aria-describedby={undefined} className="terra-sanctum w-full min-w-0 gap-0 overflow-hidden border-l border-slate-200/80 sm:max-w-4xl">
       <SheetHeader className="shrink-0 border-b bg-white/90 py-3.5 pr-12 backdrop-blur-sm">
-        <SheetTitle className="flex items-center gap-2 text-slate-900">
-          <span>教师教研工作台</span>
-          <Badge variant="outline" className="border-indigo-200 bg-indigo-50 text-xs font-normal text-indigo-800">
+        <SheetTitle className="flex min-w-0 flex-col items-start gap-1 text-slate-900 sm:flex-row sm:items-center sm:gap-2">
+          <span className="shrink-0 whitespace-nowrap">教师教研工作台</span>
+          <Badge variant="outline" className="min-w-0 max-w-full whitespace-normal wrap-anywhere border-indigo-200 bg-indigo-50 text-xs font-normal text-indigo-800">
             {project.title}
           </Badge>
         </SheetTitle>
@@ -387,23 +535,30 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
       {open && <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3 sm:p-5">
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           {[
-            { label: '班级参与人数', value: analytics?.learner_count, sub: `已发布 ${rows.filter(r => r.reviewed_by_teacher).length} 节`, accent: 'border-l-indigo-600' },
+            { label: '班级参与人数', value: analytics?.learner_count, sub: analytics ? `已发布 ${releasedCount} 节 · 新稿待审 ${draftCount} 节` : '—', accent: 'border-l-indigo-600' },
             { label: '全班平均探索率', value: percent(avgExplored) + '%', sub: `共 ${rows.length} 个知识节点`, accent: 'border-l-blue-600' },
             { label: '全班平均掌握率', value: percent(avgMastered) + '%', sub: '含测验通过统计', accent: 'border-l-emerald-600' },
-            { label: '低质量预警页', value: alertCount, sub: alertCount > 0 ? '建议优先单页重写' : '质量达标', accent: 'border-l-amber-500' },
+            { label: '五维已评分', value: overview && rows.length ? overview.counts.scored + '/' + rows.length : '—',
+              sub: overview?.pendingLabel, accent: 'border-l-amber-500' },
           ].map(kpi => (
             <Card key={kpi.label} className={`min-w-0 gap-1 border-slate-200/80 border-l-4 bg-white px-3 py-2.5 shadow-xs ${kpi.accent}`}>
               <p className="text-xs font-medium text-muted-foreground wrap-anywhere">{kpi.label}</p>
               <p className="text-xl font-bold tracking-tight text-slate-900 tabular-nums">{analytics ? kpi.value : '—'}</p>
-              <p className="text-[11px] text-muted-foreground">{kpi.sub}</p>
+              <p className="text-[11px] text-muted-foreground">{analytics ? kpi.sub : analyticsError ? '数据不可用' : '加载中…'}</p>
             </Card>
           ))}
         </div>
+        {overview && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>未评分 {overview.counts.unscored} 节 · 评分过期 {overview.counts.stale} 节 · 评分不完整 {overview.counts.incomplete} 节</span>
+          <Button variant="outline" size="sm" className="sm:ml-auto" onClick={() => setTab('signals')}>
+            整节预警 {overview.lessonAlerts.length} 节 · 薄弱页 {overview.pageAlerts.length} 页
+          </Button>
+        </div>}
         {analytics?.learner_count === 0 && <p className="text-xs text-muted-foreground">
           暂无班级数据，可导入演示班级数据或等待学生作答。
         </p>}
         {analyticsError && <Alert variant="destructive"><AlertDescription>
-          {analyticsError} <Button size="sm" variant="outline" onClick={() => setRevision(current => current + 1)}>刷新分析</Button>
+          {analyticsError} <Button size="sm" variant="outline" onClick={refresh}>刷新分析</Button>
         </AlertDescription></Alert>}
         {mutationError && <Alert variant="destructive"><AlertDescription>{mutationError}</AlertDescription></Alert>}
         {notice && <p role="status" className="text-sm">{notice}</p>}
@@ -421,11 +576,11 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
           </TabsContent>}
           <TabsContent value="heatmap" className="min-w-0">
             {analytics ? <Heatmap rows={rows} generated={generated} withheld={withheld} busy={Boolean(busy)} onInspect={inspect}
-              onPublish={nodeId => void mutate(nodeId)} onOpen={onOpenLesson} />
+              onPublish={inspect} onOpen={onOpenLesson} />
               : !analyticsError && <p role="status" className="text-sm text-muted-foreground">正在加载班级学情…</p>}
           </TabsContent>
           <TabsContent value="signals" className="min-w-0">
-            {analytics ? <Signals data={analytics} generated={generated} onInspect={inspect} onOpen={onOpenLesson} />
+            {analytics && overview ? <Signals data={analytics} overview={overview} generated={generated} firstPending={firstPending} onInspect={inspect} onOpen={onOpenLesson} />
               : !analyticsError && <p role="status" className="text-sm text-muted-foreground">正在加载预警和错因…</p>}
           </TabsContent>
           <TabsContent value="quality" className="min-w-0 space-y-3">
@@ -438,8 +593,11 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
                 </SelectContent>
               </Select>
               <LessonInspection key={selected.id + ':' + revision} project={project} node={selected}
+                summary={analytics?.node_heatmap.find(row => row.node_id === selected.id)} refresh={refresh}
                 targetPage={selection?.nodeId === selected.id ? selection.pageId : undefined} busy={busy}
                 modelConfigured={modelConfigured} onRegenerate={(nodeId, pageId) => void mutate(nodeId, pageId)}
+                onRestore={(version, expected) => void mutate(selected.id, undefined, { version, expected })}
+                onReload={() => void mutate(selected.id, undefined, 'refresh')}
                 onPublish={nodeId => void mutate(nodeId)} />
             </> : <p className="text-sm text-muted-foreground">暂无可质检的微课。</p>}
           </TabsContent>

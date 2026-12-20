@@ -1,3 +1,4 @@
+import { useReadingState } from '@/components/ReadingMemory'
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -17,7 +18,7 @@ interface StepControlsProps {
 export function StepControls({ step, length, onChange, nextDisabled, lastReachable, onReset, playback }: StepControlsProps) {
   const root = useRef<HTMLDivElement>(null)
   const [playing, setPlaying] = useState(false)
-  const [speed, setSpeed] = useState(1)
+  const [speed, setSpeed] = useReadingState('StepControls.speed', 1)
   const stop = nextDisabled || step >= (lastReachable ?? length - 1)
   const advance = useRef(onChange)
   useEffect(() => { advance.current = onChange }, [onChange])

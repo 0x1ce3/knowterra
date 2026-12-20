@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useReadingState } from '@/components/ReadingMemory'
 import { Check, CircleHelp, RotateCcw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
@@ -7,13 +7,29 @@ import { cn } from '@/lib/utils'
 import type { Prediction } from '@/lib/api'
 import { LessonText } from './LessonText'
 
-export function PredictionPrompt({ prediction, answer, onAnswer }: {
+type PredictionProps = {
   prediction: Prediction
   answer: number | null
   onAnswer: (option: number) => void
-}) {
+}
+
+export function PredictionPrompt(props: PredictionProps) {
+  return <PredictionStep key={JSON.stringify(props.prediction)} {...props} />
+}
+
+function PredictionStep({ prediction, answer, onAnswer }: PredictionProps) {
+  // Keep the surrounding walkthrough paused until correction or explicit reveal.
+  const [miss, setMiss] = useReadingState<number | null>('PredictionPrompt.miss', null)
   const answered = answer !== null
   const correct = answer === prediction.answer_index
+  function choose(index: number) {
+    if (index === prediction.answer_index || answered) {
+      setMiss(null)
+      onAnswer(index)
+    } else {
+      setMiss(index)
+    }
+  }
   return (
     <Card className="min-w-0 gap-3 rounded-xl border-amber-200/80 bg-amber-50/45 p-4 text-sm text-foreground shadow-none sm:p-5"
       aria-label="先猜一猜">
@@ -24,13 +40,13 @@ export function PredictionPrompt({ prediction, answer, onAnswer }: {
       <div className="grid min-w-0 gap-2" role="group" aria-label="预测选项">
         {prediction.options.map((option, index) => {
           const solution = answered && index === prediction.answer_index
-          const selected = answer === index
+          const selected = (answer ?? miss) === index
           return (
             <Button key={index} variant="outline" aria-pressed={selected}
               className={cn('h-auto min-w-0 justify-start gap-3 whitespace-normal border-amber-200 bg-card px-3 py-2 text-start shadow-none hover:border-amber-500 hover:bg-amber-50',
                 selected && !solution && 'border-amber-600 bg-amber-100 text-amber-950',
                 solution && 'border-emerald-600 bg-emerald-50 text-emerald-950 hover:border-emerald-600 hover:bg-emerald-50')}
-              onClick={() => onAnswer(index)}>
+              onClick={() => choose(index)}>
               <Badge aria-hidden="true" variant="outline" className="size-6 shrink-0 rounded-md bg-card p-0">
                 {String.fromCharCode(65 + index)}
               </Badge>
@@ -40,6 +56,16 @@ export function PredictionPrompt({ prediction, answer, onAnswer }: {
           )
         })}
       </div>
+      {!answered && miss !== null && <div className="space-y-2">
+        <div role="status" className="leading-6">
+          <LessonText text={prediction.hints?.[miss] ??
+            '先核对选项 ' + String.fromCharCode(65 + miss) + '。把「' + prediction.options[miss] + '」代回题目，哪一步最先对不上？'} />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" type="button" onClick={() => setMiss(null)}>再试一次</Button>
+          <Button size="sm" type="button" variant="outline" onClick={() => { setMiss(null); onAnswer(miss) }}>查看完整解析</Button>
+        </div>
+      </div>}
       {answered && <div role="status" className={cn('space-y-1 rounded-lg border px-3 py-2.5',
         correct ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-100/70 text-amber-950')}>
         <strong className="flex items-center gap-2">
@@ -53,7 +79,7 @@ export function PredictionPrompt({ prediction, answer, onAnswer }: {
 }
 
 export function PredictionExercise({ prediction, onAnswered }: { prediction: Prediction; onAnswered?: () => void }) {
-  const [answer, setAnswer] = useState<number | null>(null)
+  const [answer, setAnswer] = useReadingState<number | null>('PredictionPrompt.answer', null)
   return <PredictionPrompt prediction={prediction} answer={answer} onAnswer={option => {
     setAnswer(option)
     onAnswered?.()

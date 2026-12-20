@@ -63,15 +63,25 @@ export type MapScope = {
   targets: string[]
 }
 
+export type CourseIndex = {
+  ids: string[]
+  scopes: Map<string, MapScope>
+  paths: Map<string, ExplorationMap[]>
+  /** Teachable nodes present in the course data but absent from the spatial map. */
+  unassigned: string[]
+}
+
 // Index real map paths once, including pure spatial groups. Only visible
 // learning destinations form the denominator. An edge never creates a lesson.
-export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]) {
+export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]): CourseIndex {
   const entries=new Map(nodes.map(n=>[n.id,n]))
   const scopes=new Map<string,MapScope>()
   const paths=new Map<string,ExplorationMap[]>()
+  const mapped=new Set<string>()
   function visit(map:ExplorationMap, parents:ExplorationMap[]):MapScope {
     const path=[...parents,map]
     const direct=[...new Set(map.node_ids.filter(id=>entries.has(id)))]
+    direct.forEach(id => mapped.add(id))
     const children=map.children.map(child=>visit(child,path))
     const ids=[...new Set([...direct,...children.flatMap(c=>c.ids)])]
     const parentsHere=new Set(ids.map(id=>entries.get(id)?.parent_id))
@@ -99,7 +109,15 @@ export function courseIndex(root:ExplorationMap, nodes:AtlasNode[]) {
     const position=new Map(nodes.map((n,i)=>[n.id,i]))
     ids.sort((a,b)=>position.get(a)!-position.get(b)!)
   }
-  return {ids,scopes,paths}
+  // The map is a spatial view, so an extraction or a hand-edited map can omit a
+  // teachable node without making that lesson unreachable from the product. Keep
+  // this list explicit. Consumers can expose a deterministic fallback entry and
+  // the audit can distinguish "not placed" from "not extracted".
+  const unassigned = nodes
+    .filter(isTeachingTarget)
+    .map(node => node.id)
+    .filter(id => !mapped.has(id))
+  return {ids,scopes,paths,unassigned}
 }
 
 type Progress=Record<string,NodeProgress|undefined>

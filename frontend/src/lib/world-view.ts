@@ -969,6 +969,8 @@ export function createWorld(
   function tick(now: number) {
     raf = 0
     if (disposed) return
+    // Closing the last dialog calls changed() and flushes any accumulated updates.
+    if (dialogOpen && host.dataset.phase === 'ready') return
     advance(now)
     const liveWorld =
       outer && !reduce.matches && !document.hidden && !dialogOpen && query.get('weather') !== 'off'

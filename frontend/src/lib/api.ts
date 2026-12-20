@@ -1,4 +1,6 @@
+import { accountRequest } from './identity.ts'
 import type { TraversalPhase } from './binary-traversal'
+import type { InteractionBlock } from './interaction'
 import { staticApi } from './static-api'
 export type MaterialFormat = 'example' | 'pdf' | 'pptx'
 export type ProjectFormat = 'example' | 'custom'
@@ -54,6 +56,7 @@ export interface NodeProgress {
 }
 
 export interface Prediction {
+  hints?: (string | null)[]
   question: string
   options: string[]
   answer_index: number
@@ -71,13 +74,15 @@ export interface LabFrame {
   checkpoint: Prediction | null
 }
 
-export interface LabBlock {
+export interface LegacyLabBlock {
   type: 'lab'
   title: string
   view: 'chain-insert' | 'bfs'
   directed: boolean
   frames: LabFrame[]
 }
+
+export type LabBlock = LegacyLabBlock | InteractionBlock
 
 export type Block =
   | LabBlock
@@ -96,6 +101,15 @@ export type Block =
 export interface SourceRef {
   material_id: string
   page: number
+}
+
+export interface SourceCorrection extends SourceRef {
+  line: number
+  quote: string
+  before: string
+  after: string
+  standalone: boolean
+  status: 'review'
 }
 
 export interface LessonImage {
@@ -117,6 +131,8 @@ export type NodeLevel = 'domain' | 'chapter' | 'section' | 'leaf'
 
 export interface LessonPage {
   id: string
+  continuation_of?: string | null
+  reading_role?: 'core' | 'support' | 'extension'
   title: string
   introduction: string
   stage?: 'why' | 'what' | 'how' | 'interact' | 'warning' | null
@@ -147,9 +163,22 @@ export interface PracticeFeedback {
 }
 
 interface PracticeSet {
-  draft_key?: string
+  legacy_draft_key?: string
+  draft_key: string
   questions: Array<{ question: string; options: string[]; review_page: string; skill?: string }>
   result: PracticeFeedback[] | null
+}
+
+export type SubmissionKey = { draft_key: string; submission_id: string }
+
+export interface SubmissionRecord {
+  published_at?: string | null
+  submission_id: string | null
+  set_index: number | null
+  draft_key: string | null
+  submitted_at: string | null
+  questions: Array<{ question: string; options: string[] }> | null
+  result: Array<{ selected_option: number; correct: boolean; answer_index?: number; explanation?: string; hint?: string }>
 }
 
 export interface KnowledgeNode {
@@ -162,7 +191,7 @@ export interface KnowledgeNode {
   source_pages: number[]
   source_refs: SourceRef[]
   blocks: Block[]
-  quiz: { question: string; options: string[] } | null
+  quiz: { question: string; options: string[]; draft_key?: string } | null
   level?: NodeLevel
   parent_id?: string | null
   weak_count?: number
@@ -172,12 +201,14 @@ export interface KnowledgeNode {
     generation_stats?: { withheld_pages?: number }
     publication_issue?: string | null
     practice_pending?: boolean
+    practice_only?: boolean
     goal?: string | null
     status?: LessonStatus
     source?: LessonSource
     review_flags?: string[]
     reviewed_by_teacher?: boolean
     published_at?: string | null
+    delivery_key?: string
   } | null
   can_generate_lab?: boolean
 }
@@ -202,7 +233,15 @@ export type LessonSource = 'scripted' | 'legacy' | 'builtin'
 export type QualityDimension = 'restate' | 'exemplify' | 'distinguish' | 'predict' | 'transfer'
 export type ReadingPageContext = Pick<LessonPage, 'id' | 'claim' | 'title'>
 
+export type ContentStatus = 'ready' | 'partial' | 'missing'
+export type QualityStatus = 'unscored' | 'stale' | 'incomplete' | 'scored'
+
 export interface NodeHeatmapItem {
+  has_published_version?: boolean
+  content_status?: ContentStatus
+  quality_status?: QualityStatus
+  practice_pending?: boolean
+  practice_only?: boolean
   first_pass_count?: number
   corrected_count?: number
   transfer_count?: number
@@ -222,12 +261,15 @@ export interface NodeHeatmapItem {
   quality_total: number | null
 }
 
-export interface LowQualityPage {
+export interface LowQualityLesson {
   node_id: string
   node_title: string
-  page_id: string
   quality_total: number | null
   reason: string
+}
+
+export interface LowQualityPage extends LowQualityLesson {
+  page_id: string
 }
 
 export interface TopMisconception {
@@ -241,6 +283,16 @@ export interface TopMisconception {
 export interface KnowledgeAudit {
   pages: number
   referenced_pages: number
+  page_counts?: Partial<Record<'mapped' | 'archive' | 'overview' | 'unassigned' | 'correction_pending', number>>
+  page_ledger?: Array<SourceRef & {
+    printed_number: number | null
+    text_group: number[]
+    status: 'mapped' | 'archive' | 'overview' | 'unassigned' | 'correction_pending'
+    corrections?: SourceCorrection[]
+    node_ids: string[]
+    review_nodes: string[]
+    media_pending: boolean
+  }>
   items: Array<SourceRef & {
     status: string; kind: string; reason: string; text: string; node_ids: string[]
     alias?: string; line?: number | null; lesson_status?: string; context_ids?: string[]; inference?: string
@@ -256,6 +308,7 @@ export interface ProjectAnalytics {
   learner_count: number
   node_heatmap: NodeHeatmapItem[]
   low_quality_pages: LowQualityPage[]
+  low_quality_lessons?: LowQualityLesson[]
   top_misconceptions: TopMisconception[]
 }
 
@@ -269,12 +322,15 @@ export type LessonQuality = Record<QualityDimension, number | null> & {
 
 export interface LessonQualityResponse {
   status: LessonStatus
+  content_status?: ContentStatus
+  quality_status?: QualityStatus
   source: LessonSource
   quality: LessonQuality | null
   review_flags: string[]
 }
 
 export interface PublishLessonResponse {
+  delivery_key?: string
   node_id: string
   reviewed_by_teacher: boolean
   published_at: string
@@ -374,6 +430,7 @@ export interface Project {
     by_node?: Record<string, ExplorationMetrics>
   }
   cross_links?: CrossLink[]
+  source_corrections?: SourceCorrection[]
   source_coverage?: { total: number; unmapped: SourceRef[] }
   regions: Region[]
   edges: Array<{ source: string; target: string; label: string; relation?: string | null }>
@@ -382,6 +439,7 @@ export interface Project {
 }
 
 export interface LessonJob {
+  awaiting_review?: boolean
   state: 'idle' | 'queued' | 'running' | 'ready' | 'failed'
   error: string | null
   retrying?: boolean
@@ -467,7 +525,7 @@ export type ProjectStreamEvent =
   | { stage: 'error'; detail: string }
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(message: string, readonly status?: number, readonly code?: string) {
     super(message)
   }
 }
@@ -475,7 +533,7 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`/api${path}`, init)
+    response = await accountRequest(`/api${path}`, init)
   } catch {
     throw new ApiError('无法连接本地服务，请检查后端是否已启动。')
   }
@@ -484,6 +542,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(
       typeof data?.detail === 'string' ? data.detail : '本地服务暂时无法处理请求，请重试。',
       response.ok ? undefined : response.status,
+      typeof data?.code === 'string' ? data.code : undefined,
     )
   }
   return data as T
@@ -526,6 +585,19 @@ function jobFromApi(job: ApiLessonJob): LessonJob {
   return { ...job, project: job.project && projectFromApi(job.project) }
 }
 
+export interface ReleaseHistory {
+  revision: string
+  scope: 'body' | 'full'
+  question_count: number
+  questions_changed: boolean
+  goal_changed: boolean
+  order_changed: boolean
+  pages: {page_id: string; title: string; change: 'added'|'removed'|'changed'; before: string | null; after: string | null}[]
+  practice: {question: string; options: string[]; answer_index: number; explanation: string; feedback?: string[]}[][]
+  versions: {version: number; actor: string; published_at: string | null; restored_from: number | null
+    page_count: number; question_count: number; scope: 'body'|'full'}[]
+}
+
 export const isStaticPreview = (
   import.meta.env.VITE_STATIC_PREVIEW === '1' || import.meta.env.VITE_STATIC_PREVIEW === 'true'
 )
@@ -539,8 +611,12 @@ const httpApi = {
     request<LessonQualityResponse>(`/projects/${projectId}/nodes/${nodeId}/lesson-quality`, { signal }),
   regenerateLessonPage: (projectId: string, nodeId: string, pageId: string) =>
     post<ApiProject>(`/projects/${projectId}/nodes/${nodeId}/lesson/pages/${pageId}/regenerate`).then(projectFromApi),
-  publishLesson: (projectId: string, nodeId: string) =>
-    post<PublishLessonResponse>(`/projects/${projectId}/nodes/${nodeId}/lesson/publish`),
+  publishLesson: (projectId: string, nodeId: string, expected?: string) =>
+    post<PublishLessonResponse>(`/projects/${projectId}/nodes/${nodeId}/lesson/publish${expected ? '?expected=' + expected : ''}`),
+  lessonVersions: (projectId: string, nodeId: string, signal?: AbortSignal) =>
+    request<ReleaseHistory>(`/projects/${projectId}/nodes/${nodeId}/lesson/versions`, { signal }),
+  restoreLesson: (projectId: string, nodeId: string, version: number, expected: string) =>
+    post<ApiProject>(`/projects/${projectId}/nodes/${nodeId}/lesson/versions/${version}/rollback?expected=${expected}`).then(projectFromApi),
   orchestrateChapter: (projectId: string, chapterId: string, signal?: AbortSignal) =>
     post<ChapterOrchestration>(`/projects/${projectId}/chapters/${chapterId}/orchestrate`, undefined, signal),
   chapterOrchestrateStatus: (projectId: string, chapterId: string, signal?: AbortSignal) =>
@@ -566,10 +642,12 @@ const httpApi = {
     ),
   practice: (projectId: string, nodeId: string, set: number) =>
     request<PracticeSet>(`/projects/${projectId}/nodes/${nodeId}/practice/${set}`),
-  submitPractice: (projectId: string, nodeId: string, set: number, options: number[], visitedPages: string[]) =>
+  submitPractice: (projectId: string, nodeId: string, set: number, options: number[], submission: SubmissionKey & { visited_pages: string[] }) =>
     post<{ result: PracticeFeedback[]; progress: NodeProgress }>(
-      `/projects/${projectId}/nodes/${nodeId}/practice/${set}`, { options, visited_pages: visitedPages },
+      `/projects/${projectId}/nodes/${nodeId}/practice/${set}`, { options, ...submission },
     ),
+  submissionHistory: (projectId: string, nodeId: string, signal: AbortSignal) =>
+    request<{ submissions: SubmissionRecord[] }>(`/projects/${projectId}/nodes/${nodeId}/submission-history`, { signal }),
   status: () => request<ServiceStatus>('/status'),
   projects: () => request<ProjectSummary[]>('/projects'),
   project: (id: string, signal?: AbortSignal) => request<ApiProject>(`/projects/${id}`, { signal }).then(projectFromApi),
@@ -587,7 +665,7 @@ const httpApi = {
     }
     let response: Response
     try {
-      response = await fetch('/api/projects/stream', { method: 'POST', body: form, signal })
+      response = await accountRequest('/api/projects/stream', { method: 'POST', body: form, signal })
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') throw error
       throw new Error('无法连接本地服务，请检查后端是否已启动。')
@@ -633,8 +711,8 @@ const httpApi = {
   materialPage: (projectId: string, materialId: string, page: number, signal?: AbortSignal) => (
     request<Citation>(`/projects/${projectId}/materials/${materialId}/pages/${page}`, { signal })
   ),
-  progress: (projectId: string, nodeId: string, action: 'open' | 'mark' | 'answer', option?: number) => (
-    post<ProgressResult>(`/projects/${projectId}/nodes/${nodeId}/progress`, { action, option })
+  progress: (projectId: string, nodeId: string, ...args: ['open' | 'mark'] | ['answer', number, SubmissionKey]) => (
+    post<ProgressResult>(`/projects/${projectId}/nodes/${nodeId}/progress`, { action: args[0], option: args[1], ...args[2] })
   ),
   sessions: (projectId: string) => request<ChatSessionSummary[]>(`/projects/${projectId}/sessions`),
   createSession: (projectId: string, title?: string) => (

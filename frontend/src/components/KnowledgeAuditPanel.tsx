@@ -5,11 +5,12 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api, errorText, type Citation, type KnowledgeAudit, type Project, type SourceRef } from '@/lib/api'
-import { groupAuditHints } from '@/lib/audit-groups'
+import { groupAuditHints, pageRoutes } from '@/lib/audit-groups'
 
 const labels: Record<string, string> = {
   uncovered: '未匹配', translation: '译名待核', conflict: '目录冲突', duplicate: '疑似重复', mention_only: '仅提及',
   review: '待核对', decision: '重组记录', matched: '已关联', taught: '正文补充',
+  route: '逐页去向', archive: '归档项',
 }
 const bodyLabels: Record<string, string> = {
   unassigned: '缺具体归属', ambiguous: '归属冲突', missing: '正文未检出', mention: '仅见词项',
@@ -26,6 +27,11 @@ function rowsOf(data: KnowledgeAudit, project: Project): Row[] {
   const names = new Map(project.regions.flatMap(r=>r.nodes.map(n=>[n.id,n.title] as const)))
   const titles = (ids: string[]) => ids.map(id=>names.get(id) ?? id).join('、')
   return [
+    ...(data.page_ledger ?? []).flatMap(page => (page.corrections ?? []).map(edit => ({
+      status: 'review', kind: 'page', title: '勘误待核 · ' + edit.quote,
+      reason: '请对照原页确认修正范围', refs: [edit], targets: titles(page.node_ids),
+    }))),
+    ...pageRoutes(data).map(row=>({...row, targets:titles(row.refs[0].node_ids)})),
     ...data.conflicts.map(c=>({ status:'conflict', kind:'heading', title:c.text, reason:c.reason,
       refs:[c], targets:'目录原文 · '+c.expected.join('、') })),
     ...data.duplicate_candidates.map(c=>({status:'duplicate', kind:'concept', title:c.title, reason:c.reason,
@@ -111,7 +117,15 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
   const hits=candidates.filter(r=>group(r)===active)
   return <Card className="min-w-0 gap-0 py-0">
     <CardContent className="space-y-3 p-4">
-      <h3 ref={top} tabIndex={-1} className="font-semibold">地图已引用 {data.referenced_pages} / {data.pages} 页</h3>
+      <h3 ref={top} tabIndex={-1} className="font-semibold">
+        {data.page_counts
+          ? [`共 ${data.pages} 页`, `目标关联 ${data.page_counts.mapped ?? 0} 页`,
+            data.page_counts.overview && `仅导览 ${data.page_counts.overview} 页`,
+            data.page_counts.archive && `归档 ${data.page_counts.archive} 页`,
+            data.page_counts.correction_pending && `勘误单列 ${data.page_counts.correction_pending} 页`,
+            data.page_counts.unassigned && `缺归属 ${data.page_counts.unassigned} 页`].filter(Boolean).join(' · ')
+          : `地图已引用 ${data.referenced_pages} / ${data.pages} 页`}
+      </h3>
       <div className="flex flex-wrap gap-2">
         {[false,true].map(mode=><Button key={String(mode)} variant={body===mode?'default':'outline'}
           size="sm" aria-pressed={body===mode} onClick={()=>{setBody(mode);setFilter('');reset()}}>
@@ -120,6 +134,7 @@ export function KnowledgeAuditPanel({project}:{project:Project}) {
       </div>
       <p className="text-xs text-muted-foreground">{body
         ? '仅已确认归属的目标计入待生成。解释线索仍需核对原意。'
+        : active === 'route' ? '逐页核对出处。已关联的内容仍需检查讲解和图示。'
         : '同一课件和节点范围内的重复提示按组计数，可逐页核对。'}</p>
       <div className="grid min-w-0 gap-2 sm:grid-cols-2">
         <Select value={file} onValueChange={v=>{setFile(v);setFilter('');reset()}}>

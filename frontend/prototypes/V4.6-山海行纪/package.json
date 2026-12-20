@@ -1,0 +1,20 @@
+{
+  "name": "knowterra-shanhai-v46",
+  "private": true,
+  "version": "4.6.0",
+  "description": "KnowTerra standalone 3D atlas and reader prototype",
+  "scripts": {
+    "build": "node build.cjs",
+    "verify": "node verify.cjs && node optics-check.cjs && node interaction-check.cjs",
+    "verify:glass": "node flicker-check.cjs && node pixel-check.cjs && node gesture-check.cjs",
+    "review": "node drag-check.cjs --head",
+    "verify:sync": "node atlas-sync.cjs && node atlas-sync.cjs --hidpi && node atlas-sync.cjs --mobile && node backdrop-pixels.cjs"
+  },
+  "dependencies": {
+    "@ui-sdk/core": "file:vendor/ui-sdk-core-0.1.0-beta.13.tgz",
+    "@ui-sdk/react": "file:vendor/ui-sdk-react-0.1.0-beta.13.tgz"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}

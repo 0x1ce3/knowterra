@@ -935,6 +935,32 @@ export function ExplorationAtlas({ root, project, feedbackPaused, onOpenNode, at
                   })}
                 </div>
               )}
+              {current === root && index.unassigned.length > 0 && (
+                <Collapsible className="rounded-lg border border-amber-200/20 bg-amber-950/10">
+                  <CollapsibleTrigger asChild>
+                    <Button variant="ghost" size="sm" className="h-7 w-full justify-start gap-1.5 text-xs text-amber-100">
+                      <MapPin aria-hidden="true" className="size-3.5" />待编入地图的知识点
+                      <span className="text-amber-200/70 tabular-nums">{index.unassigned.length}</span>
+                      <ChevronDown className="ml-auto size-3.5" aria-hidden="true" />
+                    </Button>
+                  </CollapsibleTrigger>
+                  <CollapsibleContent className="space-y-1 p-1" aria-label="待编入地图的知识点">
+                    <p className="px-2 text-[11px] leading-relaxed text-amber-100/75">
+                      这些知识点已从课件提取，但当前地图没有安全的空间归属。先从这里学习，不用等待地图重建。
+                    </p>
+                    {index.unassigned.map(id => {
+                      const entry = entries.get(id)
+                      if (!entry) return null
+                      return <Button key={id} variant="ghost" size="sm"
+                        className="flex h-auto w-full justify-start whitespace-normal text-left text-xs text-amber-50"
+                        onClick={() => onOpenNode(entry.node, entry.region)}>
+                        <span className="min-w-0 flex-1 wrap-anywhere">{entry.node.title}</span>
+                        <WeakBadge count={weakCounts.get(id) ?? 0} />
+                      </Button>
+                    })}
+                  </CollapsibleContent>
+                </Collapsible>
+              )}
               {chapter && <ChapterPreparation key={`${current.id}:${chapter.id}`} projectId={project.id}
                 chapterId={chapter.id} needsLessons={chapter.nodes.some(node => !node.lesson
                   || node.lesson.status === 'partial' || node.lesson.status === 'failed')} />}

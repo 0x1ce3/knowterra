@@ -1,4 +1,4 @@
-import type { Block, LessonPage } from './api'
+import type { Block, LessonPage, LessonPageKind } from './api'
 import type { Frame } from './binary-traversal'
 
 // A source-page match alone is not enough if there are two different exercises on it.
@@ -118,8 +118,67 @@ export function treeSketch(root: string, children: Binary['children'], labels?: 
   return { origin, nodes, edges, height: Math.max(...nodes.map(n => n.y)) + 40 }
 }
 
-export function routeLabel(pages: Pick<LessonPage, 'title'>[], index: number) {
-  const title = pages[index].title
-  const occurrences = pages.slice(0, index).filter(p => p.title === title).length
-  return occurrences ? title + '（续' + (occurrences > 1 ? ' ' + occurrences : '') + '）' : title
+const stageKinds = {
+  why: 'hook', what: 'formal', how: 'demo', interact: 'demo', warning: 'counter',
+} satisfies Record<NonNullable<LessonPage['stage']>, LessonPageKind>
+
+export function resolvePageKind(page: LessonPage): LessonPageKind | null {
+  return page.kind ?? (page.stage ? stageKinds[page.stage] : null)
+}
+
+// A preview can omit an unavailable screen. Look up the exact ID again when
+// the saved lesson arrives, even if the index or the action length changes.
+export function reviewIndex(pages: LessonPage[], id: string | null) {
+  const exact = id ? pages.findIndex(page => page.id === id) : -1
+  return exact >= 0 ? exact : Math.max(0, pages.findIndex(page => resolvePageKind(page) === 'formal'))
+}
+
+export function readingRole(page: LessonPage) {
+  return page.reading_role === 'extension' ? '选学' : page.reading_role === 'support' ? '辅助' : '必学'
+}
+
+function follows(first: LessonPage, next: LessonPage, number: number) {
+  if (resolvePageKind(next) !== resolvePageKind(first)) return false
+  if (next.continuation_of) return next.continuation_of === first.id
+  // Before continuation_of existed, the second-screen suffix was added
+  // to the first 38 characters of the ID. Equal titles never imply a link.
+  const sources = first.sources ?? []
+  const other = next.sources ?? []
+  if (sources.length !== other.length || sources.some((source, i) =>
+    source.material_id !== other[i].material_id || source.page !== other[i].page)) return false
+  return next.id === (number === 2 ? first.id.slice(0, 38) + '-continued' : first.id + '-continued-' + number)
+}
+
+export interface ReadingScreen {
+  start: number
+  position: number
+  count: number
+  label: string
+}
+
+export function readingScreens(pages: LessonPage[]) {
+  const screens: ReadingScreen[] = []
+  for (let start = 0; start < pages.length;) {
+    const first = pages[start]
+    let end = start + 1
+    while (end < pages.length && follows(first, pages[end], end - start + 1)) end++
+    for (let i = start; i < end; i++) {
+      const page = pages[i]
+      const position = i - start + 1
+      const block = page.blocks[0]
+      const topic = block?.type === 'steps' ? block.steps[0]?.title : block?.title
+      const label = position === 1 || page.title !== first.title ? page.title
+        : topic && topic !== first.title ? topic : first.title + (position === 2 ? '（续）' : `（续 ${position - 1}）`)
+      screens.push({ start, position, count: end - start, label })
+    }
+    start = end
+  }
+  return screens
+}
+
+// On a generated continuation, the route and introduction already identify
+// the next block. Never fold a substantive claim into that navigation text.
+export function isScreenCue(page: LessonPage, screen: ReadingScreen) {
+  return screen.position > 1 && (page.claim === '继续核对后续步骤。' || page.claim === '接着看下一部分。' ||
+    Boolean(page.blocks[0] && page.claim === '继续：' + page.blocks[0].title))
 }

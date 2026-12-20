@@ -1,8 +1,10 @@
 import { ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { continuation } from '@/lib/study-route'
-import { corrections, feedbackDetails, practiceStart, readDraft, saveDraft } from '@/lib/practice-route'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { acknowledgeSubmission, corrections, feedbackDetails, learnerKey, legacyChoices, practiceStart, prepareSubmission, readDraft, saveDraft } from '@/lib/practice-route'
+import { identity, learnerScope } from '@/lib/identity'
+import { SubmissionHistory, VersionNotice, type StaleAnswers } from './SubmissionHistory'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,28 +12,24 @@ import { Card, CardContent } from '@/components/ui/card'
 import { createPortal } from 'react-dom'
 import { ReadingRoute } from './ReadingRoute'
 import { TreeSketch } from './TreeSketch'
-import { companionIndex, derivation, forkLabels, sharedExample, treeSketch } from '@/lib/reading-layout'
+import { companionIndex, derivation, forkLabels, isScreenCue, readingRole, readingScreens, resolvePageKind,
+  reviewIndex, sharedExample, treeSketch, type ReadingScreen } from '@/lib/reading-layout'
 import { Derivation, LessonWalk, lessonWalk } from './LessonWalk'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { api, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type LessonPageKind, type NodeProgress, type Project, type ReadingPageContext } from '@/lib/api'
+import { api, ApiError, errorText, type KnowledgeNode, type LessonJob, type LessonPage, type NodeProgress, type Project, type ReadingPageContext } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { DocumentSection } from './DocumentCard'
+import { LabSessionScope } from './labs/InteractionLab'
+import { ReadingMemory, ReadingPart, useReadingState } from './ReadingMemory'
+import { sessionKey } from '@/lib/interaction-guidance'
 import { AnnotatedCode, AnnotatedSlide, SearchTrace } from './LessonMedia'
 
 type UpdateProgress = (projectId: string, nodeId: string, progress: NodeProgress) => void
 
 type LessonTab = 'reading' | 'lab' | 'practice'
-
-const stageKinds = {
-  why: 'hook', what: 'formal', how: 'demo', interact: 'demo', warning: 'counter',
-} satisfies Record<NonNullable<LessonPage['stage']>, LessonPageKind>
-
-export function resolvePageKind(page: LessonPage): LessonPageKind | null {
-  return page.kind ?? (page.stage ? stageKinds[page.stage] : null)
-}
 
 const pageKinds = {
   hook: { label: '悬念引入', Icon: CircleHelp },
@@ -53,46 +51,63 @@ function hasExperiment(page: LessonPage) {
   return !page.placeholder && Boolean(page.trace || page.blocks.some(block => isExperiment(page, block)))
 }
 
-function reviewIndex(pages: LessonPage[], id: string | null) {
-  const exact = id ? pages.findIndex(page => page.id === id) : -1
-  return exact >= 0 ? exact : Math.max(0, pages.findIndex(page => resolvePageKind(page) === 'formal'))
+type ScreenNavigation = {
+  screen: ReadingScreen
+  onRevisit: () => void
+  returnTo?: { position: number; onClick: () => void }
 }
 
-function PageHeading({ page }: { page: LessonPage }) {
+function PageHeading({ page, navigation }: { page: LessonPage; navigation?: ScreenNavigation }) {
   const kind = resolvePageKind(page)
   const metadata = kind ? pageKinds[kind] : null
   const simplified = page.degraded && !page.placeholder
+  const part = navigation?.screen
   return <header className="terra-beat space-y-2" data-kind={kind ?? undefined}>
-    {(metadata || simplified) && <div className="flex flex-wrap gap-2">
-      {metadata && <Badge variant="outline" className="border-[var(--beat-rule)] bg-[var(--beat-paper)] text-[var(--beat-ink)]"><metadata.Icon aria-hidden="true" />{metadata.label}</Badge>}
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge variant="outline" className="border-[var(--beat-rule)] bg-[var(--beat-paper)] text-[var(--beat-ink)]">
+        {metadata && <><metadata.Icon aria-hidden="true" />{metadata.label} · </>}{readingRole(page)}
+      </Badge>
       {simplified && <Badge variant="outline">内容已简化</Badge>}
-    </div>}
+      {navigation && part && part.count > 1 && <>
+        <span className="text-xs text-muted-foreground tabular-nums">本环节 {part.position} / {part.count} 屏</span>
+        {part.position > 1 && <Button size="sm" variant="link" className="px-0 text-xs" onClick={navigation.onRevisit}>回看起点</Button>}
+        {navigation.returnTo && <Button size="sm" variant="link" className="px-0 text-xs" onClick={navigation.returnTo.onClick}>
+          返回第 {navigation.returnTo.position} 屏
+        </Button>}
+      </>}
+    </div>
     <h3 className={cn('text-2xl leading-tight font-semibold tracking-tight sm:text-3xl',
       kind === 'counter' && 'text-[var(--beat-ink)]')}>{page.title}</h3>
   </header>
 }
 
-function ReadingPage({ project, page, pages, onRelated, onSource, experiment, onOpenLab, entry }: {
+function ReadingPage({ project, page, pages, onRelated, onSource, experiment, onOpenLab, entry, navigation }: {
   project: Project; page: LessonPage; pages?: LessonPage[]; onRelated: (id: string) => void
   experiment?: boolean; onOpenLab?: (id: string, step?:number) => void
   entry?: {step:number}
+  navigation?: ScreenNavigation
   onSource: (materialId: string, page: number) => void
 }) {
-  const [activeLine, setActiveLine] = useState<number | null>(null)
-  const [answeredPredictions, setAnsweredPredictions] = useState<number[]>([])
+  const [activeLine, setActiveLine] = useReadingState<number | null>('line', null)
+  const [summaryOpen, setSummaryOpen] = useReadingState('summary', false)
+  const [codeOpen, setCodeOpen] = useReadingState('code', false)
+  const [contextOpen, setContextOpen] = useReadingState('context', false)
+  const [answeredPredictions, setAnsweredPredictions] = useReadingState<number[]>('answered', [])
   const kind = resolvePageKind(page)
   const legacy = page.kind == null
-  const showExperimentContext = legacy && experiment && page.stage === 'interact'
+  const isGuided = (b: LessonPage['blocks'][number]) => b.type === 'lab' && b.view === 'interaction'
+  const guided = page.blocks.some(isGuided)
+  const showExperimentContext = legacy && page.stage === 'interact' && !guided
   const nextPrediction = legacy && page.stage === 'interact'
     ? page.blocks.findIndex((block, index) => block.type === 'prediction' && !answeredPredictions.includes(index))
     : -1
   const blocks = nextPrediction < 0 ? page.blocks : page.blocks.slice(0, nextPrediction + 1)
-  const walk = !experiment && pages && lessonWalk(page, pages)
+  const walk = !experiment && !guided && pages && lessonWalk(page, pages)
   const proof = !experiment && !walk && derivation(page)
-  const visibleBlocks = showExperimentContext
-    ? blocks
-    : blocks.filter(block => isExperiment(page, block) === Boolean(experiment) ||
-        (!experiment && page.kind != null && block.type === 'binary-traversal'))
+  const inline = !experiment && guided
+  const sourceOrder = new Map(blocks.map((block, index) => [block, index]))
+  const visibleBlocks = inline ? blocks.filter(b => !isGuided(b))
+    : showExperimentContext || !experiment ? blocks : blocks.filter(block => isExperiment(page, block))
   const treeLab = experiment && visibleBlocks.some(b => b.type === 'binary-traversal')
   const linkedTraversal = page.code
     ? visibleBlocks.find(block => block.type === 'binary-traversal' && block.code_lines) ??
@@ -102,29 +117,31 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
   const includeImages = !experiment || showExperimentContext || linkedTraversal || visibleBlocks.some(block => block.type === 'binary-traversal')
   const slides = includeImages ? page.images : []
   const code = !experiment || page.trace || linkedTraversal ? page.code : null
-  const companion = experiment || slides.length || code ? -1 : companionIndex(visibleBlocks, kind === 'hook')
-  const paired = !experiment && (slides.length > 0 || Boolean(code) || companion >= 0)
+  const companion = experiment || slides.length || code || hasExperiment(page) ? -1 : companionIndex(visibleBlocks, kind === 'hook')
+  const paired = !experiment && !guided && (slides.length > 0 || Boolean(code) || companion >= 0)
   const fork = companion < 0 ? undefined : forkLabels(visibleBlocks[companion])
   const example = pages && companion >= 0 && visibleBlocks[companion].type === 'prediction'
     ? sharedExample(page, pages) : undefined
   const sketch = fork && treeSketch('root', { root: ['left', 'right'], left: [null, null], right: [null, null] },
     { root: fork[0], left: fork[1], right: fork[2] })
-  const summary = page.claim && <Card data-kind={kind ?? undefined}
+  const summary = page.claim && !(navigation && isScreenCue(page, navigation.screen)) && <Card data-kind={kind ?? undefined}
     className="terra-beat min-w-0 gap-1 rounded-lg border-[var(--beat-rule)] border-l-4 bg-[var(--beat-paper)] px-4 py-3 shadow-none">
     <p className="text-xs font-semibold text-[var(--beat-ink)]">{kind === 'counter' ? '避坑要点' : '本页要点'}</p>
     <LessonText className="font-medium leading-7 text-foreground" text={page.claim} />
   </Card>
-  const deferSummary = kind === 'hook' && visibleBlocks.some(block => block.type === 'prediction')
-  const slideViews = slides.map((slide, i) => <AnnotatedSlide key={i} projectId={project.id} slide={slide} />)
+  // Lead with the verified question. Keep potentially revealing commentary
+  // below the activity, out of the focused lab and the prediction panel.
+  const deferSummary = (!experiment && guided) || (kind === 'hook' && visibleBlocks.some(block => block.type === 'prediction'))
+  const slideViews = slides.map((slide, i) => <ReadingPart key={i} id={'image-' + i}><AnnotatedSlide projectId={project.id} slide={slide} /></ReadingPart>)
   const codeView = code && <AnnotatedCode projectId={project.id} sourceCode={code} activeLine={activeLine} onLine={setActiveLine} />
   return (
     <article className={cn('mx-auto grid w-full min-w-0 grid-cols-1 items-start gap-y-5 wrap-anywhere',
       paired ? '@[65rem]/reader:grid-cols-[minmax(0,1.16fr)_minmax(0,1fr)] @[65rem]/reader:grid-rows-[auto_1fr] @[65rem]/reader:gap-x-8'
-        : experiment || walk || proof ? 'max-w-6xl' : 'max-w-3xl')}>
-      {!treeLab && <div className="min-w-0 space-y-5">
-        <PageHeading page={page} />
+        : experiment || walk || proof || hasExperiment(page) ? 'max-w-6xl' : 'max-w-3xl')}>
+      {!treeLab && !(experiment && guided) && <div className="min-w-0 space-y-5">
+        <PageHeading page={page} navigation={navigation} />
         {!deferSummary && summary}
-        <LessonText className="text-base leading-8" text={page.introduction} />
+        {!inline && <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />}
       </div>}
       {paired && <aside aria-label="本页图解与示例"
         className="min-w-0 space-y-5 @[65rem]/reader:col-start-2 @[65rem]/reader:row-span-2 @[65rem]/reader:row-start-1">
@@ -133,24 +150,32 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
         {example && <TreeSketch title="本节演示用树" tree={example} />}
         {companion >= 0 && !example && (sketch
           ? <TreeSketch title={visibleBlocks[companion].title} tree={sketch} />
-          : <DocumentSection block={visibleBlocks[companion]} />)}
+          : <ReadingPart id={'block-' + companion}><DocumentSection block={visibleBlocks[companion]} /></ReadingPart>)}
       </aside>}
       <div className="min-w-0 space-y-5">
+        {inline && <>
+          {blocks.map((block, index) => isGuided(block) &&
+            <ReadingPart key={index} id={'block-' + index}><DocumentSection block={block} heading={page.title} /></ReadingPart>)}
+          <LessonText className="max-w-prose text-base leading-8" text={page.introduction} />
+        </>}
         {!paired && !treeLab && slideViews}
-        {experiment && page.trace && <SearchTrace trace={page.trace} codeText={page.code?.text} onLine={setActiveLine} />}
+        {page.trace && <ReadingPart id="search"><SearchTrace trace={page.trace} codeText={page.code?.text} onLine={setActiveLine} /></ReadingPart>}
         {proof ? <Derivation items={proof} render={block => <DocumentSection block={block} />} /> :
-        visibleBlocks.map((block, index) => walk && block === walk.steps
-          ? <LessonWalk key={index} walk={walk} projectId={project.id}
-              onExperiment={onOpenLab ? step => onOpenLab(walk.lab.id,step) : undefined} />
-          : (index !== companion || example) && <DocumentSection key={index} block={block}
-            onPredictionAnswered={showExperimentContext && block.type === 'prediction'
-              ? () => setAnsweredPredictions(previous => previous.includes(index) ? previous : [...previous, index])
-              : undefined}
-            onLine={block === linkedTraversal ? setActiveLine : undefined}
-            entry={block === linkedTraversal ? entry : undefined}
-            firstLine={block === linkedTraversal ? page.code?.first_line : undefined}
-            codeText={block === linkedTraversal ? page.code?.text : undefined} />)}
-        {treeLab && <Collapsible className="space-y-2">
+          visibleBlocks.map((block, index) => (index !== companion || example) &&
+          <ReadingPart key={index} id={'block-' + sourceOrder.get(block)}>
+            {walk && block === walk.steps
+            ? <LessonWalk walk={walk} projectId={project.id}
+                onExperiment={onOpenLab ? step => onOpenLab(walk.lab.id,step) : undefined} />
+            : <DocumentSection block={block}
+              onPredictionAnswered={block.type === 'prediction' && sourceOrder.get(block) === nextPrediction
+                ? () => setAnsweredPredictions(previous => [...previous, nextPrediction])
+                : undefined}
+              onLine={block === linkedTraversal ? setActiveLine : undefined}
+              entry={block === linkedTraversal ? entry : undefined}
+              firstLine={block === linkedTraversal ? page.code?.first_line : undefined}
+              codeText={block === linkedTraversal ? page.code?.text : undefined} />}
+          </ReadingPart>)}
+        {treeLab && <Collapsible open={contextOpen} onOpenChange={setContextOpen} className="space-y-2">
           <CollapsibleTrigger asChild><Button size="sm" variant="outline">查看实验讲解</Button></CollapsibleTrigger>
           <CollapsibleContent className="space-y-3">
             {summary}
@@ -158,11 +183,11 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
             {slideViews}
           </CollapsibleContent>
         </Collapsible>}
-        {!paired && (experiment && linkedTraversal ? <Collapsible>
+        {!paired && (experiment && linkedTraversal ? <Collapsible open={codeOpen} onOpenChange={setCodeOpen}>
           <CollapsibleTrigger asChild><Button size="sm" variant="outline">对照原码与逐行注解</Button></CollapsibleTrigger>
           <CollapsibleContent className="pt-2">{codeView}</CollapsibleContent>
         </Collapsible> : codeView)}
-        {deferSummary && summary && <Collapsible className="space-y-2">
+        {deferSummary && summary && <Collapsible open={summaryOpen} onOpenChange={setSummaryOpen} className="space-y-2">
           <CollapsibleTrigger asChild><Button variant="outline" size="sm">核对本页要点</Button></CollapsibleTrigger>
           <CollapsibleContent>{summary}</CollapsibleContent>
         </Collapsible>}
@@ -186,17 +211,29 @@ function ReadingPage({ project, page, pages, onRelated, onSource, experiment, on
   )
 }
 
+function generationFailure(cause: unknown): LessonJob {
+  return { state: 'failed', error: errorText(cause),
+    awaiting_review: cause instanceof ApiError && cause.code === 'awaiting_review' }
+}
+
+function AwaitingReview({ message, onRefresh }: { message: string; onRefresh: () => void }) {
+  return <Alert><AlertDescription className="flex flex-wrap items-center gap-3">
+    {message}
+    <Button size="sm" variant="outline" onClick={onRefresh}>刷新发布状态</Button>
+  </AlertDescription></Alert>
+}
+
 function ExperimentGeneration({ projectId, nodeId, onReady }: {
   projectId: string; nodeId: string; onReady: (project: Project, nodeId: string) => void
 }) {
   const [job, setJob] = useState<LessonJob>({ state: 'idle', error: null })
-  const [attempt, setAttempt] = useState(0)
+  const [attempt, setAttempt] = useState({ generate: false })
 
   useEffect(() => {
     const controller = new AbortController()
     let timer: number | undefined
     function fail(cause: unknown) {
-      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
+      if (!controller.signal.aborted) setJob(generationFailure(cause))
     }
     function update(next: LessonJob) {
       if (controller.signal.aborted) return
@@ -208,7 +245,7 @@ function ExperimentGeneration({ projectId, nodeId, onReady }: {
         }, 1500)
       }
     }
-    const request = attempt > 0
+    const request = attempt.generate
       ? api.requestExperiment(projectId, nodeId, true)
       : api.experimentJob(projectId, nodeId, controller.signal)
     void request.then(update).catch(fail)
@@ -218,6 +255,12 @@ function ExperimentGeneration({ projectId, nodeId, onReady }: {
     }
   }, [projectId, nodeId, onReady, attempt])
 
+  if (job.state === 'failed' && (job.awaiting_review || job.error?.includes('待教师审核'))) {
+    return <AwaitingReview message={job.error || '等待教师审核。'} onRefresh={() => {
+      setJob({ state: 'queued', error: null })
+      setAttempt({ generate: false })
+    }} />
+  }
   if (job.state === 'ready') return null
   if (job.state === 'queued' || job.state === 'running') {
     return <p role="status" className="text-sm text-muted-foreground">
@@ -230,7 +273,7 @@ function ExperimentGeneration({ projectId, nodeId, onReady }: {
     </Alert>}
     <Button variant="outline" size="sm" onClick={() => {
       setJob({ state: 'queued', error: null })
-      setAttempt(previous => previous + 1)
+      setAttempt({ generate: true })
     }}>{job.state === 'failed' ? '重试可执行实验' : '生成可执行实验'}</Button>
   </div>
 }
@@ -239,7 +282,7 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
   projectId: string; nodeId: string; onReady: (count: number) => void
 }) {
   const [job, setJob] = useState<LessonJob>({ state: 'queued', error: null })
-  const [retry, setRetry] = useState(0)
+  const [attempt, setAttempt] = useState<{ action: 'load' | 'retry' | 'refresh' }>({ action: 'load' })
 
   useEffect(() => {
     const controller = new AbortController()
@@ -255,21 +298,31 @@ function PracticeGeneration({ projectId, nodeId, onReady }: {
       }
     }
     function fail(cause: unknown) {
-      if (!controller.signal.aborted) setJob({ state: 'failed', error: errorText(cause) })
+      if (!controller.signal.aborted) setJob(generationFailure(cause))
     }
-    void api.requestPractice(projectId, nodeId, retry > 0).then(next => update(next, true)).catch(fail)
+    const request = attempt.action === 'refresh'
+      ? api.practiceJob(projectId, nodeId, controller.signal)
+      : api.requestPractice(projectId, nodeId, attempt.action === 'retry')
+    void request.then(next => update(next, true)).catch(fail)
     return () => {
       controller.abort()
       window.clearTimeout(timer)
     }
-  }, [projectId, nodeId, retry, onReady])
+  }, [projectId, nodeId, attempt, onReady])
+
+  if (job.state === 'failed' && (job.awaiting_review || job.error?.includes('待教师审核'))) {
+    return <AwaitingReview message={job.error || '等待教师审核。'} onRefresh={() => {
+      setJob({ state: 'queued', error: null })
+      setAttempt({ action: 'refresh' })
+    }} />
+  }
 
   if (job.state === 'failed') {
     return <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center gap-3">
       {job.error || '测验暂时无法生成。'}
       <Button variant="outline" size="sm" onClick={() => {
         setJob({ state: 'queued', error: null })
-        setRetry(attempt => attempt + 1)
+        setAttempt({ action: 'retry' })
       }}>重试测验</Button>
     </AlertDescription></Alert>
   }
@@ -300,6 +353,9 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   const [data, setData] = useState<Awaited<ReturnType<typeof api.practice>> | null>(null)
   const [choices, setChoices] = useState<number[]>([])
   const [retryOnly, setRetryOnly] = useState<number[] | null>(null)
+  const [stale, setStale] = useState<StaleAnswers | null>(null)
+  const [legacy, setLegacy] = useState<StaleAnswers | null>(null)
+  const learner = learnerScope()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const submitPending = useRef(false)
@@ -307,26 +363,33 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   useEffect(() => {
     let active = true
     setData(null)
+    setLegacy(null)
     setRetryOnly(null)
     setError('')
     api.practice(projectId, nodeId, set).then(next => {
       if (!active) return
-      const draft = readDraft(next.draft_key, next.questions)
+      if (!next.draft_key) throw new Error('缺少题目版本，请重新载入。')
+      const oldChoices = legacyChoices(learner, next.legacy_draft_key, next.questions)
+      if (oldChoices) setLegacy({ questions: next.questions, choices: oldChoices })
+      const draft = readDraft(learnerKey(next.draft_key, learner), next.questions)
       setData(draft ? { ...next, result: null } : next)
       setRetryOnly(draft?.retry ?? null)
       setChoices(draft?.choices ?? next.result?.map(item => item.selected_option) ?? next.questions.map(() => -1))
     }).catch(cause => { if (active) setError(errorText(cause)) })
     return () => { active = false }
-  }, [projectId, nodeId, set, reload])
+  }, [projectId, nodeId, set, reload, learner])
 
-  useEffect(() => {
-    if (data && !data.result && (retryOnly || choices.some(v => v >= 0))) {
-      saveDraft(data.draft_key, { choices, retry: retryOnly })
-    }
-  }, [data, choices, retryOnly])
+  function edit(next: number[], retry: number[] | null) {
+    if (!data || submitPending.current) return
+    setChoices(next)
+    setRetryOnly(retry)
+    setError('')
+    saveDraft(learnerKey(data.draft_key, learner), { choices: next, retry })
+  }
 
   function changeSet(next: number) {
     if (next === set || busy) return
+    setStale(null)
     setData(null)
     setSet(next)
     moveTo()
@@ -338,8 +401,10 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
     setBusy(true)
     setError('')
     try {
-      const response = await api.submitPractice(projectId, nodeId, set, choices, [...visited])
-      saveDraft(data.draft_key, null)
+      const submission = prepareSubmission(learner, data.draft_key, data.questions, { choices, retry: retryOnly }, visited)
+      const response = await api.submitPractice(projectId, nodeId, set, choices, submission)
+      acknowledgeSubmission(learner, submission, data.questions)
+      setStale(null)
       setRetryOnly(null)
       setData({ ...data, result: response.result })
       onProgress(projectId, nodeId, response.progress)
@@ -347,6 +412,13 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
       const wrong = response.result.findIndex(item => !item.correct)
       moveTo(wrong < 0 ? undefined : wrong)
     } catch (cause) {
+      if (cause instanceof ApiError && cause.status === 409) {
+        setStale({ questions: data.questions, choices })
+        setData(null)
+        setReload(n => n + 1)
+        moveTo()
+        return
+      }
       setError(errorText(cause))
     } finally {
       submitPending.current = false
@@ -387,6 +459,9 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
           {missed.map(i => <Button size="sm" variant="outline" key={i} onClick={() => moveTo(i)}>错题 {i+1}</Button>)}
         </nav>}
       </header>
+      <SubmissionHistory key={assessment?.attempted + '-' + Boolean(data?.result)} projectId={projectId} nodeId={nodeId} />
+      {stale && <VersionNotice draft={stale} />}
+      {legacy && <VersionNotice draft={legacy} legacy />}
       {error && <Alert variant="destructive"><AlertDescription>{error}
         {!data && <Button variant="outline" size="sm" onClick={() => setReload(n => n + 1)}>重新载入</Button>}
       </AlertDescription></Alert>}
@@ -403,7 +478,7 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
                 <LessonText id={`prompt-${index}`} className="font-medium" text={`${index + 1}. ${item.question}`} />
                 <RadioGroup aria-labelledby={`prompt-${index}`} disabled={busy || Boolean(data.result)}
                   value={choices[index] >= 0 ? String(choices[index]) : ''}
-                  onValueChange={value => setChoices(previous => previous.map((choice, i) => i === index ? Number(value) : choice))}>
+                  onValueChange={value => edit(choices.map((choice, i) => i === index ? Number(value) : choice), retryOnly)}>
                   {item.options.map((option, optionIndex) => {
                     const isSelected = choices[index] === optionIndex
                     const isCorrect = result?.answer_index === optionIndex
@@ -451,15 +526,14 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
           <div className="flex flex-wrap items-center gap-2">
             {missed.length > 0 && <Button onClick={() => {
               const retry = corrections(data.result!)
-              setRetryOnly(retry.indices)
-              setChoices(retry.choices)
+              edit(retry.choices, retry.indices)
               setData({ ...data, result: null })
               moveTo()
             }}>重练错题</Button>}
             {next !== undefined && next >= 0 && <Button variant={missed.length ? 'outline' : 'default'}
               onClick={() => changeSet(next)}>前往第 {next+1} 组</Button>}
             <Button variant="outline" onClick={() => {
-              setChoices(data.questions.map(() => -1))
+              edit(data.questions.map(() => -1), null)
               setData({ ...data, result: null })
               moveTo()
             }}>重做本组</Button>
@@ -470,7 +544,8 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   )
 }
 
-export function LessonReader({ tabBar, project, node, lesson, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false, initialPageId, onReadingPageChange }: {
+export function LessonReader({ tabBar, project, node, lesson, modelConfigured, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false, initialPageId, onReadingPageChange }: {
+  modelConfigured: boolean
   project: Project; node: KnowledgeNode; lesson: NonNullable<KnowledgeNode['lesson']>; onProgress: UpdateProgress
   onSource: (materialId: string, page: number) => void; onRelated: (id: string) => void
   onAsk?: (question: string, page: ReadingPageContext | null) => void
@@ -484,36 +559,43 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
   onReadingPageChange?: (page: ReadingPageContext | null) => void
 }) {
   // Explicit jumps and the existing wrong-answer review take precedence.
-  const bookmark = 'atlas:page:' + JSON.stringify([project.id, node.id])
-  const [index, setIndex] = useState(() => {
-    if (initialPageId) return reviewIndex(lesson.pages, initialPageId)
-    if (preview) return 0
-    try {
-      const saved = sessionStorage.getItem(bookmark)
-      return Math.max(0, lesson.pages.findIndex(p => p.id === saved && !p.placeholder))
-    } catch { return 0 }
+  const bookmark = learnerKey('atlas:page:' + JSON.stringify([project.id, node.id]), learnerScope())
+  const labRevision = lesson.delivery_key ?? lesson.published_at
+  const [selectedId, setSelectedId] = useState(() => {
+    if (initialPageId) return initialPageId
+    if (!preview) {
+      try {
+        const saved = sessionStorage.getItem(bookmark)
+        if (saved && lesson.pages.some(p => p.id === saved && !p.placeholder)) return saved
+      } catch { /* storage disabled */ }
+    }
+    return lesson.pages[0]?.id
   })
+  const [resumeId, setResumeId] = useState<string>()
   const [tab, setTab] = useState<LessonTab>('reading')
   const [labId, setLabId] = useState<string>()
   const [entry, setEntry] = useState<{id:string;step:number}>()
-  const [openedLabs, setOpenedLabs] = useState<string[]>([])
+  const [memory] = useState(() => new Map<string, unknown>())
   const [practiceOpened, setPracticeOpened] = useState(false)
   const [generatedPracticeCount, setGeneratedPracticeCount] = useState(0)
   const practiceCount = lesson.practice_count || generatedPracticeCount
   const hasPractice = !preview && (practiceCount > 0 || Boolean(lesson.practice_pending))
   useEffect(() => {
-    if (preview || !lesson.practice_pending || lesson.source !== 'scripted' || practiceCount || practiceOpened) return
+    if (!modelConfigured || preview || !lesson.practice_pending || lesson.source !== 'scripted' || practiceCount || practiceOpened) return
     // Only the opened lesson warms its exercises. Explicit practice requests promote the same job.
     void api.requestPractice(project.id, node.id, false, true).catch(() => {})
-  }, [lesson.practice_pending, lesson.source, node.id, practiceCount, practiceOpened, preview, project.id])
+  }, [modelConfigured, lesson.practice_pending, lesson.source, node.id, practiceCount, practiceOpened, preview, project.id])
   const experimentPages = lesson.pages.filter(hasExperiment)
   const canGenerateLab = !preview && Boolean(node.can_generate_lab)
   const hasLab = experimentPages.length > 0 || canGenerateLab
   const activeTab = (tab === 'practice' && !hasPractice) || (tab === 'lab' && !hasLab) ? 'reading' : tab
   const activeLab = experimentPages.find(item => item.id === labId)?.id ?? experimentPages[0]?.id
-  const scrollPositions = useRef<Partial<Record<LessonTab, number>>>({})
-  const safeIndex = Math.min(index, Math.max(0, lesson.pages.length - 1))
+  const [scrollPositions] = useState(() => new Map<string, number>())
+  const screens = useMemo(() => readingScreens(lesson.pages), [lesson.pages])
+  const safeIndex = reviewIndex(lesson.pages, selectedId)
   const page = lesson.pages[safeIndex]
+  const screen = screens[safeIndex]
+  const resumeIndex = resumeId ? lesson.pages.findIndex(item => item.id === resumeId) : -1
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set())
   const readingPageId = activeTab === 'reading' && !page?.placeholder ? page?.id : undefined
   useEffect(() => {
@@ -540,7 +622,6 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
     const generatedPage = updated?.lesson?.pages.find(item => item.blocks.some(block => block.type === 'lab'))
     if (generatedPage) {
       setLabId(generatedPage.id)
-      setOpenedLabs(previous => previous.includes(generatedPage.id) ? previous : [...previous, generatedPage.id])
     }
     onExperimentReady(next, nodeId)
   }, [onExperimentReady])
@@ -557,7 +638,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
           const target = lesson.pages[position]
           if (target) {
             setReview({ ...state, page: target.id })
-            setIndex(position)
+            setSelectedId(target.id)
           }
         }
       }).catch(() => {})
@@ -578,41 +659,72 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
     }
   }
 
-  function switchTab(next: LessonTab, reset = false, selectedLab = activeLab) {
+  function switchTab(next: LessonTab, reset = false, selectedLab = activeLab, destination = page?.id) {
     interacted.current = true
     const scroller = heading.current?.closest<HTMLElement>('[data-lesson-scroll]')
-    if (scroller) scrollPositions.current[activeTab] = scroller.scrollTop
+    if (scroller) scrollPositions.set(activeTab === 'practice' ? activeTab : activeTab + ':' + activePage?.id, scroller.scrollTop)
     if (next === 'practice') setPracticeOpened(true)
-    if (next === 'lab' && selectedLab) pinLab(selectedLab)
+    if (next === 'lab') setLabId(selectedLab)
+    const target = next === 'practice' ? next : next + ':' + (next === 'lab' ? selectedLab : destination)
     setTab(next)
     requestAnimationFrame(() => {
-      if (scroller?.isConnected) scroller.scrollTop = reset ? 0 : (scrollPositions.current[next] ?? 0)
+      if (scroller?.isConnected) scroller.scrollTop = reset ? 0 : (scrollPositions.get(target) ?? 0)
     })
   }
 
-  function pinLab(id: string) {
-    setLabId(id)
-    setOpenedLabs(previous => previous.includes(id) ? previous : [...previous, id])
-  }
-
-  function goTo(next: number) {
+  function goTo(next: number, resume?: string, reset = false) {
     if (next < 0 || next >= lesson.pages.length) return
-    setIndex(next)
-    switchTab('reading', true)
+    setResumeId(resume)
+    setSelectedId(lesson.pages[next].id)
+    switchTab('reading', reset || Boolean(resume), activeLab, lesson.pages[next].id)
     requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }))
   }
 
   function openLab(id: string, step?: number) {
-    if (step !== undefined) setEntry({id,step})
-    switchTab('lab', true, id)
+    setEntry(step === undefined ? undefined : {id,step})
+    switchTab('lab', step !== undefined, id)
     requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }))
   }
 
+  // Mount just the visible screen, including when the same task is opened
+  // in focus mode. Changed material must not inherit old answers or inputs.
+  const scope = JSON.stringify([identity().mode, bookmark, labRevision, activePage?.id])
+  // The delivery key only arrives after preview. Keep the same in-memory
+  // controls across that transition when the actual screen is unchanged.
+  // Persistent prediction records stay isolated by the delivery key.
+  const firstDelivery = useRef(preview ? null : { key: labRevision })
+  useLayoutEffect(() => {
+    if (!preview && !firstDelivery.current) firstDelivery.current = { key: labRevision }
+  }, [preview, labRevision])
+  const changed = firstDelivery.current && firstDelivery.current.key !== labRevision
+  const inMemoryScope = JSON.stringify([identity().mode, bookmark, activePage?.id, changed ? ['revision', labRevision] : null])
+  const screenKey = useMemo(() => sessionKey(inMemoryScope, JSON.stringify(activePage) ?? '')!, [inMemoryScope, activePage])
+  const content = activePage && activeTab !== 'practice' && !activePage.placeholder && (
+    <ReadingMemory cells={memory}>
+      <ReadingPart id={screenKey}>
+        <LabSessionScope.Provider value={preview ? null : scope}>
+          <ReadingPage project={project} page={activePage} pages={lesson.pages}
+            experiment={activeTab === 'lab'} onSource={onSource} onRelated={onRelated}
+            navigation={activeTab === 'reading' ? navigationForPage() : undefined}
+            onOpenLab={activeTab === 'reading' ? openLab : undefined}
+            entry={activeTab === 'lab' && entry?.id === activePage.id ? entry : undefined} />
+        </LabSessionScope.Provider>
+      </ReadingPart>
+    </ReadingMemory>
+  )
+  const pendingPages = lesson.pages.flatMap((item, i) => item.degraded || item.placeholder ? [i + 1] : [])
   const hasNext = safeIndex + 1 < lesson.pages.length
-  const closePage = page && !page.placeholder && resolvePageKind(page) === 'close'
+  const closePage = page && !page.placeholder && !hasNext && resolvePageKind(page) === 'close'
   const nextNode = closePage ? continuation(project,node.id,page.next_node_id) : undefined
   const canMarkExplored = !preview && lesson.status !== 'failed' && !page?.placeholder
     && !hasPractice && !hasNext && !project.progress[node.id]?.explored
+  function navigationForPage(): ScreenNavigation {
+    return {
+      screen, onRevisit: () => goTo(screen.start, page.id),
+      returnTo: screen?.position === 1 && screens[resumeIndex]?.start === screen.start && resumeIndex > safeIndex
+        ? { position: screens[resumeIndex].position, onClick: () => goTo(resumeIndex) } : undefined,
+    }
+  }
   const status = project.progress[node.id]?.mastered ? '已掌握' : review?.state === 'review' ? '待回学' : project.progress[node.id]?.explored ? '已探索' :
     review?.state === 'unseen' ? '未探索' : '探索中'
 
@@ -628,9 +740,11 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
       {(lesson.status === 'partial' || lesson.status === 'failed') && (
         <Alert variant={lesson.status === 'failed' ? 'destructive' : 'default'}>
           <AlertDescription className="flex flex-wrap items-center gap-2">
-            {lesson.status === 'partial' ? '本节部分内容待完善，其余讲解可正常阅读。' : '本节微课未能生成。'}
-            {onRetry && <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>
-              {lesson.status === 'partial' ? '重新生成完整版' : '重试生成'}
+            {lesson.practice_only ? '测验组装未通过，原讲解可正常阅读。' : lesson.status === 'partial' ? '本节部分内容待完善，其余讲解可正常阅读。' : '本节微课未能生成。'}
+            {lesson.status === 'partial' && pendingPages.length > 0 &&
+              <span>待补页码 {pendingPages.join('、')}</span>}
+            {onRetry && !lesson.published_at && !lesson.reviewed_by_teacher && <Button variant="outline" size="sm" disabled={retryDisabled} onClick={onRetry}>
+              {lesson.practice_only ? '仅补测验' : lesson.status === 'partial' ? '补全待完善页' : '重试生成'}
             </Button>}
           </AlertDescription>
         </Alert>
@@ -638,13 +752,21 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
       {!page ? <Alert><AlertDescription className="flex flex-wrap items-center gap-2">
         暂无可阅读的讲解页。
         <Button variant="outline" size="sm" onClick={onClose}>返回地图</Button>
-      </AlertDescription></Alert> : <Tabs value={activeTab} onValueChange={value => switchTab(value as LessonTab)}>
+      </AlertDescription></Alert> : <Tabs value={activeTab} onValueChange={value => {
+        if (value === 'lab') openLab(hasExperiment(page) ? page.id : activeLab ?? '')
+        else switchTab(value as LessonTab)
+      }}>
         {tabBar ? createPortal(bar, tabBar) : bar}
         <TabsContent value="reading" forceMount hidden={activeTab !== 'reading'}
           className="grid min-w-0 grid-cols-1 @3xl/reader:grid-cols-[clamp(13rem,20%,17rem)_minmax(0,1fr)]">
-          <ReadingRoute pages={lesson.pages} node={node} goal={lesson.goal} status={preview ? undefined : status}
+          <ReadingRoute pages={lesson.pages} screens={screens} node={node} goal={lesson.goal} status={preview ? undefined : status}
             index={safeIndex} visited={visited} onSelect={goTo} visible={activeTab === 'reading'} />
-          <div className="flex min-w-0 flex-col gap-5 px-4 py-5 @lg/reader:p-7 @[80rem]/reader:px-10">
+          {activeTab === 'reading' && <div className="flex min-w-0 flex-col gap-5 px-4 py-5 @lg/reader:p-7 @[80rem]/reader:px-10">
+            {!preview && identity().role === 'student' && <Badge variant="outline" className="self-start">
+              {lesson.reviewed_by_teacher
+                ? practiceCount ? '教师已发布 · 含练习' : '教师已发布 · 仅正文'
+                : lesson.source === 'scripted' ? '自动生成 · 未经教师审核' : '未经教师审核'}
+            </Badge>}
             {review?.state === 'review' && review.page === page.id && !page.placeholder && (
               <Alert className="border-amber-200 bg-amber-50 text-amber-950">
                 <AlertDescription className="space-y-2 text-amber-950">
@@ -660,7 +782,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
             )}
             {page.placeholder ? (
               <div className="space-y-3">
-                <PageHeading page={page} />
+                <PageHeading page={page} navigation={navigationForPage()} />
                 <Alert>
                   <AlertDescription className="flex flex-wrap items-center gap-2">
                     该页暂不可用
@@ -669,10 +791,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
                   </AlertDescription>
                 </Alert>
               </div>
-            ) : (
-              <ReadingPage key={page.id} project={project} page={page} pages={lesson.pages} onSource={onSource} onRelated={onRelated}
-                onOpenLab={openLab} />
-            )}
+            ) : content}
             {closePage && !preview && <Card className="gap-3 border-emerald-200 bg-emerald-50 px-4 py-4 shadow-none">
               <h4 className="font-semibold text-emerald-900">探索结算</h4>
               <div className="flex flex-wrap items-center gap-2">
@@ -689,6 +808,8 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
               </div>
             </Card>}
             {!closePage && canMarkExplored && <Button disabled={marking} onClick={() => void finishReading()}>标记已探索</Button>}
+            {!hasPractice && !preview && Boolean(project.progress[node.id]?.attempts) &&
+              <SubmissionHistory projectId={project.id} nodeId={node.id} />}
             {markError && <Alert variant="destructive"><AlertDescription>{markError}</AlertDescription></Alert>}
             <nav className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-4" aria-label="讲解分页">
               {(!closePage || preview || nextNode) && <Button variant="ghost" size="sm" onClick={onClose}>
@@ -703,7 +824,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
                 </Button>
               </div>
             </nav>
-          </div>
+          </div>}
         </TabsContent>
 
         {hasLab && <TabsContent value="lab" forceMount hidden={activeTab !== 'lab'} className="mx-auto w-full min-w-0 max-w-7xl space-y-5 p-4 sm:p-6">
@@ -720,17 +841,15 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
               ))}
             </nav>
           )}
-          {experimentPages.filter(item => item.id === activeLab || openedLabs.includes(item.id)).map(item => (
-            <div key={item.id} hidden={item.id !== activeLab}>
-              <ReadingPage project={project} page={item} experiment onSource={onSource} onRelated={onRelated}
-                entry={entry?.id === item.id ? entry : undefined} />
-            </div>
-          ))}
+          {activeTab === 'lab' && content}
         </TabsContent>}
 
         {hasPractice && <TabsContent value="practice" forceMount hidden={activeTab !== 'practice'} className="mx-auto w-full min-w-0 max-w-3xl p-4 sm:p-7">
-          {!practiceOpened && practiceCount === 0 && <p role="status" className="text-sm text-muted-foreground">练习题生成中…</p>}
-          {practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
+          {!modelConfigured && practiceCount === 0 && <p role="status" className="text-sm text-muted-foreground">本节测验尚未生成。配置模型后可继续准备测验，已有讲解和作答记录仍可查看。</p>}
+          {modelConfigured && !practiceOpened && practiceCount === 0 && <p role="status" className="text-sm text-muted-foreground">练习题生成中…</p>}
+          {practiceOpened && practiceCount === 0 && Boolean(project.progress[node.id]?.attempts) &&
+            <SubmissionHistory projectId={project.id} nodeId={node.id} />}
+          {modelConfigured && practiceOpened && practiceCount === 0 && <PracticeGeneration projectId={project.id} nodeId={node.id}
             onReady={setGeneratedPracticeCount} />}
           {practiceOpened && practiceCount > 0 && <PracticeReader projectId={project.id} nodeId={node.id} count={practiceCount} onProgress={onProgress}
             assessment={project.progress[node.id]?.assessment}
@@ -750,7 +869,7 @@ export function LessonReader({ tabBar, project, node, lesson, onProgress, onSour
             }} onReview={(id, hint) => {
               const position = reviewIndex(lesson.pages, id)
               setReview({ state: 'review', page: lesson.pages[position]?.id ?? null, hint })
-              goTo(position)
+              goTo(position, undefined, true)
             }} />}
         </TabsContent>}
       </Tabs>}

@@ -1,3 +1,4 @@
+import { useReadingState } from '@/components/ReadingMemory'
 import { useEffect, useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -7,10 +8,10 @@ import { cn } from '@/lib/utils'
 import { StepControls } from './labs/StepControls'
 
 export function AnnotatedSlide({ projectId, slide, focusNote }: { projectId: string; slide: LessonImage; focusNote?: number }) {
-  const [note, setNote] = useState(focusNote ?? 0)
+  const [note, setNote] = useReadingState('slide.note', focusNote ?? 0)
   useEffect(() => { if (focusNote !== undefined) setNote(focusNote) }, [focusNote])
   const [loaded, setLoaded] = useState(false)
-  const [overlay, setOverlay] = useState(true)
+  const [overlay, setOverlay] = useReadingState('slide.overlay', true)
   const arrow = useId()
   const reading = slide.reading
   const points = reading?.kind === 'current' ? reading.points : null
@@ -97,8 +98,8 @@ function binarySteps(values: number[], target: number, lines: ReturnType<typeof 
 
 export function SearchTrace({ trace, onLine, codeText }: { trace: NonNullable<LessonPage['trace']>; codeText?: string; onLine: (line: number | null) => void }) {
   const targetId = useId()
-  const [input, setInput] = useState(String(trace.target))
-  const [index, setIndex] = useState(0)
+  const [input, setInput] = useReadingState('LessonMedia.input', String(trace.target))
+  const [index, setIndex] = useReadingState('LessonMedia.index', 0)
   const target = Number(input)
   const steps = input.trim() && Number.isSafeInteger(target) ? binarySteps(trace.values, target, searchLines(codeText ?? '')) : []
   const step = steps[index]

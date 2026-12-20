@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useReadingState } from '@/components/ReadingMemory'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -32,7 +32,8 @@ export function LessonWalk({ walk, projectId, onExperiment }: {
   projectId: string
   onExperiment?: (step:number) => void
 }) {
-  const [index, select] = useState(0)
+  const [index, select] = useReadingState('LessonWalk.index', 0)
+  const [sourceOpen, setSourceOpen] = useReadingState('LessonWalk.source', false)
   const { tree, frames, lines, code, image, steps } = walk
   const frame = frames[index]
   const step = steps.steps[index]
@@ -71,7 +72,7 @@ export function LessonWalk({ walk, projectId, onExperiment }: {
     </div>
     <div className="flex flex-wrap items-start gap-2">
       {onExperiment && <Button onClick={() => onExperiment(walk.timeline.indexOf(frame))}>在实验中推演</Button>}
-      {image && <Collapsible className="min-w-0 flex-1">
+      {image && <Collapsible open={sourceOpen} onOpenChange={setSourceOpen} className="min-w-0 flex-1">
         <CollapsibleTrigger asChild><Button variant="outline">对照原图 · 第 {image.source.page} 页</Button></CollapsibleTrigger>
         <CollapsibleContent className="pt-2">
           <AnnotatedSlide projectId={projectId} slide={image} focusNote={notes?.length === 1 ? notes[0] : -1} />
@@ -82,8 +83,8 @@ export function LessonWalk({ walk, projectId, onExperiment }: {
 }
 
 export function Derivation({ items, render }: { items: Block[]; render: (block: Block) => React.ReactNode }) {
-  const [index, select] = useState(0)
-  const [all, setAll] = useState(false)
+  const [index, select] = useReadingState('derivation.index', 0)
+  const [all, setAll] = useReadingState('derivation.all', false)
   return <Card className="gap-4 p-4 shadow-none" aria-label="推导过程">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <Badge variant="secondary">推导 · {items.length} 步</Badge>

@@ -1,3 +1,4 @@
+import { useReadingState } from '@/components/ReadingMemory'
 import { MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node } from '@xyflow/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -110,9 +111,9 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
 }) {
   const base = useMemo(() => ({ root: block.root, children: block.children }), [block.root, block.children])
   const startOrder = block.mode === 'reconstruct' && block.default_order !== 'post' ? 'pre' : block.default_order ?? 'pre'
-  const [order, setOrder] = useState<Order>(startOrder)
-  const [compact, setCompact] = useState(() => Object.keys(base.children).length > 24)
-  const [swapped, setSwapped] = useState(false)
+  const [order, setOrder] = useReadingState<Order>('BinaryTraversal.order', startOrder)
+  const [compact, setCompact] = useReadingState('BinaryTraversal.compact', () => Object.keys(base.children).length > 24)
+  const [swapped, setSwapped] = useReadingState('BinaryTraversal.swapped', false)
   const board = useRef<HTMLDivElement>(null)
   const [narrow, setNarrow] = useState(false)
   useEffect(() => {
@@ -124,12 +125,12 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
-  const [index, setIndex] = useState(0)
-  const [answer, setAnswer] = useState<number | null>(null)
-  const [input, setInput] = useState(() => ordered(base, startOrder).join(' '))
-  const [middle, setMiddle] = useState(() => ordered(base, 'in').join(' '))
-  const [submitted, setSubmitted] = useState(() => ({ input: ordered(base, startOrder), middle: ordered(base, 'in') }))
-  const [error, setError] = useState('')
+  const [index, setIndex] = useReadingState('BinaryTraversal.index', 0)
+  const [answer, setAnswer] = useReadingState<number | null>('BinaryTraversal.answer', null)
+  const [input, setInput] = useReadingState('BinaryTraversal.input', () => ordered(base, startOrder).join(' '))
+  const [middle, setMiddle] = useReadingState('BinaryTraversal.middle', () => ordered(base, 'in').join(' '))
+  const [submitted, setSubmitted] = useReadingState('BinaryTraversal.submitted', () => ({ input: ordered(base, startOrder), middle: ordered(base, 'in') }))
+  const [error, setError] = useReadingState('BinaryTraversal.error', '')
   const tree = useMemo(() => {
     if (!swapped) return base
     const [left, right] = base.children[base.root]
@@ -160,8 +161,10 @@ export function BinaryTraversal({ block, onLine, codeText, firstLine, entry }: {
   useEffect(() => {
     onLine?.(codeLine)
   }, [codeLine, onLine])
+  const appliedEntry = useRef<typeof entry>(undefined)
   useEffect(() => {
-    if (!entry) return
+    if (!entry || appliedEntry.current === entry) return
+    appliedEntry.current = entry
     setSwapped(false)
     setOrder(startOrder)
     setAnswer(null)

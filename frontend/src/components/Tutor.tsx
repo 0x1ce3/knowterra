@@ -1,3 +1,4 @@
+import { canConfigure } from '@/lib/identity'
 import {
   AlertCircle, BookOpen, ChevronsUpDown, FileText, LoaderCircle,
   MessageSquare, Plus, Send, Trash2, Volume2, VolumeX, X,
@@ -393,7 +394,7 @@ export function Tutor({
                   结合已核对课件事实、当前页要点与近期错题，先给线索启发，再陪你一步步推通。
                 </p>
               </div>
-              {!canChat && (
+              {!canChat && canConfigure() && (
                 <Button type="button" variant="outline" size="sm" onClick={onConfig}>
                   {isStaticPreview ? '静态预览说明' : '去配置模型'}
                 </Button>

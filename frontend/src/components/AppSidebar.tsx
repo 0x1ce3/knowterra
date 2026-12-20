@@ -1,3 +1,4 @@
+import { canCreate, identity } from '@/lib/identity'
 import {
   CheckCircle2, ChevronRight, ChevronsUpDown, Circle,
   CircleHelp, FileText, FolderKanban, FolderPlus, Trash2,
@@ -29,6 +30,7 @@ interface AppSidebarProps {
   onDeleteProject: (id: string) => void
   onSelectNode: (node: KnowledgeNode, region: Region) => void
   onSelectMaterial: (material: MaterialSummary) => void
+  onOpenSource: (materialId: string, page: number) => void
   onOpenCreateProject: () => void
 }
 
@@ -41,6 +43,7 @@ export function AppSidebar({
   onDeleteProject,
   onSelectNode,
   onSelectMaterial,
+  onOpenSource,
   onOpenCreateProject,
 }: AppSidebarProps) {
   return (
@@ -82,7 +85,7 @@ export function AppSidebar({
                       {item.id === project.id && (
                         <CheckCircle2 className="size-3.5 text-primary" />
                       )}
-                      {item.format !== 'example' && (
+                      {item.format !== 'example' && (!identity().role || identity().role === 'owner') && (
                         <Button
                           type="button"
                           variant="ghost"
@@ -100,17 +103,17 @@ export function AppSidebar({
                     </div>
                   </DropdownMenuItem>
                 ))}
-                <DropdownMenuSeparator />
+                {canCreate() && <><DropdownMenuSeparator />
                 <DropdownMenuItem onClick={onOpenCreateProject} className="gap-2">
                   <FolderPlus className="size-4" />
                   <span>新建工程</span>
-                </DropdownMenuItem>
+                </DropdownMenuItem></>}
               </DropdownMenuContent>
             </DropdownMenu>
           </SidebarMenuItem>
         </SidebarMenu>
 
-        <Button
+        {canCreate() && <Button
           variant="outline"
           size="sm"
           className="w-full justify-start"
@@ -118,7 +121,7 @@ export function AppSidebar({
         >
           <FolderPlus className="size-3.5" />
           <span>新建工程</span>
-        </Button>
+        </Button>}
       </SidebarHeader>
 
       <SidebarContent>
@@ -206,7 +209,30 @@ export function AppSidebar({
           <TabsContent value="materials" className="mt-0 min-h-0 flex-1 overflow-y-auto">
             {project.source_coverage && (
               <div className="space-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
-                <p>已归档 {project.source_coverage.total - project.source_coverage.unmapped.length}/{project.source_coverage.total} 页</p>
+                <p>已记录去向 {project.source_coverage.total - project.source_coverage.unmapped.length}/{project.source_coverage.total} 页</p>
+                {!!project.source_corrections?.length && (
+                  <Collapsible defaultOpen>
+                    <CollapsibleTrigger asChild>
+                      <Button variant="ghost" size="sm" className="group px-0">
+                        <ChevronRight className="size-4 group-data-[state=open]:rotate-90" />
+                        课件勘误 · {project.source_corrections.length} 条待核
+                      </Button>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent className="space-y-2 pb-2">
+                      {project.source_corrections.map(edit => (
+                        <Button key={`${edit.material_id}:${edit.page}:${edit.line}`}
+                          onClick={() => onOpenSource(edit.material_id, edit.page)}
+                          variant="outline" className="h-auto w-full min-w-0 flex-col items-start gap-1 p-2 text-left text-xs">
+                          <span className="w-full truncate text-muted-foreground">
+                            {project.materials.find(m => m.id === edit.material_id)?.filename} · 第 {edit.page} 页
+                          </span>
+                          <span className="w-full wrap-anywhere whitespace-normal">{edit.quote}</span>
+                          <span className="text-muted-foreground">查看原页</span>
+                        </Button>
+                      ))}
+                    </CollapsibleContent>
+                  </Collapsible>
+                )}
                 {project.regions.flatMap(region => region.nodes).filter(n => n.teaching_role === 'review').map(n =>
                   <p key={n.id}>待核 · {n.title} · {n.teaching_reason}</p>
                 )}

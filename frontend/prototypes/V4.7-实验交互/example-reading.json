@@ -1,0 +1,11 @@
+{
+  "type":"lab","view":"interaction","version":2,
+  "title":"匀加速运动的位移",
+  "goal":"每隔一秒读一次位置，物体每秒走过的距离相同吗？",
+  "sources":[{"id":"s1","material_id":"motion-demo","page":1,"quote":"时间 0、1、2、3 秒对应位置 0、1、4、9 米。"}],
+  "activity":{"kind":"range","input_label":"时间","input_unit":"s","output_label":"位置","output_unit":"m","initial":0,"target":2,"observe":"increments","values":[["0","0"],["1","1"],["2","4"],["3","9"]]},
+  "checkpoint":{"question":"时间从 0 s 到 1 s，再到 2 s。第二步和第一步相比，位置的增量会怎样变化？",
+    "options":[{"id":"increase","label":"增大"},{"id":"decrease","label":"减小"},{"id":"equal","label":"不变"}],
+    "correct_id":"increase","explanation":"按显示读数，第一步位置变化 +1 m，第二步变化 +3 m。"},
+  "teaching":{"why":"把读数移到第 1 秒，分别从两次相邻读数相减，比较两个时间间隔内的位移。","hints":{"equal":"两段的时间相同，再对照位移。","decrease":"按后一个位置减前一个位置，注意先后顺序。"}}
+}

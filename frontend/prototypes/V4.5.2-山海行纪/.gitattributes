@@ -1,0 +1,5 @@
+# Preserve the verified HTML and the upstream registry's byte comparisons.
+*.html -text
+src/components/liquid-glass/** -text
+*.tgz binary
+*.cjs text eol=lf

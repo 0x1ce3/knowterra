@@ -21,6 +21,7 @@ import type {
   PublishLessonResponse,
   SendMessageResult,
   ServiceStatus,
+  ReleaseHistory,
 } from './api'
 
 type ApiScope = string | { id: string; title: string; level: NodeLevel | 'region' }
@@ -511,9 +512,10 @@ export const staticApi = {
   progress: async (
     projectId: string,
     nodeId: string,
-    action: 'open' | 'mark' | 'answer',
-    option?: number,
+    ...args: ['open' | 'mark'] | ['answer', number, { draft_key: string; submission_id: string }]
   ): Promise<ProgressResult> => {
+    const action = args[0]
+    const option = action === 'answer' ? args[1] : undefined
     const bundle = await loadBundle(projectId)
     const node = findNode(bundle, nodeId)
     const groups = bundle.practices[nodeId]
@@ -604,7 +606,7 @@ export const staticApi = {
     nodeId: string,
     set: number,
     options: number[],
-    visitedPages: string[],
+    submission: { draft_key: string; submission_id: string; visited_pages: string[] },
   ): Promise<{ result: PracticeFeedback[]; progress: NodeProgress }> => {
     const bundle = await loadBundle(projectId)
     const node = findNode(bundle, nodeId)
@@ -616,7 +618,7 @@ export const staticApi = {
     }
 
     const currentState = readProjectState(projectId)
-    const result = buildFeedback(bundle, node, questions, options, visitedPages, resolvedProgressMap(bundle, currentState))
+    const result = buildFeedback(bundle, node, questions, options, submission.visited_pages, resolvedProgressMap(bundle, currentState))
     const allCorrect = result.every(item => item.correct)
 
     let nextProgress: NodeProgress = {
@@ -663,6 +665,26 @@ export const staticApi = {
     }
 
     return { result, progress: nextProgress }
+  },
+
+  submissionHistory: async (projectId: string, nodeId: string, _signal?: AbortSignal) => {
+    const state = readProjectState(projectId)
+    const submissions = Object.entries(state.attempts[nodeId] ?? {}).map(([set, pair]) => ({
+      submission_id: `static-${projectId}-${nodeId}-${set}`,
+      set_index: Number(set),
+      draft_key: `static:${projectId}:${nodeId}:${set}`,
+      submitted_at: null,
+      published_at: null,
+      questions: null,
+      result: pair.latest.map(item => ({
+        selected_option: item.selected_option,
+        correct: item.correct,
+        answer_index: item.answer_index,
+        explanation: item.explanation,
+        ...(item.hint ? { hint: item.hint } : {}),
+      })),
+    }))
+    return { submissions }
   },
 
   lessonReview: async (
@@ -801,6 +823,22 @@ export const staticApi = {
       quality: null,
       review_flags: node.lesson.review_flags ?? [],
     }
+  },
+
+  lessonVersions: async (_projectId: string, _nodeId: string, _signal?: AbortSignal): Promise<ReleaseHistory> => ({
+    revision: 'static-preview',
+    scope: 'body',
+    question_count: 0,
+    questions_changed: false,
+    goal_changed: false,
+    order_changed: false,
+    pages: [],
+    practice: [],
+    versions: [],
+  }),
+
+  restoreLesson: async (_projectId: string, _nodeId: string, _version: number, _expected: string): Promise<Project> => {
+    throw staticError(PREVIEW_ONLY_MESSAGE, 503)
   },
 
   publishLesson: async (projectId: string, nodeId: string): Promise<PublishLessonResponse> => {

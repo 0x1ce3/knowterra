@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import type { KnowledgeNode, LessonPage } from '@/lib/api'
-import { routeLabel } from '@/lib/reading-layout'
+import { readingRole, type ReadingScreen } from '@/lib/reading-layout'
 import { cn } from '@/lib/utils'
 import { LessonText } from './LessonText'
 
@@ -23,8 +23,9 @@ function Crystal({ mastered }: { mastered: boolean }) {
   </svg>
 }
 
-export function ReadingRoute({ pages, node, goal, status, index, visited, onSelect, visible }: {
+export function ReadingRoute({ pages, screens, node, goal, status, index, visited, onSelect, visible }: {
   pages: LessonPage[]; node: KnowledgeNode; goal?: string | null; status?: string
+  screens: ReadingScreen[]
   index: number; visited: ReadonlySet<string>; onSelect: (index: number) => void; visible: boolean
 }) {
   const track = useRef<HTMLDivElement>(null)
@@ -69,19 +70,25 @@ export function ReadingRoute({ pages, node, goal, status, index, visited, onSele
     </div>
     <div ref={track} data-lesson-stepper className="flex gap-1 overflow-x-auto overscroll-x-contain p-1 @3xl/reader:max-h-[max(10rem,calc(100cqh-13rem))] @3xl/reader:flex-col @3xl/reader:overflow-y-auto">
       {pages.map((page, i) => {
-        const title = routeLabel(pages, i)
+        const { label: title, count, position } = screens[i]
+        const role = readingRole(page)
+        const part = count > 1 ? `，本环节第 ${position} 屏，共 ${count} 屏` : ''
         const current = index === i
         const seen = visited.has(page.id) && !current
         return <Button key={page.id} ref={current ? active : undefined} variant="ghost"
-          aria-current={current ? 'page' : undefined} aria-label={`${i + 1}. ${title}${seen ? '，已读' : ''}`}
+          aria-current={current ? 'page' : undefined} aria-label={`${i + 1}. ${title}，${role}${part}${seen ? '，已读' : ''}`}
           title={title} onClick={() => onSelect(i)}
           className={cn('h-auto min-h-9 max-w-52 justify-start gap-2 px-2 py-1.5 text-start text-sm @3xl/reader:min-h-11 @3xl/reader:max-w-none @3xl/reader:py-2 @3xl/reader:whitespace-normal',
+            position > 1 && '@3xl/reader:ml-3',
             current ? 'bg-card font-semibold text-primary shadow-xs ring-1 ring-border hover:bg-card hover:text-primary' : 'text-muted-foreground')}>
           <span aria-hidden="true" className={cn('grid size-6 shrink-0 place-items-center rounded-full font-mono text-xs',
             current ? 'bg-primary text-primary-foreground' : seen ? 'bg-primary/10 text-primary' : 'border border-border')}>
             {seen ? <Check className="size-3.5" /> : String(i + 1).padStart(2, '0')}
           </span>
-          <span className="min-w-0 truncate @3xl/reader:overflow-visible @3xl/reader:whitespace-normal @3xl/reader:wrap-anywhere">{title}</span>
+          <span className="min-w-0 truncate @3xl/reader:overflow-visible @3xl/reader:whitespace-normal @3xl/reader:wrap-anywhere">
+            {role !== '必学' && <span className="mr-1.5 text-xs text-primary">{role}</span>}
+            {title}
+          </span>
         </Button>
       })}
     </div>
