@@ -41,7 +41,8 @@ type Overlay = 'create' | 'settings' | 'source' | 'material' | null
 function learningNodes(project:Project) {
   const nodes=project.regions.flatMap(region=>region.nodes)
   if(!project.exploration_map)return nodes
-  const targets=new Set(courseIndex(project.exploration_map,nodes).ids)
+  const index=courseIndex(project.exploration_map,nodes)
+  const targets=new Set([...index.ids,...index.unassigned])
   return nodes.filter(n=>targets.has(n.id))
 }
 

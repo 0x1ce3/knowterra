@@ -112,3 +112,16 @@ test('pure groups, duplicate references and legacy single-lesson maps stay navig
   assert.equal(index.paths.get('one').length,3)
   assert.deepEqual(routeSteps(index,[],{one:{explored:true}}).pending,[])
 })
+test('keeps teachable nodes omitted by the spatial map in an explicit fallback list',()=>{
+  const root={id:'root',node_ids:['placed','overview'],title:'课',children:[]}
+  const nodes=[
+    {id:'placed',title:'已上图',teaching_role:'lesson'},
+    {id:'overview',title:'本层导览',level:'chapter'},
+    {id:'missing',title:'未上图',teaching_role:'lesson'},
+    {id:'reference',title:'原文参考',teaching_role:'reference'},
+  ]
+  const index=courseIndex(root,nodes)
+  assert.deepEqual(index.ids,['placed'])
+  assert.deepEqual(index.unassigned,['missing'])
+  assert.equal(index.paths.has('missing'),false)
+})
