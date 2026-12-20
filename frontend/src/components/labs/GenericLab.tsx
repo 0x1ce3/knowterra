@@ -1,3 +1,4 @@
+import { AskExperiment } from '@/components/StudyGlass'
 import { useReadingNumber, useReadingState } from '@/components/ReadingMemory'
 import dagre from '@dagrejs/dagre'
 import { useId, useMemo } from 'react'
@@ -161,6 +162,11 @@ function FrameLab({ lab }: { lab: LegacyLabBlock }) {
               </section>
             )}
             {step === frames.length - 1 && nextGate < 0 && <span className="text-sm" role="status">实验已完成</span>}
+            <AskExperiment describe={() => [
+              lab.title, '第 ' + (step + 1) + ' 步', frame.text,
+              checkpoint && !answered && checkpoint.question,
+              checkpoint && wrong !== null && '我选了「' + checkpoint.options[wrong] + '」',
+            ].filter(Boolean).join('，')} />
             <StepControls playback step={step} length={frames.length} onChange={goTo} onReset={reset}
               lastReachable={lastReachable} nextDisabled={!canAdvance} />
           </div>

@@ -276,7 +276,7 @@ async function main() {
     await select(/^3 · 关系判断/)
     await btn('S').click()
     await byText('预测正确 · S')
-    await select(/^4 ·/)
+    await select(/^4 · 核对原文/)
     await page.getByText(/实验数据或出处待核/).waitFor()
     assert.equal(await options.count(), 0)
     const sourceButtons = scroll.locator('[aria-label="课件依据"] button')
@@ -303,6 +303,19 @@ async function main() {
     await select(/Fourier/)
     assert.equal(await value(terms), '1', 'Other node must not inherit the previous slider')
     await shot('darkfourier')
+    const tick = page.locator('[data-slot=chart] text').first()
+    const contrast = await tick.evaluate(el => {
+      function luminance(rgb) {
+        const [r,g,b] = rgb.match(/\d+/g).slice(0,3).map(v => +v / 255)
+          .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+        return .2126*r + .7152*g + .0722*b
+      }
+      const ink = luminance(getComputedStyle(el).fill)
+      const paper = luminance(getComputedStyle(el.closest('[data-slot=card]')).backgroundColor)
+      return (Math.max(ink,paper)+.05)/(Math.min(ink,paper)+.05)
+    })
+    assert.ok(contrast >= 4.5, 'Chart scale must be legible')
+    console.log('Dark chart scale contrast:', contrast.toFixed(2))
 
     // Exercise the same production UI with WebGL2 denied, including focus and keyboard use.
     await page.addInitScript(() => {

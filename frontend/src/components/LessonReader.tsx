@@ -1,4 +1,5 @@
-import { ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
+import { ExperimentQuestion, StudyButton, StudyLens } from '@/components/StudyGlass'
+import { FlaskConical, ArrowLeft, ArrowRight, FileText, Map as MapIcon, ArrowRightLeft, BookOpen, Check, CircleCheck, CircleHelp, Lightbulb, ListOrdered, TriangleAlert } from 'lucide-react'
 import { LessonText } from './LessonText'
 import { continuation } from '@/lib/study-route'
 import { firstReadingPage, readingKey } from '@/lib/lesson-sync'
@@ -195,7 +196,7 @@ function ReadingPage({ project, sourceRefs, page, pages, onRelated, onSource, ex
           <CollapsibleTrigger asChild><Button variant="outline" size="sm">核对本页要点</Button></CollapsibleTrigger>
           <CollapsibleContent>{summary}</CollapsibleContent>
         </Collapsible>}
-        {!experiment && onOpenLab && hasExperiment(page) && <Button variant="outline" onClick={() => onOpenLab(page.id)}>专注查看 · {activityLabel(page)}</Button>}
+        {!experiment && onOpenLab && hasExperiment(page) && <StudyButton variant="outline" onClick={() => onOpenLab(page.id)}>专注查看 · {activityLabel(page, validBlocks)}</StudyButton>}
         {sourceLinks && sourceLinks.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 text-muted-foreground" aria-label="课件依据">
             <FileText aria-hidden="true" className="mr-1 size-4" />
@@ -447,10 +448,10 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
         {count > 1 && <nav aria-label="测验分组" className="flex flex-wrap gap-2">
           {Array.from({ length: count }, (_, i) => {
             const state = assessment?.group_states?.[i]
-            return <Button key={i} size="sm" variant={set === i ? 'default' : 'outline'} disabled={busy}
+            return <StudyButton key={i} size="sm" variant={set === i ? 'default' : 'outline'} disabled={busy}
               aria-current={set === i ? 'step' : undefined} onClick={() => changeSet(i)}>
               第 {i + 1} 组{state === 'passed' ? ' · 通过' : state === 'review' ? ' · 待订正' : ''}
-            </Button>
+            </StudyButton>
           })}
         </nav>}
         {assessment && assessment.attempted > 0 && <div className="flex flex-wrap items-center gap-2">
@@ -527,21 +528,21 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
             </Card>
           )
         })}
-        {!data.result ? <Button disabled={busy || choices.some(choice => choice < 0)} onClick={() => void submit()}>{retryOnly ? '提交错题' : '提交这组测验'}</Button> : (
+        {!data.result ? <StudyButton disabled={busy || choices.some(choice => choice < 0)} onClick={() => void submit()}>{retryOnly ? '提交错题' : '提交这组测验'}</StudyButton> : (
           <div className="flex flex-wrap items-center gap-2">
-            {missed.length > 0 && <Button onClick={() => {
+            {missed.length > 0 && <StudyButton onClick={() => {
               const retry = corrections(data.result!)
               edit(retry.choices, retry.indices)
               setData({ ...data, result: null })
               moveTo()
-            }}>重练错题</Button>}
-            {next !== undefined && next >= 0 && <Button variant={missed.length ? 'outline' : 'default'}
-              onClick={() => changeSet(next)}>前往第 {next+1} 组</Button>}
-            <Button variant="outline" onClick={() => {
+            }}>重练错题</StudyButton>}
+            {next !== undefined && next >= 0 && <StudyButton variant={missed.length ? 'outline' : 'default'}
+              onClick={() => changeSet(next)}>前往第 {next+1} 组</StudyButton>}
+            <StudyButton variant="outline" onClick={() => {
               edit(data.questions.map(() => -1), null)
               setData({ ...data, result: null })
               moveTo()
-            }}>重做本组</Button>
+            }}>重做本组</StudyButton>
           </div>
         )}
       </>}
@@ -549,11 +550,11 @@ function PracticeReader({ projectId, nodeId, count, assessment, onReview, onProg
   )
 }
 
-export function LessonReader({ tabBar, project, node, lesson, modelConfigured, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false, initialPageId, onReadingPageChange }: {
+export function LessonReader({ tabBar, project, node, lesson, modelConfigured, onProgress, onSource, onRelated, onAsk, onExperimentReady, onClose, onRetry, retryDisabled, preview = false, initialPageId, returnIndex, onReadingPageChange }: {
   modelConfigured: boolean
   project: Project; node: KnowledgeNode; lesson: NonNullable<KnowledgeNode['lesson']>; onProgress: UpdateProgress
   onSource: (materialId: string, page: number) => void; onRelated: (id: string) => void
-  onAsk?: (question: string, page: ReadingPageContext | null) => void
+  onAsk?: (question: string, page: ReadingPageContext | null, independent?: boolean) => void
   onExperimentReady: (project: Project, nodeId: string) => void
   onClose: () => void
   onRetry?: () => void
@@ -561,6 +562,7 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   preview?: boolean
   tabBar: HTMLDivElement | null
   initialPageId?: string | null
+  returnIndex?: number
   onReadingPageChange?: (page: ReadingPageContext | null) => void
 }) {
   // Explicit jumps and the existing wrong-answer review take precedence.
@@ -591,9 +593,11 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
     // Only the opened lesson warms its exercises. Explicit practice requests promote the same job.
     void api.requestPractice(project.id, node.id, false, true).catch(() => {})
   }, [modelConfigured, lesson.practice_pending, lesson.source, node.id, practiceCount, practiceOpened, preview, project.id])
-  const activities = useMemo(() => activityDirectory(lesson.pages), [lesson.pages])
+  const activities = useMemo(() => activityDirectory(lesson.pages, project.materials, node.source_refs),
+    [lesson.pages, project.materials, node.source_refs])
   const [reference, setReference] = useState<ReferenceId>()
-  const preferred = activities.find(item => hasModel(item.page)) ?? activities[0]
+  const preferred = activities.find(item => item.label !== '核对原文' && hasModel(item.page)) ??
+    activities.find(item => item.label !== '核对原文') ?? activities[0]
   const canGenerateLab = !preview && Boolean(node.can_generate_lab)
   const hasLab = activities.length > 0 || canGenerateLab
   const activeTab = (tab === 'practice' && !hasPractice) || (tab === 'lab' && !hasLab) ? 'reading' : tab
@@ -699,6 +703,15 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
     requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }))
   }
 
+  // Citations can target the same page multiple times. Navigate in place so the
+  // live practice attempt, visited pages and memory for other steps survive.
+  const lastReturn = useRef(returnIndex)
+  useLayoutEffect(() => {
+    if (lastReturn.current === returnIndex) return
+    lastReturn.current = returnIndex
+    if (initialPageId) goTo(lesson.pages.findIndex(item => item.id === initialPageId), undefined, true)
+  })
+
   function openLab(id: string, step?: number) {
     setEntry(step === undefined ? undefined : {id,step})
     switchTab('lab', step !== undefined, id)
@@ -756,10 +769,11 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
   const status = project.progress[node.id]?.mastered ? '已掌握' : review?.state === 'review' ? '待回学' : project.progress[node.id]?.explored ? '已探索' :
     review?.state === 'unseen' ? '未探索' : '探索中'
 
-  const bar = <TabsList className="terra-lesson-tabs max-w-full [&_button]:px-2 [&_button]:text-xs @lg/reader:[&_button]:px-4 @lg/reader:[&_button]:text-sm" aria-label="微课内容">
-    <TabsTrigger value="reading">基础讲解</TabsTrigger>
-    {hasLab && <TabsTrigger value="lab">交互实验</TabsTrigger>}
-    {hasPractice && <TabsTrigger value="practice">测验</TabsTrigger>}
+  const bar = <TabsList data-glass-host="" className="terra-lesson-tabs max-w-full [&_button]:px-2 [&_button]:text-xs @lg/reader:[&_button]:px-4 @lg/reader:[&_button]:text-sm" aria-label="微课内容">
+    <StudyLens stationary tinted={!tabBar} />
+    <TabsTrigger value="reading"><BookOpen aria-hidden="true" />基础讲解</TabsTrigger>
+    {hasLab && <TabsTrigger value="lab" title={Array.from(new Set(activities.map(item => item.label))).join(' · ') || '按需生成实验'}><FlaskConical aria-hidden="true" />交互实验</TabsTrigger>}
+    {hasPractice && <TabsTrigger value="practice"><CircleCheck aria-hidden="true" />测验</TabsTrigger>}
   </TabsList>
 
   return (
@@ -782,12 +796,14 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
       {!page ? <Alert><AlertDescription className="flex flex-wrap items-center gap-2">
         暂无可阅读的讲解页。
         <Button variant="outline" size="sm" onClick={onClose}>返回地图</Button>
-      </AlertDescription></Alert> : <Tabs value={activeTab} onValueChange={value => {
+      </AlertDescription></Alert> : <ExperimentQuestion.Provider value={onAsk && !preview ? text =>
+        onAsk(text, activePage ? { id: activePage.id, title: activePage.title, claim: activePage.claim } : null,
+          activeTab === 'lab' && !!reference) : undefined}>
+      <Tabs value={activeTab} onValueChange={value => {
         if (value === 'lab') {
           if (reference) switchTab('lab', false, activeLab, page.id, reference)
           else openLab(hasExperiment(page) ? page.id : activeLab ?? '')
-        }
-        else switchTab(value as LessonTab)
+        } else switchTab(value as LessonTab)
       }}>
         {tabBar ? createPortal(bar, tabBar) : bar}
         <TabsContent value="reading" forceMount hidden={activeTab !== 'reading'}
@@ -851,24 +867,24 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
               <SubmissionHistory projectId={project.id} nodeId={node.id} />}
             {markError && <Alert variant="destructive"><AlertDescription>{markError}</AlertDescription></Alert>}
             <nav className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t pt-4" aria-label="讲解分页">
-              {(!closePage || preview || nextNode) && <Button variant="ghost" size="sm" onClick={onClose}>
+              {(!closePage || preview || nextNode) && <StudyButton variant="ghost" size="sm" onClick={onClose}>
                 <MapIcon aria-hidden="true" />返回地图
-              </Button>}
+              </StudyButton>}
               <div className="ml-auto flex items-center gap-2">
-                <Button variant="outline" size="sm" disabled={safeIndex === 0} onClick={() => goTo(safeIndex - 1)}>
+                <StudyButton variant="outline" size="sm" disabled={safeIndex === 0} onClick={() => goTo(safeIndex - 1)}>
                   <ArrowLeft aria-hidden="true" />上一页
-                </Button>
-                <Button size="sm" disabled={!hasNext} onClick={() => goTo(safeIndex + 1)}>
+                </StudyButton>
+                <StudyButton size="sm" disabled={!hasNext} onClick={() => goTo(safeIndex + 1)}>
                   下一页<ArrowRight aria-hidden="true" />
-                </Button>
+                </StudyButton>
               </div>
             </nav>
           </div>}
         </TabsContent>
 
         {hasLab && <TabsContent value="lab" forceMount hidden={activeTab !== 'lab'} className="mx-auto w-full min-w-0 max-w-7xl space-y-5 p-4 sm:p-6">
-          <nav aria-label="实验目录" className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={() => switchTab('reading')}><ArrowLeft />回到刚才的讲解</Button>
+          <nav aria-label="实验目录" className="study-dock flex flex-wrap items-center gap-2">
+            <StudyButton size="sm" variant="outline" onClick={() => switchTab('reading')}><ArrowLeft />回到刚才的讲解</StudyButton>
             <Select value={reference ?? (activeLab ? 'page:' + activeLab : '')} onValueChange={value => {
               if (value === 'fourier' || value === 'wavefunction') {
                 switchTab('lab', false, activeLab, page.id, value)
@@ -892,7 +908,7 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
               </SelectContent>
             </Select>
             {!reference && activePage && activePage.id !== page.id &&
-              <Button variant="ghost" size="sm" onClick={() => goTo(lesson.pages.indexOf(activePage))}>读这一页</Button>}
+              <StudyButton variant="ghost" size="sm" onClick={() => goTo(lesson.pages.indexOf(activePage))}>读这一页</StudyButton>}
             {!reference && canGenerateLab && activeTab === 'lab' && <ExperimentGeneration projectId={project.id} nodeId={node.id}
               onReady={showExperiment} />}
           </nav>
@@ -935,7 +951,8 @@ export function LessonReader({ tabBar, project, node, lesson, modelConfigured, o
               goTo(position, undefined, true)
             }} />}
         </TabsContent>}
-      </Tabs>}
+      </Tabs>
+      </ExperimentQuestion.Provider>}
     </div>
   )
 }

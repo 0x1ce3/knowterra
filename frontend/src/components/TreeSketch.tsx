@@ -6,7 +6,7 @@ export function TreeSketch({ title, tree, path }: { title: string; tree: NonNull
   const radius = nodes.length <= 3 ? 30 : nodes.length > 9 ? 15 : 18
   const description = edges.map(({ from, to }) =>
     `${nodes[from].label} 的${to < from ? '左' : '右'}孩子是 ${nodes[to].label}`).join('，')
-  return <Card className="gap-2 rounded-xl border-primary/15 bg-linear-to-b from-card to-indigo-50/70 px-5 py-5 shadow-none">
+  return <Card className="gap-2 rounded-xl border-primary/15 bg-linear-to-b from-card to-primary/5 px-5 py-5 shadow-none">
     <figure className="space-y-3">
       <figcaption className="text-sm font-semibold text-primary">{title}</figcaption>
       <svg viewBox={`0 0 360 ${height}`} role="img" aria-label={description} className="mx-auto w-full max-w-sm">

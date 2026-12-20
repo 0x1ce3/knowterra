@@ -26,10 +26,11 @@ export function proofRuns(page: LessonPage) {
   return runs
 }
 
-export function activityLabel(page: LessonPage) {
+export function activityLabel(page: LessonPage, valid?: boolean[]) {
   if (page.placeholder) return
   if (page.trace) return '查找推演'
-  for (const block of page.blocks) {
+  for (const [index, block] of page.blocks.entries()) {
+    if (valid && !valid[index]) continue
     switch (block.type) {
       case 'binary-traversal': return '二叉树推演'
       case 'tree-representation': return '树形结构'
@@ -42,8 +43,9 @@ export function activityLabel(page: LessonPage) {
   }
   if (proofRuns(page).size) return '分步推导'
   if (page.blocks.some(b => b.type === 'steps' && b.steps?.length)) return '逐步推演'
-  if (page.blocks.some(b => b.type === 'prediction')) return '随堂预测'
+  if (page.blocks.some((b, i) => b.type === 'prediction' && (!valid || valid[i]))) return '随堂预测'
   if (page.blocks.some(b => b.type === 'diagram' && b.items?.length)) return '图解对照'
+  if (valid?.includes(false)) return '核对原文'
 }
 
 export function hasExperiment(page: LessonPage) {
@@ -55,9 +57,13 @@ export function hasModel(page: LessonPage) {
     b.type === 'binary-traversal' || b.type === 'tree-representation'))
 }
 
-export function activityDirectory(pages: LessonPage[]) {
+// Keep the original page and its separators intact. A bad source still has a
+// destination, but the menu must not promise controls the reader will block.
+export function activityDirectory(pages: LessonPage[], materials?: MaterialSummary[], nodeRefs: SourceRef[] = []) {
   return pages.flatMap((page, index) => {
-    const label = activityLabel(page)
+    const refs = [...(page.sources ?? []), ...nodeRefs]
+    const valid = materials && page.blocks.map(b => canBindLab(b, materials, refs))
+    const label = activityLabel(page, valid)
     return label ? [{ page, label, number: index + 1 }] : []
   })
 }

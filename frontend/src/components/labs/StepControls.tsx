@@ -2,7 +2,7 @@ import { useReadingState } from '@/components/ReadingMemory'
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { StudyButton as Button } from '@/components/StudyGlass'
 import { LabSlider } from './LabSlider'
 
 interface StepControlsProps {
@@ -45,7 +45,7 @@ export function StepControls({ step, length, onChange, nextDisabled, lastReachab
   const seek = (n: number) => { setPlaying(false); onChange(n) }
   if (length <= 1) return null
   return (
-    <div ref={root} className="flex flex-wrap items-center gap-1 pt-2">
+    <div ref={root} className="study-dock mt-2 flex flex-wrap items-center gap-1">
       {playback && <>
         <Button size="icon-sm" type="button" aria-label={playing ? '暂停演示' : '播放演示'}
           disabled={stop} onClick={() => setPlaying(!playing)}>{playing ? <Pause /> : <Play />}</Button>

@@ -1,3 +1,5 @@
+import { Dialog, DialogContent, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
+import { StudyBackdrop, StudyButton } from '@/components/StudyGlass'
 import { canConfigure } from '@/lib/identity'
 import {
   AlertCircle, BookOpen, ChevronsUpDown, FileText, LoaderCircle,
@@ -88,6 +90,9 @@ export function Tutor({
   const [loadingSessions, setLoadingSessions] = useState(true)
   const [loadingMessages, setLoadingMessages] = useState(false)
   const [draft, setDraft] = useState('')
+  const [savedDraft, setSavedDraft] = useState('')
+  const lastPrompt = useRef('')
+  const [deleting, setDeleting] = useState<ChatSessionSummary | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [animatedReplyId, setAnimatedReplyId] = useState<string | null>(null)
@@ -98,7 +103,11 @@ export function Tutor({
   const inFlight = useRef(false)
 
   useEffect(() => {
-    if (draftRequest) setDraft(draftRequest.text)
+    if (!draftRequest) return
+    // Keep a manually edited question available when a new lab prefill arrives.
+    if (draft && draft !== lastPrompt.current) setSavedDraft(draft)
+    lastPrompt.current = draftRequest.text
+    setDraft(draftRequest.text)
   }, [draftRequest])
 
   const nodeTitleMap = useMemo(() => {
@@ -224,6 +233,7 @@ export function Tutor({
 
   async function removeSession(sessionId: string) {
     if (busy) return
+    setBusy(true)
     setError('')
     try {
       await api.deleteSession(project.id, sessionId)
@@ -239,6 +249,8 @@ export function Tutor({
       }
     } catch (cause) {
       setError(errorText(cause))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -250,11 +262,11 @@ export function Tutor({
 
   async function sendQuestion(rawQuestion: string) {
     const question = rawQuestion.trim()
-    if (!question || !canChat || inFlight.current) return
+    if (!question || !canChat || question.length > 1500 || loadingSessions || loadingMessages || inFlight.current) return
     inFlight.current = true
     if (soundEnabled) prepareSound()
     followMessages.current = true
-    setDraft('')
+    if (rawQuestion === draft) setDraft('')
     setError('')
     setBusy(true)
 
@@ -288,7 +300,7 @@ export function Tutor({
     } catch (cause) {
       setError(errorText(cause))
       setMessages(previousMessages)
-      setDraft(question)
+      setDraft(current => current || question)
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -304,23 +316,25 @@ export function Tutor({
 
   return (
     <aside className="flex h-full min-h-0 flex-col" aria-label="AI 助教">
-      <div className="flex items-center justify-between gap-2 border-b bg-white/85 px-3 py-2.5 backdrop-blur-sm">
+      <div data-study-surface="" className="terra-sanctum-header flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2.5">
+        <StudyBackdrop />
+        <h2 className="shrink-0 text-sm font-semibold">AI 助教</h2>
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button
+              <StudyButton clear
                 type="button"
                 variant="ghost"
                 size="sm"
                 className="h-8 min-w-0 max-w-full justify-start gap-1.5 px-2 font-medium"
-                disabled={loadingSessions || busy}
+                aria-label="切换对话" disabled={loadingSessions || loadingMessages || busy}
               >
                 <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="truncate text-xs sm:text-sm">
                   {activeSession ? activeSession.title : '新对话'}
                 </span>
                 <ChevronsUpDown className="size-3.5 shrink-0 text-muted-foreground" />
-              </Button>
+              </StudyButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-64">
               <DropdownMenuItem onClick={startNewConversation} className="gap-2">
@@ -329,31 +343,21 @@ export function Tutor({
               </DropdownMenuItem>
               {sessions.length > 0 && <DropdownMenuSeparator />}
               {sessions.map(item => (
-                <DropdownMenuItem
-                  key={item.id}
-                  onClick={() => { if (item.id !== activeSessionId) void openSession(item.id) }}
-                  className="flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className={cn('truncate text-xs', item.id === activeSessionId && 'font-semibold')}>
-                      {item.title}
+                <div key={item.id} className="flex items-center gap-1">
+                  <DropdownMenuItem className="min-w-0 flex-1"
+                    onSelect={() => { if (item.id !== activeSessionId) void openSession(item.id) }}>
+                    <div className="min-w-0">
+                      <div className={cn('truncate text-xs', item.id === activeSessionId && 'font-semibold')}>
+                        {item.title}
+                      </div>
+                      <div className="text-xs text-muted-foreground">{item.message_count} 条消息</div>
                     </div>
-                    <div className="text-[10px] text-muted-foreground">{item.message_count} 条消息</div>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`删除会话 ${item.title}`}
-                    className="size-5 shrink-0 text-muted-foreground hover:text-destructive"
-                    onClick={event => {
-                      event.stopPropagation()
-                      void removeSession(item.id)
-                    }}
-                  >
-                    <Trash2 className="size-3" />
-                  </Button>
-                </DropdownMenuItem>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem aria-label={`删除会话 ${item.title}`} className="text-destructive"
+                    onSelect={() => setDeleting(item)}>
+                    <Trash2 className="size-4" />
+                  </DropdownMenuItem>
+                </div>
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
@@ -361,39 +365,50 @@ export function Tutor({
 
         <div className="flex shrink-0 items-center gap-1">
           {typeof AudioContext !== 'undefined' && (
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="回复提示音"
+            <StudyButton clear type="button" variant="ghost" size="icon-sm" aria-label="回复提示音"
               aria-pressed={soundEnabled} disabled={busy} onClick={toggleSound}>
               {soundEnabled ? <Volume2 aria-hidden="true" /> : <VolumeX aria-hidden="true" />}
-            </Button>
+            </StudyButton>
           )}
-          <Button
+          <StudyButton clear
             type="button"
             variant="outline"
             size="icon-sm"
             aria-label="新建对话"
-            disabled={busy}
+            disabled={busy || loadingSessions || loadingMessages}
             onClick={startNewConversation}
           >
             <Plus className="size-4" />
-          </Button>
+          </StudyButton>
           {onClose && (
-            <Button variant="ghost" size="icon-sm" aria-label="关闭 AI 助教" onClick={onClose}>
+            <StudyButton clear variant="ghost" size="icon-sm" aria-label="关闭 AI 助教" onClick={onClose}>
               <X className="size-4" />
-            </Button>
+            </StudyButton>
           )}
         </div>
       </div>
 
+      <Dialog open={!!deleting} onOpenChange={open => { if (!open) setDeleting(null) }}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogTitle className="wrap-anywhere">删除「{deleting?.title}」？</DialogTitle>
+          <DialogDescription>此对话的消息将一并删除，无法恢复。</DialogDescription>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleting(null)}>取消</Button>
+            <Button variant="destructive" onClick={() => {
+              if (deleting) void removeSession(deleting.id)
+              setDeleting(null)
+            }}>确认删除对话</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <ScrollArea className="min-h-0 flex-1 px-4 py-4">
         <div ref={messagesRef} className="space-y-3" aria-live="polite">
           {!messages.length && !loadingMessages && (
-            <div className="space-y-3 rounded-xl border border-indigo-200/70 bg-white/90 p-3.5 shadow-xs">
-              <div className="space-y-1">
-                <p className="text-sm font-semibold text-foreground">苏格拉底式 AI 导师</p>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  结合已核对课件事实、当前页要点与近期错题，先给线索启发，再陪你一步步推通。
-                </p>
-              </div>
+            <div className="space-y-2 px-1 py-2">
+              <p className="text-sm font-medium">{canChat ? '你卡在哪一步？' : '助教暂未连接模型'}</p>
+              {canChat && <p className="text-sm leading-relaxed text-muted-foreground">
+                {selectedPage ? '可以从这一页的推导、实验或错题问起。' : '选中一张知识卡片，或直接就整门课程提问。'}
+              </p>}
               {!canChat && canConfigure() && (
                 <Button type="button" variant="outline" size="sm" onClick={onConfig}>
                   {isStaticPreview ? '静态预览说明' : '去配置模型'}
@@ -415,8 +430,8 @@ export function Tutor({
                 key={message.id}
                 className={
                   message.role === 'user'
-                    ? 'ml-6 gap-2 border-indigo-700 bg-indigo-700 py-2.5 text-white shadow-xs'
-                    : 'mr-2 gap-2 border-slate-200/80 bg-white py-2.5 text-foreground shadow-xs'
+                    ? 'ml-6 gap-2 rounded-br-sm border-primary/15 bg-primary/10 py-2.5 text-foreground shadow-none'
+                    : 'mr-2 gap-2 rounded-bl-sm border-border bg-card py-2.5 text-foreground shadow-none'
                 }
               >
                 <CardContent className="space-y-2 px-3.5 text-sm">
@@ -426,7 +441,7 @@ export function Tutor({
                       <span className="truncate">{cardTitle}</span>
                     </Badge>
                   )}
-                  <p className="whitespace-pre-line break-words leading-relaxed">
+                  <p className="whitespace-pre-line wrap-anywhere leading-relaxed">
                     {message.id === animatedReplyId ? <AssistantReply text={message.text} /> : message.text}
                   </p>
                   {!!message.citations?.length && (
@@ -476,7 +491,7 @@ export function Tutor({
       </ScrollArea>
 
       <Separator />
-      <form className="space-y-2 p-3" onSubmit={submit}>
+      <form className="study-composer space-y-2 p-3" onSubmit={submit}>
         <div className="flex items-center gap-2">
           <Select
             value={selectedNodeId && nodeTitleMap.has(selectedNodeId) ? selectedNodeId : NO_CARD_VALUE}
@@ -509,31 +524,18 @@ export function Tutor({
         </div>
 
         {selectedPage && (
-          <div className="rounded-lg border border-indigo-200/80 border-l-4 border-l-indigo-600 bg-indigo-50/70 px-2.5 py-1.5 text-xs">
-            <p className="font-semibold text-indigo-900">{following ? '跟随阅读' : '固定讲解页'} · {selectedPage.title}</p>
-            <p className="line-clamp-2 text-slate-700 wrap-anywhere" title={selectedPage.claim ?? undefined}>
+          <div className="rounded-lg border-l-2 border-primary/60 bg-primary/5 px-2.5 py-1.5 text-xs">
+            <p className="font-semibold text-primary">{following ? '跟随阅读' : '固定讲解页'} · {selectedPage.title}</p>
+            <p className="text-muted-foreground wrap-anywhere" title={selectedPage.claim ?? undefined}>
               {selectedPage.claim}
             </p>
           </div>
         )}
-        {canChat && (
-          <div className="flex flex-wrap gap-1.5" aria-label="快捷追问">
-            {quickPrompts.map(prompt => (
-              <Button
-                key={prompt}
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={busy}
-                className="h-6 rounded-full border-slate-300/80 bg-white px-2.5 text-[11px] font-normal text-slate-700 hover:border-indigo-400 hover:bg-indigo-50/60 hover:text-indigo-900"
-                onClick={() => void sendQuestion(prompt)}
-              >
-                {prompt}
-              </Button>
-            ))}
-          </div>
-        )}
-        <div className="flex items-end gap-2">
+        {savedDraft && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => {
+          setDraft(savedDraft)
+          setSavedDraft(draft)
+        }}>切换到上一份草稿</Button>}
+        <div className="study-input">
           <Label className="sr-only" htmlFor="tutor-question">输入问题</Label>
           <Textarea
             id="tutor-question"
@@ -541,19 +543,33 @@ export function Tutor({
             value={draft}
             maxLength={1500}
             disabled={!canChat || busy}
-            placeholder="输入问题..."
-            className="min-h-[56px] resize-none text-sm"
+            placeholder="输入问题，Shift + Enter 换行"
+            className="min-h-14 max-h-32 resize-none border-0 bg-transparent text-sm shadow-none dark:bg-transparent"
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
                 event.preventDefault()
                 event.currentTarget.form?.requestSubmit()
               }
             }}
           />
-          <Button type="submit" size="icon" aria-label="发送" disabled={!canChat || busy || !draft.trim()}>
-            <Send className="size-4" />
-          </Button>
+          {draft.length > 1500 && <p role="alert" className="px-2 text-xs text-destructive">
+            本次提问超出消息上限 {draft.length - 1500} 字，内容已保留，可以分次发送。
+          </p>}
+          <div className="flex items-center justify-between gap-2 p-1.5">
+            {canChat && <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <StudyButton variant="outline" size="sm" disabled={busy || loadingSessions || loadingMessages}>快捷追问<ChevronsUpDown /></StudyButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" side="top">
+                {quickPrompts.map(prompt => <DropdownMenuItem key={prompt}
+                  onSelect={() => void sendQuestion(prompt)}>{prompt}</DropdownMenuItem>)}
+              </DropdownMenuContent>
+            </DropdownMenu>}
+            <StudyButton type="submit" size="icon-sm" className="ml-auto" aria-label="发送" disabled={!canChat || loadingSessions || loadingMessages || busy || !draft.trim() || draft.length > 1500}>
+              <Send className="size-4" />
+            </StudyButton>
+          </div>
         </div>
       </form>
     </aside>

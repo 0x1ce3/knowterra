@@ -122,3 +122,19 @@ test('reading flow key isolates page and delivery scope for state restoration', 
   assert.equal(readingFlowKey('p', 'n', 'formal-1', 'lesson-1'), 'reading-flow:p:n:formal-1:lesson-1')
   assert.notEqual(readingFlowKey('p', 'n', 'formal-1', 'lesson-1'), readingFlowKey('p', 'n', 'formal-2', 'lesson-1'))
 })
+
+test('the activity menu checks source binding before advertising playable content', async () => {
+  const { range } = await import('./fixtures/lesson-interactions.mjs')
+  const entry = page({ blocks: [range], sources: [] })
+  const materials = [{ id: 'rates', page_count: 1 }]
+  const label = (item, refs) => activityDirectory([item], materials, refs)[0]?.label
+  assert.equal(label(entry, range.sources), '数值实验')
+  assert.equal(label(entry, []), '核对原文')
+  assert.equal(label({ ...entry, sources: range.sources }, []), '数值实验')
+  assert.equal(label({ ...entry, placeholder: true }, range.sources), undefined)
+  const mixed = { ...entry, blocks: [range, {type:'steps', steps:[{text:'核对分界条件'}]}] }
+  assert.equal(label(mixed, []), '逐步推演')
+  const q = {type:'prediction',question:'先做哪一步？',options:['A','B'],answer_index:0,explanation:'先做 A'}
+  assert.equal(label(page({blocks:[q]}), []), '随堂预测')
+  assert.equal(label(page({blocks:[{...q,answer_index:3}]}), []), '核对原文')
+})

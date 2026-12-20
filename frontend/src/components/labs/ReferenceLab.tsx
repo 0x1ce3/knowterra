@@ -1,3 +1,4 @@
+import { AskExperiment, StudyButton, StudyLens } from '@/components/StudyGlass'
 import { useMemo } from 'react'
 import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, XAxis, YAxis } from 'recharts'
 import { Badge } from '@/components/ui/badge'
@@ -16,7 +17,6 @@ type Model = Series | Wave
 type Params = Record<string, number>
 type Inspect = Example['steps'][number]['inspect']
 const format = (n: number, digits = 4) => String(+n.toFixed(digits))
-// The reading paper can be light even when the surrounding map is dark.
 const ink = 'light-dark(#126b62, #65d9c6)'
 const violet = 'light-dark(#7058b5, #bda7ff)'
 const chart = {
@@ -116,19 +116,26 @@ function Activity({ lab, model, mode }: { lab: Example; model: Model; mode: numb
           </div>
         })}
       </div>
-      <Button variant="outline" size="sm" className="self-start" disabled={!changed} onClick={() => apply()}>
-        {task ? '恢复题设' : '恢复初始参数'}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <AskExperiment describe={() => [
+          '独立示例（不属于当前课件）', lab.title,
+          task?.question ?? guide.heading, ...Object.keys(defs).map(name => labels(model)[name] + ' = ' + values[name]),
+          ...(option ? ['我选了「' + option.label + '」'] : []),
+        ].join('，')} />
+        <StudyButton variant="outline" size="sm" className="self-start" disabled={!changed} onClick={() => apply()}>
+          {task ? '恢复题设' : '恢复初始参数'}
+        </StudyButton>
+      </div>
     </Card>
     {!task ? <aside className="space-y-4">
       <p className="font-semibold">{lab.goal}</p>
       <nav className="flex flex-wrap gap-2" aria-label="示例推导">
-        {lab.steps.map((s, i) => <Button key={i} size="sm" variant={i === step ? 'default' : 'outline'}
-          className="h-auto whitespace-normal" aria-current={step === i ? 'step' : undefined}
-          onClick={() => { select(i); apply(s.inspect) }}>{i + 1} · {s.heading}</Button>)}
+        {lab.steps.map((s, i) => <StudyButton key={i} size="sm" variant={i === step ? 'default' : 'outline'}
+          className="h-auto min-h-8 whitespace-normal py-1.5" aria-current={step === i ? 'step' : undefined}
+          onClick={() => { select(i); apply(s.inspect) }}>{i + 1} · {s.heading}</StudyButton>)}
       </nav>
       <p className="text-base leading-8">{guide.body}</p>
-      <Button size="sm" variant="secondary" onClick={() => apply(guide.inspect)}>重现这一步</Button>
+      <StudyButton size="sm" variant="secondary" onClick={() => apply(guide.inspect)}>重现这一步</StudyButton>
     </aside> : <aside className="space-y-4">
       <p className="font-semibold leading-7">{task.question}</p>
       {changed && !resolved && <p className="text-sm text-muted-foreground" role="status">当前图像已改动。请恢复题设后作答。</p>}
@@ -170,7 +177,7 @@ function Sample({ lab }: { lab: Example }) {
       <span className="text-sm text-muted-foreground">取材《{lab.source.material}》第 {lab.source.pages.join('、')} 页 · 含拓展示例</span>
     </div>
     <Tabs value={String(mode)} onValueChange={val => setMode(Number(val))} className="min-w-0 gap-4">
-      <TabsList>{['观察与推导','原题预测','换例迁移'].map((label,i) =>
+      <TabsList className="terra-lesson-tabs" data-glass-host=""><StudyLens stationary tinted />{['观察与推导','原题预测','换例迁移'].map((label,i) =>
         <TabsTrigger key={label} value={String(i)}>{label}</TabsTrigger>)}</TabsList>
       <TabsContent value={String(mode)}>
         <ReadingPart id={'task-' + mode}>

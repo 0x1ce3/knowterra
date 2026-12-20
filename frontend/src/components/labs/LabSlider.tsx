@@ -66,8 +66,7 @@ const Lens = memo(function Lens({ width, fraction, down, onReady }: {
   current.current = spec
   useEffect(() => {
     let alive = true
-    // The world and the lesson paper may use different color schemes.
-    if (canvas.current) canvas.current.dataset.theme = getComputedStyle(canvas.current).colorScheme
+    // Let the shared runtime follow theme changes even during an active experiment.
     import('../../../prototypes/V4.7-实验交互/src/components/liquid-glass/controls/glass/runtime')
       .then(m => m.getGlassRuntime()).then(async runtime => {
         if (!alive || !canvas.current) return

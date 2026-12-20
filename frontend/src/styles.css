@@ -556,33 +556,67 @@
 
 .terra-sanctum-backdrop {
   /* Keep the paused WebGL scene out of the reader's animated layer. */
-  background: rgba(5, 10, 22, .72);
+  background: rgba(7, 19, 26, .52);
 }
 .terra-sanctum {
-  --background: #faf8f4;
-  --card: #fff;
-  --popover: #fff;
-  --foreground: #182235;
-  --card-foreground: #182235;
-  --popover-foreground: #182235;
-  --muted: #f2eee6;
-  --muted-foreground: #526075;
-  --accent: #eae4d8;
-  --accent-foreground: #182235;
-  --primary: #1e40af;
-  --primary-foreground: #fff;
-  --secondary: #efece4;
-  --secondary-foreground: #1e293b;
-  --border: rgba(24, 34, 53, .12);
-  --input: rgba(24, 34, 53, .16);
-  --ring: #2563eb;
-  --destructive: #b91c1c;
   color-scheme: light;
+  --background: #fbfaf6;
+  --card: #fffefa;
+  --foreground: #192e37;
+  --muted: #eaf0ef;
+  --muted-foreground: #485e66;
+  --accent: #deeae7;
+  --primary: #08645d;
+  --primary-foreground: #fff;
+  --border: #17394424;
+  --input: #183e483d;
+  --ring: #0b8077;
+  --destructive: #a52e25;
+  --study-glow: linear-gradient(111deg, #a2d8d0, #d7e6eb 44%, #f6ecd5 75%, #aad2da);
+  --study-edge: #ffffffcf;
+  --popover: var(--card);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
   color: var(--foreground);
   background: var(--background);
-  border: 1px solid rgba(255, 255, 255, .72);
-  border-top: 3px solid #3b82f6;
-  box-shadow: 0 28px 72px -14px rgba(3, 8, 22, .72), 0 0 36px rgba(96, 165, 250, .24);
+  border: 1px solid var(--study-edge);
+  border-radius: 1.35rem;
+  box-shadow: 0 18px 76px -10px #020e1f73, inset 0 1px var(--study-edge);
+}
+.dark .terra-sanctum {
+  color-scheme: dark;
+  --background: #101c26;
+  --card: #182733;
+  --foreground: #eff6f6;
+  --muted: #213443;
+  --muted-foreground: #b3c9cf;
+  --accent: #2a434c;
+  --primary: #84e1cc;
+  --primary-foreground: #092727;
+  --border: #b0d9e22e;
+  --input: #badfe652;
+  --ring: #81dbc9;
+  --destructive: #ffb0a5;
+  --study-glow: linear-gradient(116deg, #165454, #203549 44%, #373649 75%, #21535e);
+  --study-edge: #d4f8ff42;
+  /* Semantic answer colours also apply to prediction cards embedded in a page. */
+  --color-amber-50: #30291f;
+  --color-amber-100: #41331d;
+  --color-amber-200: #785835;
+  --color-amber-300: #a78353;
+  --color-amber-700: #f6cc88;
+  --color-amber-800: #ffda99;
+  --color-amber-950: #ffe4bc;
+  --color-emerald-50: #13352f;
+  --color-emerald-200: #296055;
+  --color-emerald-300: #418575;
+  --color-emerald-700: #7aebcd;
+  --color-emerald-800: #89eacb;
+  --color-emerald-900: #a1f0d6;
+  --color-emerald-950: #c6fce4;
 }
 @keyframes terra-sanctum-unfold {
   from { opacity: .06; transform: translateY(14px); }
@@ -632,15 +666,95 @@
   box-shadow: 0 20px 40px -10px rgba(0, 0, 0, .8), 0 0 32px #5488c130;
 }
 .terra-sanctum-header {
-  background: rgba(255, 255, 255, .88);
-  backdrop-filter: blur(12px);
+  position: relative;
+  isolation: isolate;
+  background: var(--study-glow);
+  box-shadow: inset 0 1px var(--study-edge);
+}
+.study-contours {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: -1;
 }
 .terra-sanctum [data-slot=tabs-content][hidden] { display: none; }
-.terra-sanctum .terra-lesson-tabs { background: var(--secondary); border: 1px solid var(--border); }
-.terra-sanctum .terra-lesson-tabs [data-state=active] {
+.terra-sanctum :is([data-study-control], .terra-lesson-tabs) {
+  position: relative;
+  isolation: isolate;
+  border-radius: 999px;
+  transition-property: color, opacity;
+}
+.terra-sanctum :is(.terra-lesson-tabs, [data-study-control=clear]) {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--background) 70%, transparent);
+  border: 1px solid var(--study-edge);
+  box-shadow: inset 0 1px var(--study-edge), 0 2px 8px #10263220;
+}
+.terra-sanctum [data-study-control=tinted]:not([data-variant=default]) {
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--input);
+}
+.terra-sanctum [data-study-control=tinted][data-variant=default] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.terra-sanctum [data-study-control]:hover:not(:disabled) { filter: brightness(1.045); }
+.terra-sanctum :is(button, [role=combobox], textarea):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.terra-sanctum .terra-lesson-tabs { height: 2.6rem; padding: 4px; gap: 2px; }
+.terra-lesson-tabs [data-slot=tabs-trigger] {
+  border: 0;
+  color: var(--foreground);
+  border-radius: 999px;
+  background: transparent;
+}
+.terra-lesson-tabs [data-slot=tabs-trigger][data-state=active] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: inset 0 1px 1px #ffffff50, 0 2px 4px #07172829;
+}
+@container reader (width < 32rem) {
+  .terra-lesson-tabs [data-slot=tabs-trigger] svg { display: none; }
+  .terra-lesson-tabs [data-slot=tabs-trigger] { padding-inline: .4rem; }
+}
+.terra-sanctum nav[aria-label="讲解目录"] {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--accent) 74%, var(--background)), var(--background));
+  scrollbar-width: thin;
+}
+.study-dock, .study-notes, .study-composer {
+  background: linear-gradient(116deg, color-mix(in srgb, var(--primary) 9%, var(--background)), var(--muted));
+}
+.study-dock, .study-notes, .study-input {
+  border-radius: 1rem;
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px var(--study-edge);
+}
+.study-dock { padding: .5rem; }
+.terra-tutor-panel .terra-sanctum-header { min-height: 3.69rem; }
+.terra-sanctum [data-slot=toggle-group-item][data-state=on] { background: var(--primary); color: var(--primary-foreground); }
+.terra-sanctum [data-slot=chart] text { fill: var(--muted-foreground); }
+.terra-sanctum [data-slot=chart] .recharts-cartesian-axis-line { stroke: var(--muted-foreground); }
+.terra-sanctum [data-slot=chart] .recharts-cartesian-grid line { stroke: var(--border); }
+.terra-sanctum .terra-lesson-tabs [data-slot=tabs-trigger] { min-height: 1.9rem; }
+@media (pointer: coarse) {
+  .terra-sanctum [data-study-control] { min-height: 2.4rem; min-width: 2.4rem; }
+}
+.study-composer { max-height: 56%; overflow-y: auto; flex-shrink: 0; }
+.study-input { background: var(--card); }
+.terra-sanctum [data-slot=select-trigger] {
+  border-radius: .85rem;
   background: var(--card);
   color: var(--foreground);
-  box-shadow: 0 1px 3px rgba(24, 34, 53, .11);
+}
+.dark .terra-sanctum .terra-beat[data-kind] {
+  --beat-ink: var(--primary);
+  --beat-paper: var(--muted);
+  --beat-rule: var(--input);
 }
 
 .terra-beat { --beat-ink: var(--primary); --beat-paper: var(--muted); --beat-rule: var(--border); }
@@ -713,7 +827,7 @@
   bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
   right: 1rem;
   width: min(25rem, calc(100% - 2rem));
-  height: min(36rem, calc(100% - 2rem - env(safe-area-inset-bottom, 0px)));
+  height: min(41rem, calc(100% - 2rem - env(safe-area-inset-bottom, 0px)));
   overflow: hidden;
   border-radius: 1rem;
   outline: none;
@@ -728,6 +842,10 @@
 
 @media (min-width: 64rem) {
   .terra-sanctum-backdrop[data-tutor-open] { padding-inline-end: 27rem; }
+  .terra-tutor-panel[data-reading] {
+    height: min(62rem, calc(100% - 3rem));
+    bottom: max(1.5rem, calc(50% - 31rem));
+  }
 }
 
 

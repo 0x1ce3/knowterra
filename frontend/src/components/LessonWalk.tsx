@@ -1,3 +1,4 @@
+import { AskExperiment, StudyButton } from '@/components/StudyGlass'
 import { useReadingNumber, useReadingState } from '@/components/ReadingMemory'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -64,7 +65,9 @@ export function LessonWalk({ walk, projectId, onExperiment }: {
       </div>
     </div>
     <div className="flex flex-wrap items-start gap-2">
-      {onExperiment && <Button onClick={() => onExperiment(walk.timeline.indexOf(frame))}>在实验中推演</Button>}
+      <AskExperiment describe={() => [step.title, '第 ' + (index + 1) + ' 步',
+        lineLabel(line, code.first_line), '已输出 ' + (frame.output.join(' ') || '空')].join('，')} />
+      {onExperiment && <StudyButton onClick={() => onExperiment(walk.timeline.indexOf(frame))}>在实验中推演</StudyButton>}
       {image && <Collapsible open={sourceOpen} onOpenChange={setSourceOpen} className="min-w-0 flex-1">
         <CollapsibleTrigger asChild><Button variant="outline">对照原图 · 第 {image.source.page} 页</Button></CollapsibleTrigger>
         <CollapsibleContent className="pt-2">
@@ -89,6 +92,7 @@ export function Derivation({ items, render }: { items: Block[]; render: (block: 
           variant={index===i ? 'default' : 'outline'} aria-current={index===i ? 'step' : undefined}>{i+1} · {b.title}</Button>)}
       </nav>
       <div key={index} aria-live="polite">{render(items[index])}</div>
+      <AskExperiment describe={() => '推导第 ' + (index + 1) + ' 步 · ' + items[index].title} />
       <StepControls step={index} length={items.length} onChange={select} />
     </>}
   </Card>

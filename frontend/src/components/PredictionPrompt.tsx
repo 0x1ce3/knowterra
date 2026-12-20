@@ -1,3 +1,4 @@
+import { AskExperiment, StudyButton } from '@/components/StudyGlass'
 import { useReadingNumber } from '@/components/ReadingMemory'
 import { Check, CircleHelp, RotateCcw } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -67,8 +68,9 @@ function PredictionStep({ prediction, answer, onAnswer, onRetry, clue }: Predict
             '先核对选项 ' + String.fromCharCode(65 + miss) + '。把「' + prediction.options[miss] + '」代回题目，哪一步最先对不上？'} />
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" type="button" onClick={() => setMiss(-1)}>再试一次</Button>
-          <Button size="sm" type="button" variant="outline" onClick={() => { setMiss(-1); onAnswer(miss) }}>查看完整解析</Button>
+          <StudyButton size="sm" type="button" onClick={() => setMiss(-1)}>再试一次</StudyButton>
+          <AskExperiment describe={() => prediction.question + ' 我选了「' + prediction.options[miss] + '」'} />
+          <StudyButton size="sm" type="button" variant="outline" onClick={() => { setMiss(-1); onAnswer(miss) }}>查看完整解析</StudyButton>
         </div>
       </div>}
       {first >= 0 && (answered || miss === -1) && <p className="text-xs text-muted-foreground">首次选择 · {String.fromCharCode(65 + first)}</p>}

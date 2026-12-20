@@ -286,8 +286,9 @@ function KnowTerraShell() {
     }
   }, [])
 
-  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string, page?: ReadingPageContext | null) => {
-    setTutorNodeId(target.id)
+  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string, page?: ReadingPageContext | null, independent = false) => {
+    // An independent example is not evidence from the open course page.
+    setTutorNodeId(independent ? null : target.id)
     setTutorPage({ page: page ?? null, followReading: !draft })
     if (draft) setTutorDraft({ text: draft })
     changeTutorOpen(true)
@@ -471,7 +472,8 @@ function KnowTerraShell() {
       )}
       {openEntry && (
         <DocumentFloatingViewer
-          key={openEntry.node.id + '/' + returnIndex}
+          key={openEntry.node.id}
+          returnIndex={returnIndex}
           project={project}
           owner={course.index.owners.get(openEntry.node.id)?.[1]?.id}
           region={openEntry.region}
@@ -666,7 +668,7 @@ function KnowTerraShell() {
                 </Button>
               </CollapsibleTrigger>
             </div>
-            <CollapsibleContent forceMount ref={tutorPanel} tabIndex={-1}
+            <CollapsibleContent forceMount ref={tutorPanel} data-reading={!!openEntry || undefined} tabIndex={-1}
               className="terra-sanctum terra-tutor-panel data-[state=closed]:hidden">
               {tutorMounted && (
                 <Tutor

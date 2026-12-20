@@ -1,3 +1,4 @@
+import { AskExperiment, StudyButton } from '@/components/StudyGlass'
 import { createContext, Fragment, memo, useContext, useRef } from 'react'
 import { useReadingNumber, useReadingState } from '../ReadingMemory'
 import { Badge } from '@/components/ui/badge'
@@ -27,7 +28,7 @@ function Quote({ text, highlight }: { text: string; highlight?: string }) {
   if (!highlight) return text
   return text.split(highlight).map((part, index) => (
     <Fragment key={index}>
-      {index > 0 && <mark className="bg-amber-200 font-medium text-amber-950 dark:bg-amber-800 dark:text-amber-50">{highlight}</mark>}
+      {index > 0 && <mark className="bg-amber-200 font-medium text-amber-950">{highlight}</mark>}
       {part}
     </Fragment>
   ))
@@ -119,7 +120,7 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
             {!resolved && <p>{evidence.note}</p>}
           </Card>}
         </div>
-        <aside aria-label="联动讲解" className="min-w-0 space-y-3 rounded-lg bg-muted/40 p-3 @[43rem]/task:p-4">
+        <aside aria-label="联动讲解" className="study-notes min-w-0 space-y-3 p-3 @[43rem]/task:p-4">
           <div className="flex items-center gap-2 text-xs font-semibold text-primary">
             <span>{!resolved ? attempt.phase === 'predict' ? '先做判断' : '回到依据' : '对照讲解'}</span>
             <Separator className="min-w-0 flex-1" />
@@ -165,10 +166,10 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
             {attempt.phase === 'predict' ? (
               <div role="group" aria-label="预测选项" className="flex flex-wrap gap-2">
                 {checkpoint.options.map(option => (
-                  <Button key={option.id} type="button" variant="outline" onClick={() => act({ type: 'choose', id: option.id })}
-                    className="h-auto max-w-full min-w-16 whitespace-normal shadow-none">
+                  <StudyButton key={option.id} type="button" variant="outline" onClick={() => act({ type: 'choose', id: option.id })}
+                    className="h-auto min-h-9 max-w-full min-w-16 whitespace-normal px-4 py-2 shadow-none">
                     {option.label}
-                  </Button>
+                  </StudyButton>
                 ))}
                 <Button type="button" variant="secondary" onClick={() => act({ type: 'uncertain' })}>我不确定</Button>
                 <Button type="button" variant="ghost" className="text-muted-foreground" onClick={() => act({ type: 'skip' })}>
@@ -184,16 +185,16 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
                   <p>{guidance(lab, attempt)}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button type="button" size="sm" onClick={() => act({ type: 'retry' })}>再试一次</Button>
-                  {!attempt.clue && <Button type="button" size="sm" variant="outline" onClick={() => act({ type: 'clue' })}>查看线索</Button>}
-                  <Button type="button" size="sm" variant="ghost" onClick={() => act({ type: 'reveal' })}>查看完整解析</Button>
+                  <StudyButton type="button" size="sm" onClick={() => act({ type: 'retry' })}>再试一次</StudyButton>
+                  {!attempt.clue && <StudyButton type="button" size="sm" variant="outline" onClick={() => act({ type: 'clue' })}>查看线索</StudyButton>}
+                  <StudyButton type="button" size="sm" variant="ghost" onClick={() => act({ type: 'reveal' })}>查看完整解析</StudyButton>
                 </div>
               </div>
             ) : (
               <>
                 <div role="status" className="space-y-1">
                   <p className={cn('w-fit font-medium',
-                    correct && 'rounded-md bg-emerald-50 px-2 py-1 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200')}>
+                    correct && 'rounded-md bg-emerald-50 px-2 py-1 text-emerald-900')}>
                     {correct ? (corrected ? '订正正确' : '预测正确') : '核对答案'} · {answerLabel(checkpoint.correct_id)}
                   </p>
                   <p className="whitespace-pre-wrap tabular-nums">{checkpoint.explanation}</p>
@@ -212,6 +213,17 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
               </>
             )}
           </div>
+          <AskExperiment describe={() => [
+            lab.title, checkpoint.question,
+            attempt.selected && '我选了「' + answerLabel(attempt.selected) + '」',
+            reading && activity.kind === 'range' && [
+              '当前' + activity.input_label, reading.current,
+              activity.output_label, activity.values[index][1], activity.output_unit,
+            ].filter(Boolean).join(' '),
+            reading?.total,
+            evidence && 'label' in evidence && '正在核对「' + evidence.label + '」',
+            reading?.comparison?.calculation,
+          ].filter(Boolean).join('，')} />
         </aside>
       </div>
     </div>
@@ -237,16 +249,16 @@ function RangeExplorer({ activity, index, setIndex }: { activity: RangeActivity;
       </dl>
       <LabSlider label={input_label} min={0} max={values.length - 1} step={1} value={index} onChange={setIndex} />
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="outline" disabled={index === 0}
-          onClick={() => setIndex(index - 1)}>前一格</Button>
-        <Button type="button" size="sm" variant="outline" disabled={index === values.length - 1}
-          onClick={() => setIndex(index + 1)}>后一格</Button>
+        <StudyButton type="button" size="sm" variant="outline" disabled={index === 0}
+          onClick={() => setIndex(index - 1)}>前一格</StudyButton>
+        <StudyButton type="button" size="sm" variant="outline" disabled={index === values.length - 1}
+          onClick={() => setIndex(index + 1)}>后一格</StudyButton>
         {activity.boundaries?.map(i => (
-          <Button type="button" size="sm" key={i} className="max-w-full h-auto whitespace-normal"
-            onClick={() => setIndex(i)}>分界 · {values[i][0]} {input_unit}</Button>
+          <StudyButton type="button" size="sm" key={i} className="max-w-full h-auto whitespace-normal"
+            onClick={() => setIndex(i)}>分界 · {values[i][0]} {input_unit}</StudyButton>
         ))}
-        <Button type="button" size="sm" variant="outline" onClick={() => setIndex(initial)}>回到起点</Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => setIndex(target)}>回到目标</Button>
+        <StudyButton type="button" size="sm" variant="outline" onClick={() => setIndex(initial)}>回到起点</StudyButton>
+        <StudyButton type="button" size="sm" variant="outline" onClick={() => setIndex(target)}>回到目标</StudyButton>
       </div>
     </div>
   )

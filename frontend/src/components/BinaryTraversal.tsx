@@ -3,7 +3,7 @@ import { MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, type 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { StudyButton as Button, AskExperiment } from '@/components/StudyGlass'
 import { Input } from '@/components/ui/input'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { Block } from '@/lib/api'
@@ -79,7 +79,7 @@ function TreeDiagram({ tree, active, visible, labels, heights, path }: {
     }
   })
   return (
-    <div ref={container} className="terra-binary-diagram nodrag nowheel h-[clamp(16rem,35dvh,24rem)] rounded-lg border bg-gradient-to-b from-indigo-50/60 to-card" aria-label="程序生成的树图">
+    <div ref={container} className="terra-binary-diagram nodrag nowheel h-[clamp(16rem,35dvh,24rem)] rounded-lg border bg-gradient-to-b from-primary/5 to-card" aria-label="程序生成的树图">
       <ReactFlow nodes={nodes} edges={layout.links.map(edge => ({
         ...edge, hidden: Boolean(visible && !visible.has(edge.target)),
         ...(path?.includes(edge.target) ? { style: { stroke: 'var(--primary)', strokeWidth: 3 },
@@ -335,6 +335,13 @@ export function BinaryTraversal({ block, onTraversal, codeText, firstLine, entry
           <TreeDiagram tree={rebuilt?.tree ?? tree} active={frame.node} path={frame.path} labels={block.labels ?? {}} heights={height ? frame.heights : undefined}
             visible={rebuilt ? new Set(frames.slice(0, activeIndex + 1).map(item => item.node)) : undefined} />
         </ReactFlowProvider>}
+          <AskExperiment describe={() => [
+            block.title, canSwitch && { pre: '先序', in: '中序', post: '后序' }[order],
+            '第 ' + (activeIndex + 1) + ' 步', swapped && '已交换左右子树',
+            awaiting ? prompt : frame.action,
+            atCheckpoint && prediction && answer !== null && '我选了「' + prediction.options[answer] + '」',
+            !awaiting && !height && !rebuilt && '当前输出 ' + (frame.output.join(' ') || '空'),
+          ].filter(Boolean).join('，')} />
           <StepControls key={order+String(swapped)+JSON.stringify(submitted)} playback step={activeIndex} length={frames.length}
             onChange={move} nextDisabled={awaiting} lastReachable={checkpoint >= 0 && answer === null ? checkpoint : undefined} />
         </div>
