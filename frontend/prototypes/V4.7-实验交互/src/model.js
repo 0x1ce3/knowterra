@@ -1240,7 +1240,7 @@ function populate(){
    // A separate seeded stream would make the existing mainland shift on
    // append. Use the field itself for positions, spacing and silhouette.
    const r=terrain.radius
-   for(let i=0;i<r*r*.59;i++){
+   for(let i=0;i<min(18200,r*r*.59);i++){
      const x=r*1.1*sin(i*13.33+terrain.phase),y=r*1.1*sin(i*47.67)
      if(hypot(x,y)<71)continue
      const z=H(x,y)

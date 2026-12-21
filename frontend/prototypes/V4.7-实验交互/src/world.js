@@ -5,6 +5,7 @@ import {build} from './model'
 import {placeSites} from './marker-layout'
 import {getGlassEngine,setGlassSceneStamp} from './components/liquid-glass/engine'
 export { terrainFor } from './land'
+export { expand } from './capacity.js'
 export function world(canvas,night=false,onNavigate,terrain=terrainFor()){
  const {scale,turn=0,radius}=terrain
  const reach=Math.max(160,scale*(radius||74)*(matchMedia('(max-width:720px)').matches?5.8:2.45))

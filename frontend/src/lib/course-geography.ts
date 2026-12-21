@@ -33,7 +33,7 @@ function linksFor(project: Project, directory: Directory) {
 export function geographyKey(project: Project, directory: Directory) {
   const order = project.study_route?.ids.filter(id => directory.byId.has(id)) ?? []
   const nodes: SiteNode[] = [...directory.byId.entries()].map(([id, value]) => ({
-    id, group: directory.sections[value.group]?.id ?? '', area: value.area.id, parent: value.node.parent_id ?? null, order: order.indexOf(id),
+    id, provenance: provenance(project, directory, id), group: directory.sections[value.group]?.id ?? '', area: value.area.id, parent: value.node.parent_id ?? null, order: order.indexOf(id),
   })).sort((a, b) => compare(a.id, b.id))
   return JSON.stringify({ seed: project.atlas_world?.seed ?? project.id, nodes, links: linksFor(project, directory),
     sections: directory.sections.map(s => s.id), areas: [...directory.areas.values()].map(a => [a.id, a.children.map(c => c.id), a.direct]) })
@@ -102,7 +102,11 @@ function drySites(height: Surface, count: number) {
     const sites: Coordinate[] = []
     for (let i = -Math.floor(depth / (.87 * gap)); i <= depth / (.87 * gap); i++) {
       const y = i * gap * .87
-      for (let x = -(Math.floor(width/gap) - Math.abs(i % 2)/2)*gap; x <= width; x += gap) {
+      // Integer lattice indices keep identical coordinates bit-for-bit when
+      // adding new columns to the west. Never accumulate a floating step.
+      for (let j = -Math.floor(width/gap); j <= Math.floor(width/gap); j++) {
+        const x = (j+Math.abs(i%2)*.5)*gap
+        if (x>width) continue
         const z = height(x, y)
         if (Number.isFinite(z) && z >= .4) sites.push([x, y, z + .85])
       }
@@ -188,7 +192,32 @@ function districts(directory: Directory, plots: Coordinate[], height: Surface, s
   return {centres,seats}
 }
 
-export function buildGeography(project: Project, directory: Directory, height: Surface = () => 1): Geography {
+// Coordinates are disposable presentation data. Never store a lesson, its
+// content revision or a learner's progress in the spatial cache.
+export type Survey = {
+  scale:number; radius:number
+  stops: [string,string,number,number,number][]
+}
+function provenance(project:Project, directory:Directory, id:string) {
+  const origin=directory.byId.get(id)?.node.origin
+  return JSON.stringify([origin?.project_id ?? project.id,origin?.node_id ?? id])
+}
+export function surveyKey(project:Project, kind:string) {
+  return 'knowterra:survey:5:'+JSON.stringify([project.id,project.created_at,project.atlas_world?.seed,kind])
+}
+export function snapshot(project:Project, directory:Directory, geo:Geography, profile:{scale:number;radius:number}):Survey {
+  return {scale:profile.scale,radius:profile.radius,
+    stops:Array.from(geo.lessons,([id,{pos:[x,y],angle}])=>[id,provenance(project,directory,id),x,y,angle])}
+}
+export function readSurvey(key:string):Survey|undefined {
+  try {
+    const data=JSON.parse(localStorage.getItem(key) ?? 'null')
+    if(Array.isArray(data?.stops)&&data.stops.length<=2048&&data.stops.every((s:unknown)=>
+      Array.isArray(s)&&s.length===5&&typeof s[0]==='string'&&typeof s[1]==='string'&&s.slice(2).every(Number.isFinite)))return data
+  } catch { /* private browsing and stale cache */ }
+}
+
+export function buildGeography(project: Project, directory: Directory, height: Surface = () => 1, saved?:Survey): Geography {
   const key = geographyKey(project, directory), plan = JSON.parse(key) as { seed: string; nodes: SiteNode[]; links: Link[] }
   const groups = directory.sections.map(section => section.id)
   const regions = new Map<string, Landmark>(), lessons = new Map<string, Landmark>()
@@ -227,8 +256,31 @@ export function buildGeography(project: Project, directory: Directory, height: S
     row.push(source)
     upstream.set(target, row)
   }
+  // Give exact project-local IDs first refusal. For renames, a unique source
+  // may be matched once. Duplicate imports cannot steal another slot.
+  if(saved && height.width) {
+    const prev=new Map(saved.stops.map(s=>[s[0],s]))
+    const origins=new Map<string,Survey['stops'][number]|null>()
+    const fresh=new Set<string>(),ambiguous=new Set<string>()
+    for (const s of saved.stops) origins.set(s[1],origins.has(s[1])?null:s)
+    for(const id of directory.order){
+      const key=provenance(project,directory,id)
+      if(fresh.has(key))ambiguous.add(key)
+      fresh.add(key)
+    }
+    for(const id of directory.order){
+      const key=provenance(project,directory,id)
+      const earlier=prev.get(id)
+      const site=earlier?.[1]===key?earlier:!ambiguous.has(key)&&origins.get(key)
+      if(!site)continue
+      const [,,x,y,angle]=site
+      const i=plots.findIndex(p=>p[0]===x&&p[1]===y)
+      if(i!==-1) lessons.set(id,{pos:plots.splice(i,1)[0],angle})
+    }
+  }
   // Additions at the end of a reading route cannot displace earlier lessons.
   for (const id of directory.order) {
+    if (lessons.has(id)) continue
     const item = directory.byId.get(id)!
     const center = layout?.seats.get(id) ?? regions.get(item.area.id)!.pos
     const nearby = (candidate: string) => directory.byId.get(candidate)?.area === item.area && lessons.has(candidate) && layout?.seats.get(candidate) === layout?.seats.get(id)
@@ -249,8 +301,11 @@ export function buildGeography(project: Project, directory: Directory, height: S
     const members = area.ids.map(id=>lessons.get(id)!.pos)
     const mean = (i:number) => members.reduce((v,p)=>v+p[i],0)/members.length
     const x=mean(0), y=mean(1)
-    if (Math.hypot(origin.pos[0]-x,origin.pos[1]-y)>14 && height(x,y)>.4) {
-      origin.pos = [x,y,height(x,y)+.85]
+    if (Math.hypot(origin.pos[0]-x,origin.pos[1]-y)>14) {
+      const [a,b,z]=members.reduce((p,q)=>
+        (p[0]-x)**2+(p[1]-y)**2 < (q[0]-x)**2+(q[1]-y)**2 ? p : q)
+      if(height(x,y)>.4) origin.pos=[x,y,height(x,y)+.85]
+      else origin.pos=[a,b,z]
     }
   }
   const all = [...regions.values(), ...lessons.values()], xs = all.map(item => item.pos[0]), ys = all.map(item => item.pos[1])

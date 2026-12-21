@@ -12,6 +12,7 @@ export interface LandscapeRenderer {
   refresh(directoryVisible: boolean): void
   dispose(): void
 }
-type TerrainProfile = {kind: 'basin' | 'sound' | 'highlands' | 'valley' | 'cities' | 'isles', phase: number, scale:number, radius:number}
+export type TerrainProfile = {kind: 'basin' | 'sound' | 'highlands' | 'valley' | 'cities' | 'isles', phase: number, scale:number, radius:number}
+export function expand(profile:TerrainProfile, previous?: {scale:number;radius:number}): TerrainProfile
 export function terrainFor(project: {format: string, id: string, atlas_world?: {seed: string} | null}, override?: string | null, lessonCount?: number): TerrainProfile
 export function world(canvas: HTMLCanvasElement, night?: boolean, onNavigate?: (span: number, x: number, y: number, zoom: boolean) => void, terrain?: TerrainProfile): LandscapeRenderer

@@ -8,6 +8,19 @@ export function capacity(count) {
   return {scale,radius}
 }
 
+// Keep the original coast at its exact scale on append. Convert additional
+// area to an outer radius; this is monotonic even across a capacity threshold.
+export function expand(profile,previous){
+  if(!previous||![.86,1.1,1.34,1.51].includes(previous.scale)||
+     !Number.isInteger(previous.radius)||previous.radius<0||previous.radius>330)return profile
+  const scale=previous.scale
+  const ratio=profile.scale/scale
+  const radius=ratio>1 ?
+    Math.ceil(Math.sqrt(75**2+(ratio**2-1)*4400+ratio**2*Math.max(0,profile.radius**2-75**2))) :
+    ratio===1?profile.radius:0
+  return {...profile,scale,radius:Math.max(previous.radius,radius)}
+}
+
 export function surface(height,profile) {
   const {scale,turn=0,radius}=profile
   const c=Math.cos(turn),s=Math.sin(turn)

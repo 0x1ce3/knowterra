@@ -4,7 +4,8 @@ import * as T from 'three'
 // Adding land changes the outer mask only. Existing ranges keep their relief.
 export function frontier(scene,terrain,noise,material) {
  const {radius,phase,kind}=terrain
- const step=.8,half=Math.ceil(radius*1.18/step)+2,n=2*half+1
+ // Cap survey density for a small lesson grown into a full curriculum.
+ const step=radius>230?1.25:radius>180?1:.8,half=Math.ceil(radius*1.18/step)+2,n=2*half+1
  const positions=new Float32Array(n*n*3),colors=new Float32Array(n*n*3)
  const z=new Float32Array(n*n),faces=[],color=new T.Color(),tint=new T.Color()
  const {sin,cos,abs,min,max,hypot,floor}=Math

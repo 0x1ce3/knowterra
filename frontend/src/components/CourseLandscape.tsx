@@ -17,8 +17,8 @@ import type { KnowledgeNode, Project, Region } from '@/lib/api'
 import { identity, learnerScope } from '@/lib/identity'
 import { progressFor, routeSearch, matchRoute, type CourseSection, type routeSteps } from '@/lib/study-route'
 import { chapterForArea, routeNeighbors, type CourseWorld } from '@/lib/course-world'
-import { buildGeography, geographyKey, lessonClusters, zoomLayer, type Surface } from '@/lib/course-geography'
-import { terrainFor, world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
+import { buildGeography, surveyKey, readSurvey, snapshot, geographyKey, lessonClusters, zoomLayer, type Surface } from '@/lib/course-geography'
+import { terrainFor, expand, world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
 import { GlassCard } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-card'
 import { warmGlassEngine } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/engine'
 import { GlassLayer } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-layer'
@@ -86,7 +86,15 @@ function lessonState(n: KnowledgeNode) {
   return n.lesson || n.blocks.length ? '可阅读' : '待生成'
 }
 
-export default function CourseLandscape({ project, course, route, weakCounts, initialNodeId, onLocate, paused, activeNodeId, onOpenNode, onSource }: Props) {
+export default function CourseLandscape(props:Props) {
+  const {project,course}=props
+  // A structural change can require new mesh buffers. Progress/lesson
+  // polling must leave both the canvas and the running camera alone.
+  const seed=project.atlas_world?.seed ?? project.id
+  return <LandscapeScene key={JSON.stringify([project.id,project.created_at,seed,course.order.length])} {...props}/>
+}
+
+function LandscapeScene({ project, course, route, weakCounts, initialNodeId, onLocate, paused, activeNodeId, onOpenNode, onSource }: Props) {
   const { resolvedTheme } = useTheme()
   const dark = resolvedTheme === 'dark'
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -144,7 +152,11 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   })
   // Score changes and job counters must never remount the world or reset the camera.
   const { sections, references, byId, order } = course
-  const [terrain] = useState(() => terrainFor(project, new URLSearchParams(location.search).get('landform'), order.length))
+  const [{terrain,storageKey}] = useState(() => {
+    const profile=terrainFor(project,new URLSearchParams(location.search).get('landform'),order.length)
+    const key=surveyKey(project,profile.kind)
+    return {terrain:expand(profile,readSurvey(key)),storageKey:key}
+  })
   const [height, setHeight] = useState<Surface>()
   const [areaId, setAreaId] = useState<string>()
   const [scan, setScan] = useState<ScanView>()
@@ -152,7 +164,14 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   const span = useRef(54)
   const history = useRef<Stop[]>([])
   const layoutKey = useMemo(() => geographyKey(project, course), [course, project.cross_links])
-  const geography = useMemo(() => buildGeography(project, course, height), [layoutKey, height])
+  const geography = useMemo(() => buildGeography(project, course, height, height ? readSurvey(storageKey) : undefined), [layoutKey, height, storageKey])
+  useLayoutEffect(()=>{
+    if(!height || !order.length)return
+    try {
+      const raw=JSON.stringify(snapshot(project,course,geography,terrain))
+      if(localStorage.getItem(storageKey)!==raw)localStorage.setItem(storageKey,raw)
+    } catch { /* An unavailable cache never blocks reading or navigation. */ }
+  },[geography,height,storageKey,terrain])
   const done = (id: string) => project.progress[id]?.explored || project.progress[id]?.mastered
   const next = route.pending[0]
   // Only completed prerequisites cast a path. An unvisited successor keeps

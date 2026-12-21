@@ -3,7 +3,8 @@ import {land,terrainFor,noise} from '../prototypes/V4.7-实验交互/src/land.js
 import {kinds,layoutOf} from '../prototypes/V4.7-实验交互/src/composition.js'
 import {Scene} from 'three'
 import {courseDirectory} from '../src/lib/study-route.ts'
-import {buildGeography} from '../src/lib/course-geography.ts'
+import {expand} from '../prototypes/V4.7-实验交互/src/capacity.js'
+import {buildGeography,snapshot,surveyKey} from '../src/lib/course-geography.ts'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
@@ -62,4 +63,34 @@ test('six distinct interior water systems, harbour foundations and sailing lanes
    charts.push(chart)
  }
  assert.equal(charts.length,6)
+})
+
+test('append, reorder and duplicate sources preserve old lesson positions across size thresholds',()=>{
+ const p=course(6)
+ const source={project_id:'foreign',node_id:'id0',revision:'r1'}
+ p.regions[0].nodes[0].origin=source
+ p.progress['0n0']={mastered:true}
+ const {geo,t,height}=bake(p)
+ const prior=snapshot(p,courseDirectory(p),geo,t)
+ const next=course(384)
+ next.progress=structuredClone(p.progress)
+ next.regions[0].nodes[0].origin={...source,revision:'r2'}
+ next.regions[1].nodes[0].origin={...source}
+ next.regions.reverse()
+ const profile=expand(terrainFor(next),prior)
+ assert.ok(profile.radius>200)
+ const later=land(new Scene(),{value:0},new Set(),profile)
+ const d=courseDirectory(next)
+ const g=buildGeography(next,d,later.height,prior)
+ for(const [id,landmark] of geo.lessons){
+   assert.deepEqual(g.lessons.get(id),landmark,id)
+   const [x,y,z]=landmark.pos
+   assert.equal(height(x,y)+.85,z)
+ }
+ assert.equal(g.lessons.size,384)
+ assert.ok(minDist([...g.lessons.values()].map(p=>p.pos))>6)
+ assert.deepEqual(p.progress,next.progress)
+ assert.notEqual(surveyKey(p,t.kind),surveyKey({...p,id:'foreign'},t.kind))
+ assert.notEqual(surveyKey(p,t.kind),surveyKey({...p,created_at:'later'},t.kind))
+ assert.deepEqual(expand(profile,{scale:2,radius:1e7}),profile)
 })
