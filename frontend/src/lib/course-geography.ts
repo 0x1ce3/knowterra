@@ -115,7 +115,22 @@ function drySites(height: Surface, count: number) {
 // Reserve room for a neighbourhood, not just an isolated marker. A chapter
 // can reach the outer coast even when all the original landmarks are busy.
 function districts(directory: Directory, plots: Coordinate[], height: Surface, seed: string, graph: ReturnType<typeof graphByGroup>) {
-  const size = height.width!, used: {x:number;y:number;r:number;owner:string}[] = []
+  const size = height.width!
+  type District = {x:number;y:number;r:number;owner:string}
+  const used: District[] = []
+  // Bounded cell lists avoid scanning every previously placed section for
+  // every dry plot in deeply nested courses.
+  const cells = new Map<number,District[]>()
+  const coord = (v:number)=>Math.floor(v/64)
+  const keyFor = (x:number,y:number)=>x*4096+y
+  function adjacent(x:number,y:number) {
+    const items:District[]=[]
+    for(let i=x-2;i<=x+2;i++)for(let j=y-2;j<=y+2;j++){
+      const bin=cells.get(keyFor(i,j))
+      if(bin) items.push(...bin)
+    }
+    return items
+  }
   const seats = new Map<string,Coordinate>()
   const centres = new Map<string, Coordinate>()
   const room = (count: number) => 6 + 5.3 * Math.sqrt(count)
@@ -127,21 +142,33 @@ function districts(directory: Directory, plots: Coordinate[], height: Surface, s
     const tx = (near?.[0] ?? 0) + target * Math.cos(angle)
     const ty = (near?.[1] ?? 0) + target * Math.sin(angle)
     let best = plots[0], min = Infinity
+    const local = new Map<number,District[]>()
     for (const p of plots) {
       const [x,y,z] = p
       // Prefer sheltered ground near the desired location, with a soft
       // penalty at the water line. Keep separated coasts in the same world.
       let cost = Math.hypot(x-tx,y-ty)*.21 + Math.max(0,z-6)*.9
       if (near) cost += .39 * Math.hypot(x-near[0],y-near[1])
-      for (const site of used) {
-        const d = Math.hypot(x-site.x,y-site.y)
+      if(cost>=min) continue
+      const cell=keyFor(coord(x),coord(y))
+      if(!local.has(cell)) local.set(cell,adjacent(coord(x),coord(y)))
+      for (const site of local.get(cell)!) {
+        const d = Math.sqrt((x-site.x)**2+(y-site.y)**2)
         const spacing = (reach+site.r)*(site.owner===owner ? .96 : 1.31)
         cost += Math.max(0,spacing-d)**2*.21
-        if (related?.has(site.owner)) cost += Math.min(2,related.get(site.owner)!/3)*d*.06
+        if(cost>=min) break
+      }
+      if (cost<min && related) for (const site of used) {
+        const w=related.get(site.owner)
+        if(w) cost+=Math.min(2,w/3)*Math.hypot(x-site.x,y-site.y)*.06
       }
       if (cost < min) { min = cost; best = p }
     }
-    used.push({x:best[0],y:best[1],r:reach,owner})
+    const site={x:best[0],y:best[1],r:reach,owner}
+    const bin=keyFor(coord(best[0]),coord(best[1]))
+    if(!cells.has(bin))cells.set(bin,[])
+    cells.get(bin)!.push(site)
+    if (!near) used.push(site)
     return best
   }
   for (const section of directory.sections) {
@@ -163,7 +190,7 @@ function districts(directory: Directory, plots: Coordinate[], height: Surface, s
 
 export function buildGeography(project: Project, directory: Directory, height: Surface = () => 1): Geography {
   const key = geographyKey(project, directory), plan = JSON.parse(key) as { seed: string; nodes: SiteNode[]; links: Link[] }
-  const groups = directory.sections.map(section => section.id), groupPoints = placeGroups(groups, plan.nodes, plan.links, plan.seed)
+  const groups = directory.sections.map(section => section.id)
   const regions = new Map<string, Landmark>(), lessons = new Map<string, Landmark>()
   const plots = drySites(height, Math.max(directory.byId.size, directory.areas.size))
   const centers = plots.slice()
@@ -179,7 +206,7 @@ export function buildGeography(project: Project, directory: Directory, height: S
     return { pos, angle: angle([0,0], [pos[0], pos[1]]) }
   }
   const layout = height.width ? districts(directory,plots,height,plan.seed,graphByGroup(plan.nodes,plan.links)) : undefined
-  for (const [id, [x,y]] of layout?.centres ?? groupPoints) {
+  for (const [id, [x,y]] of layout?.centres ?? placeGroups(groups,plan.nodes,plan.links,plan.seed)) {
     if (layout) { regions.set(id, reserve(centers,x,y)); continue }
     const [a,b] = height.global?.(x,y) ?? [x,y]
     regions.set(id, reserve(centers,a,b))

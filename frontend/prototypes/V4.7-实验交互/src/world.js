@@ -7,7 +7,7 @@ import {getGlassEngine,setGlassSceneStamp} from './components/liquid-glass/engin
 export { terrainFor } from './land'
 export function world(canvas,night=false,onNavigate,terrain=terrainFor()){
  const {scale,turn=0,radius}=terrain
- const reach=Math.max(160,scale*(radius||74)*2.45)
+ const reach=Math.max(160,scale*(radius||74)*(matchMedia('(max-width:720px)').matches?5.8:2.45))
  const range=scale*(radius||76)
  const scope=canvas.closest('[data-atlas-root]')??document
  setGlassSceneStamp(0)
@@ -101,7 +101,12 @@ export function world(canvas,night=false,onNavigate,terrain=terrainFor()){
    goal.a+=Math.round((v.a-goal.a)/(PI*2))*PI*2
     // Keep a little air under a long flight. The duration is based on both
     // ground distance and heading change, so a nearby turn never snaps.
-    travel={start:performance.now(),elapsed:0,from:{...v},span:clamp(760+dist*10.5+Math.abs(goal.a-v.a)*105,780,1780),lift:Math.min(54,dist*.61)}
+    // A wide departure already shows its neighbours. Subtract the existing
+    // framing from the climb; keep a long flight at survey altitude until
+    // its approach. Do not multiply the draw load with the world radius.
+    const framing=Math.min(units(v.z),units(goal.z))
+    const lift=clamp(dist*.52-Math.max(0,framing-38)*.59,Math.min(8,dist*.22),76)
+    travel={start:performance.now(),elapsed:0,from:{...v},span:clamp(880+dist*11.4+Math.abs(goal.a-v.a)*105,880,1830),lift}
  }
  function snap(){travel=pose=null;Object.assign(goal,v);dirty=true}
  function cameraTick(t){
@@ -126,7 +131,7 @@ export function world(canvas,night=false,onNavigate,terrain=terrainFor()){
     v.a+=arc*Math.sin(turn)*.08
     v.x-=dy*bend
     v.y+=dx*bend
-    v.h+=arc*Math.min(2.2,lift*.045)
+    v.h+=arc*Math.min(3.2,lift*.045)
     v.z=base/(units(from.z)*(1-u)+units(goal.z)*u+lift*arc)
     v.e+=arc*Math.min(.24,lift*.007)
     if(f===1){travel=null;Object.assign(v,goal)}
@@ -152,6 +157,9 @@ export function world(canvas,night=false,onNavigate,terrain=terrainFor()){
  function project(){
    const frame=units(v.z),distance=frame/(2*Math.tan(PI/12))
    camera.position.set(v.x+distance*sin(v.a)*cos(v.e),v.y-distance*cos(v.a)*cos(v.e),v.h+distance*sin(v.e))
+   // Clip only geometry hidden behind fully opaque fog. This tightens the
+   // per-cell CPU frustum too; distant districts cost nothing from street level.
+   camera.far=distance+frame*1.42+1
    camera.lookAt(v.x,v.y,v.h);camera.setViewOffset(w,h,-rail*.5,0,w,h);camera.updateMatrixWorld()
    scene.fog.near=distance+frame*.15
    scene.fog.far=distance+frame*1.42
@@ -249,7 +257,7 @@ export function world(canvas,night=false,onNavigate,terrain=terrainFor()){
    if(paused){
      if(dirty||!renderer.info.render.frame){
        project()
-       if(renderer.info.render.frame>0)updateVisibility(camera)
+       if(renderer.info.render.frame>0)updateVisibility(camera,units(v.z))
        present(t,true)
        dirty=false
      }
@@ -283,7 +291,7 @@ export function world(canvas,night=false,onNavigate,terrain=terrainFor()){
    prevTime=last=t
    if(moving||dirty||layoutDirty){
      project()
-     if(renderer.info.render.frame>0)updateVisibility(camera)
+     if(renderer.info.render.frame>0)updateVisibility(camera,units(v.z))
      dirty=false
    }
    animate(clock.value)
