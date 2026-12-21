@@ -953,23 +953,37 @@ function life(){
    })
  }
  const flock=[]
+ // Reuse the three flights and their single buffer. Avoid per-vertex
+ // trigonometry and temporary arrays while orbiting the camera.
+ const paths=coast?[[-16,6,10,5,9],[16,-9,8,4,8],[35,-22,10,8,11]]:
+   glacier?[[-22,12,9,6,17],[7,23,12,7,20],[30,-11,11,7,15]]:
+   [[-19,3,10,10,14],[20,24,10,10,14],[34,-21,10,10,14]]
  for(let j=0;j<3;j++)for(let i=0;i<6;i++){
     const x=i*1.46,y=abs(i-2.8)*1.17
     for(let sign of [-1,1]){
      const begin=verts.length/3
      quad([x+.25,y,0],[x-.2,y,0],[x-.16,y+sign*.58,.17],[x+.15,y+sign*.55,.17],white)
      tri([x-.16,y+sign*.58,.17],[x+.15,y+sign*.55,.17],[x-.33,y+sign*1.14,.24],white)
-     for(let k=begin;k<verts.length/3;k++)flock.push([x,y,i,j])
+     for(let k=begin;k<verts.length/3;k++)flock.push(y)
     }
  }
  const birds=batch(true)
  birds.frustumCulled=false
  const att=birds.geometry.attributes.position,base=att.array.slice()
  ticks.push(t=>{
-   for(let i=0;i<flock.length;i++){
-     const [x,y,k,j]=flock[i],a=t*(.14+j*.017)+j*1.9
-     const u=(base[3*i]-4)*.68,v=(base[3*i+1]-1)*.68
-     att.setXYZ(i,[-19,20,34][j]+(10+v)*sin(a)+u*cos(a),[3,24,-21][j]+(10+v)*cos(a)-u*sin(a),14+sin(a*2+k)*.74+abs(base[3*i+1]-y)*sin(t*5.2+k)*.25)
+   let i=0
+   for(let j=0;j<paths.length;j++){
+     const [x,y,rx,ry,z]=paths[j],a=t*(.14+j*.017)+j*1.9+terrain.phase
+     const sa=sin(a),ca=cos(a)
+     for(let k=0;k<6;k++){
+       const glide=.5+.5*cos(t*.89+j+k*.45)
+       const lift=z+sin(a*2+k)*.74,wing=sin(t*5.2+k)*.32*glide+.09
+       const end=i+att.count/(paths.length*6)
+       for(;i<end;i++){
+         const u=(base[3*i]-4)*.68,v=(base[3*i+1]-1)*.68
+         att.setXYZ(i,x+(rx+v)*sa+u*ca,y+(ry+v)*ca-u*sa,lift+abs(base[3*i+1]-flock[i])*wing)
+       }
+     }
    }
    att.needsUpdate=true
  })
@@ -991,9 +1005,14 @@ function life(){
      if(i<36){
        obj.position.set(31+side*2+a*a*4+.29*sin(i+t),4+sin(side*3)+a*.64,7.78+cos(side*2)+a*6)
        obj.scale.setScalar((.85+2.5*a)*sin(PI*a)**.57)
+     }else if(i<60&&coast){
+       // Wisps follow the seaward edge, leaving the quays readable.
+       const age=(t*.052+i*.618)%1
+       obj.position.set(34+sin(i*4.32)*9+age*9,-30+cos(i*3.6)*5,.68+age*.66)
+       obj.scale.set(5.2*sin(age*PI),.85*sin(age*PI),1)
      }else if(i<60){
        obj.position.set(-52+((i*3.98+t*.51)%32),20+3.6*sin(i*17),6.8+1.2*sin(i+t*.4))
-       obj.scale.set(7.9*sin(a*PI),1.9*sin(a*PI),1)
+       obj.scale.set((glacier?10:7.9)*sin(a*PI),1.9*sin(a*PI),1)
      }else if(i>=72){
        const age=(t*.026+i*.637)%1,group=i<86?-1:1
        obj.position.set(group*(31+sin(i*1.63)*15)+age*7,56+cos(i*2.2)*5,1.42+.62*sin(i*2.7+t*.25))

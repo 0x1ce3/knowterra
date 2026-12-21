@@ -931,6 +931,11 @@
   bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
 }
 .terra-tutor-anchor[data-lesson-open] { display: none; }
+/* The canvas already spans 100dvh. Remove the header's clipping region
+   while leaving the course, active camera and directory instance mounted. */
+main:has([data-atlas-root][data-scenic]) :is(.terra-world-header, .terra-tutor-anchor) {
+  display: none;
+}
 .terra-tutor-trigger {
   width: 3rem;
   height: 3rem;

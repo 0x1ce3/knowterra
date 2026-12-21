@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, Circle, CircleCheck,
-  Compass, LocateFixed, MapPin, Minus, PanelLeft, Pin, PinOff, Plus, Scan, Search, X,
+  Compass, EyeOff, Eye, LocateFixed, MapPin, Minus, PanelLeft, Pin, PinOff, Plus, Scan, Search, X,
   GitBranch, BookOpenText, Workflow, Sigma, Scale, GraduationCap, CircleDot, CheckCheck,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -94,6 +94,22 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   const [unavailable, setUnavailable] = useState(false)
   const [wide, setWide] = useState(() => matchMedia(desktop).matches)
   const [directory, setDirectory] = useState(wide)
+  const [scenic, setScenic] = useState(false)
+  const sceneryButton = useRef<HTMLButtonElement>(null)
+  const resumeButton = useRef<HTMLButtonElement>(null)
+  function leaveScenery() {
+    setScenic(false)
+    requestAnimationFrame(() => sceneryButton.current?.focus({preventScroll:true}))
+  }
+  useEffect(() => {
+    if (!scenic) return
+    resumeButton.current?.focus({preventScroll:true})
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) leaveScenery()
+    }
+    window.addEventListener('keydown',escape)
+    return () => window.removeEventListener('keydown',escape)
+  }, [scenic])
   const [pinned, setPinned] = useState(false)
   const gesture = useRef<{id:number; x:number; y:number} | null>(null)
   const directoryRoot = useRef<HTMLDivElement>(null)
@@ -214,6 +230,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
       renderer.current?.dispose()
       renderer.current = null
       setUnavailable(true)
+      setScenic(false)
       setDirectory(true)
     }
     width.addEventListener('change', resize)
@@ -250,7 +267,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   useLayoutEffect(() => renderer.current?.setPaused(paused), [paused])
   useLayoutEffect(() => {
     renderer.current?.refresh(wide && (directory || keepRail.current))
-  }, [wide, directory, group, sections, areaId, scan, selected, hover, next])
+  }, [wide, directory, group, sections, areaId, scan, selected, hover, next, scenic])
 
   function reframe() {
     if (!keepRail.current) return
@@ -382,18 +399,19 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
 
   // The existing shader samples in viewport coordinates. The header clips
   // the top 56px of this full-height scene without translating the texture.
-  return <div data-atlas-root="" data-landform={terrain.kind} className="absolute inset-x-0 bottom-0 h-dvh overflow-hidden bg-muted" inert={paused}>
+  return <div data-atlas-root="" data-landform={terrain.kind} data-scenic={scenic || undefined}
+    className="absolute inset-x-0 bottom-0 h-dvh overflow-hidden bg-muted" inert={paused}>
     <canvas ref={canvas} data-atlas-source="" aria-label="课程大陆"
-      onPointerDown={e => { if (directory && !pinned) gesture.current = {id:e.pointerId, x:e.clientX, y:e.clientY} }}
+      onPointerDown={e => { if (!scenic && directory && !pinned) gesture.current = {id:e.pointerId, x:e.clientX, y:e.clientY} }}
       onPointerMove={e => {
         const start = gesture.current
         if (start?.id === e.pointerId && Math.hypot(e.clientX-start.x,e.clientY-start.y) >= 12) foldForTravel()
       }}
       onLostPointerCapture={() => { gesture.current = null }}
-      onWheel={e => { if (Math.abs(e.deltaY) >= 4) foldForTravel() }}
+      onWheel={e => { if (!scenic && Math.abs(e.deltaY) >= 4) foldForTravel() }}
       className="absolute inset-0 size-full touch-none" />
     <div data-map-obstacle="" className="pointer-events-none absolute inset-x-0 top-0 h-14" />
-    {!unavailable && markers.map(m => {
+    {!scenic && !unavailable && markers.map(m => {
       const state = progressFor(m.ids,project.progress,weakCounts)
       const goal = !!next && m.ids.includes(next)
       const gain = m.ids.some(id => feedback?.gains.has(id))
@@ -434,10 +452,10 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
         {relation && hover && <span aria-hidden className="pointer-events-none absolute -top-2 rounded-full bg-cyan-950 px-1.5 text-[10px] text-white group-data-[compact]/pin:hidden">{relation}</span>}
       </div>
     })}
-    {announcement && <div key={feedback?.id} role="status" data-exploration-gain=""
+    {!scenic && announcement && <div key={feedback?.id} role="status" data-exploration-gain=""
       className="pointer-events-none absolute top-20 right-5 max-w-[60%] truncate rounded-full bg-emerald-950/90 px-4 py-2 text-sm text-white">{announcement}</div>}
 
-    <div data-glass-skip="" className="absolute top-[4.5rem] left-4 z-10">
+    <div data-glass-skip="" hidden={scenic} className="absolute top-[4.5rem] left-4 z-10">
       <div ref={directoryRoot} id="atlas-index" hidden={!directory && !unavailable}
         onKeyDown={e => {
           if (e.key === 'Escape' && !e.nativeEvent.isComposing && !unavailable && !e.defaultPrevented) toggleDirectory(false)
@@ -552,7 +570,11 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
         </Button>}
       </GlassCard>}
     </div>
-    {!unavailable && <GlassCard data-map-obstacle="" data-glass-skip=""
+    {scenic && <GlassCard data-glass-skip="" className="absolute bottom-5 left-4 rounded-full">
+      <Button ref={resumeButton} size="icon" variant="ghost" className="rounded-full" aria-label="恢复地图导航"
+        title="恢复地图导航 (Esc)" onClick={leaveScenery}><Eye /></Button>
+    </GlassCard>}
+    {!scenic && !unavailable && <GlassCard data-map-obstacle="" data-glass-skip=""
       className="absolute bottom-5 left-4 flex max-w-[calc(100vw-2rem)] items-center gap-0.5 rounded-full p-1 max-sm:[&_button]:px-1">
       {history.current.length > 0 && <Button variant="ghost" size="icon-sm" className="rounded-full" onClick={back} aria-label="返回上一视角"><ArrowLeft /></Button>}
       {area ? <Button variant="ghost" className="min-w-0 rounded-full" onClick={overview} aria-label="返回全图">
@@ -569,6 +591,8 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
       <Button variant="ghost" size="icon-sm" aria-label="拉近" onClick={() => renderer.current?.zoom(1.25)}><Plus /></Button>
       <Button variant="ghost" size="icon-sm" aria-label="重置视角"
         onClick={() => area ? enter(area) : overview()}><Scan /></Button>
+      <Button ref={sceneryButton} variant="ghost" size="icon-sm" className="rounded-full"
+        aria-label="仅看风景" title="仅看风景" onClick={() => { setHover(undefined); setScenic(true) }}><EyeOff /></Button>
     </GlassCard>}
   </div>
 }
