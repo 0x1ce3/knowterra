@@ -1,5 +1,6 @@
 export interface LandscapeRenderer {
   height(x: number, y: number): number
+  setExploration(stops: number[][], segments: number[][]): void
   save(): object
   restore(snapshot: object): void
   setPaused(paused: boolean): void

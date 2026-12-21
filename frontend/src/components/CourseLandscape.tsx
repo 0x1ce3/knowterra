@@ -117,6 +117,26 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   const geography = useMemo(() => buildGeography(project, course, height), [layoutKey, height])
   const done = (id: string) => project.progress[id]?.explored || project.progress[id]?.mastered
   const next = route.pending[0]
+  // Only completed prerequisites cast a path. An unvisited successor keeps
+  // its own fog and never inherits an exploration or mastery award.
+  useLayoutEffect(() => {
+    if (!height || !renderer.current) return
+    const stops: number[][] = [], trails: number[][] = []
+    for (const [id, { pos: [x,y] }] of geography.lessons) {
+      const state = project.progress[id]
+      stops.push([x,y,state?.mastered ? 2 : state?.explored ? 1 : 0])
+      if (!done(id) && id !== next) continue
+      for (const source of route.prerequisites.get(id) ?? []) {
+        const origin = geography.lessons.get(source)?.pos
+        if (!origin || !done(source)) continue
+        // Leave the final approach in mist until the lesson is actually explored.
+        const fraction = id === next ? .79 : 1
+        trails.push([origin[0],origin[1],origin[0]+fraction*(x-origin[0]),
+          origin[1]+fraction*(y-origin[1]),id === next ? 1 : 0])
+      }
+    }
+    renderer.current.setExploration(stops,trails)
+  }, [height, geography, project.progress, route.prerequisites, next])
   const resume = recent && byId.has(recent) && !done(recent) ? recent : undefined
   const chapter = group === null ? undefined : sections[group]
   const area = (areaId && course.areas.get(areaId)) || chapter

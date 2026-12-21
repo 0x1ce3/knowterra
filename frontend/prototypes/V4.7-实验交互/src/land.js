@@ -155,6 +155,51 @@ export function shelf(row,x,y,{kind,phase}){
  return row
 }
 
+// Two one-byte channels on the terrain, baked only on learning changes.
+// R is cool haze, G warm light. Never use the route to infer a completion.
+export function explorationField(geometry){
+ const data=new Uint8Array(size*size*2)
+ const light=new T.BufferAttribute(data,2,true).setUsage(T.DynamicDrawUsage)
+ geometry.setAttribute('discovery',light)
+ let last
+ function dab(x,y,r,channel,peak){
+   const u=x/step+offset,v=y/step+offset,a=r/step
+   for(let j=max(0,Math.ceil(v-a));j<=min(size-1,v+a);j++){
+     const dy=(v-j)**2
+     for(let i=max(0,Math.ceil(u-a));i<=min(size-1,u+a);i++){
+       const distance=(dy+(u-i)**2)/(a*a)
+       if(distance>=1)continue
+       const k=(j*size+i)*2+channel
+       data[k]=max(data[k],peak*(1-distance)**2)
+     }
+   }
+ }
+ return (stops,segments)=>{
+   const key=JSON.stringify([stops,segments])
+   if(key===last)return false
+   last=key
+   data.fill(0)
+   const radius=stops.length>90?3.1:5.4
+   for(const [x,y,state] of stops){
+     if(!state)dab(x,y,radius,0,215)
+     else{
+       dab(x,y,radius*.95,1,state===2?220:105)
+       if(state===2)dab(x,y,1.4,1,255)
+     }
+   }
+   for(const [x,y,u,v,active] of segments){
+     const d=hypot(u-x,v-y),steps=Math.ceil(d/.39)
+     for(let i=1;i<steps;i++){
+       const t=i/steps,s=sin(PI*t)*min(d*.11,2.3)
+       const a=x+(u-x)*t+(y-v)*s/d,b=y+(v-y)*t+(u-x)*s/d
+       dab(a,b,active?.98:.67,1,active?204:120)
+     }
+   }
+   light.needsUpdate=true
+   return true
+ }
+}
+
 export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  // A course or map switch remounts the scene. Keep settlements on their anchors.
  seed=terrainSeed
@@ -270,7 +315,7 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setAttribute('color',new T.Float32BufferAttribute(col,3));g.setIndex(idx);g.computeVertexNormals()
  g.setAttribute('heat',new T.BufferAttribute(nightHeat,1,true))
  const mesh=new T.Mesh(g,new T.MeshLambertMaterial({vertexColors:true}))
- const time={value:0}
+ const time={value:0,explore:explorationField(g)}
  // Small mipmapped tile, sampled in object space so strokes stay put during flights.
  const grains=new Uint8Array(256*256*4)
  for(let j=0;j<256;j++)for(let i=0;i<256;i++){
@@ -288,8 +333,8 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  grainMap.minFilter=T.LinearMipmapLinearFilter;grainMap.magFilter=T.LinearFilter;grainMap.needsUpdate=true
  mesh.material.onBeforeCompile=shader=>{
    shader.uniforms.dusk=dusk;shader.uniforms.time=time;shader.uniforms.ink={value:grainMap}
-   shader.vertexShader="attribute float heat;varying float warmth;varying vec3 terrain;varying float grade;\n"+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\n warmth=heat;terrain=position;grade=1.-normal.z;')
-   shader.fragmentShader="uniform float dusk;varying float warmth;varying vec3 terrain;varying float grade; uniform float time; uniform sampler2D ink;\n"+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+   shader.vertexShader="attribute float heat;attribute vec2 discovery;varying vec2 trail;varying float warmth;varying vec3 terrain;varying float grade;\n"+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\n trail=discovery;warmth=heat;terrain=position;grade=1.-normal.z;')
+   shader.fragmentShader="uniform float dusk;varying vec2 trail;varying float warmth;varying vec3 terrain;varying float grade; uniform float time; uniform sampler2D ink;\n"+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
     totalEmissiveRadiance+=dusk*warmth*vec3(1.,.219+.27*warmth,.037);
     vec2 q=terrain.xy;
     float cliff=smoothstep(.055,.48,grade);
@@ -304,6 +349,10 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
     float valley=striae.x*1.12+ledge*mix(.22,.56,sand)+striae.g*.26;
     float fissure=(1.-smoothstep(.015,.11,abs(strata.r+striae.b*.19)));
     float grain=.23*strata.r+.068*strata.g+.11*strata.b;
+    // Stationary cues survive reduced motion. The moving cloud is only modulation.
+    float mist=trail.r*(.43+strata.b*.32)*(1.-trail.g);
+    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.34,.47,.58),mist);
+    totalEmissiveRadiance+=mist*vec3(.028,.061,.09)+trail.g*vec3(.31,.18,.039)*(.72+dusk);
     float joint=mix(1.,.99+valley*.91-.27*fissure,cliff);
     diffuseColor.rgb*=max(.39,joint+(.082*ledge+.132*striae.r)*sand-.025*contour*cliff);
     diffuseColor.rgb+=vec3(.034,.025,.013)*max(strata.b,0.);

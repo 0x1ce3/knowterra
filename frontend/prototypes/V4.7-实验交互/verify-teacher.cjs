@@ -61,6 +61,18 @@ with tempfile.TemporaryDirectory() as d:
     }
     await page.goto(base)
     await login('alpha')
+    const marker = async expected=>{
+      await page.goto(base+'/?atlas=landscape&project=binary-tree-traversal')
+      await page.getByLabel('搜索知识点').fill('先序遍历')
+      await button(/^定位先序遍历$/).click()
+      const pin = page.locator('[data-kind=lesson]:has([data-lesson-id="traversal-pre"])')
+      await pin.waitFor()
+      assert.equal(await pin.getAttribute('data-status'),expected)
+      await page.waitForTimeout(350)
+      await shot('pin-'+expected)
+    }
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await marker('unseen')
     const project='/api/projects/binary-tree-traversal', node=project+'/nodes/traversal-pre'
     const get=async path=>{
       const res=await page.request.get(base+path)
@@ -100,6 +112,8 @@ with tempfile.TemporaryDirectory() as d:
     await page.keyboard.press('Escape')
     await button('退出登录').click()
     await login('beta')
+    await page.setViewportSize({width:1440,height:900})
+    await marker('unseen')
     assert.equal((await get(node+'/submission-history')).submissions.length,0)
     assert.equal((await page.request.get(base+project+'/analytics')).status(),403)
     await button('退出登录').click()
@@ -108,6 +122,17 @@ with tempfile.TemporaryDirectory() as d:
     const course=await get(project)
     assert.equal(course.progress['traversal-pre'].attempts,1)
     assert.equal(course.regions.flatMap(r=>r.nodes).find(n=>n.id==='traversal-pre').lesson.reviewed_by_teacher,true)
+    const results=(await res.json()).result
+    assert.ok(results.some(r=>!r.correct))
+    const revised=await get(node+'/practice/0')
+    const fixed=await page.request.post(base+node+'/practice/0',{headers:{Origin:base,'X-Knowterra-Account':'id-alpha'},
+      data:{submission_id:'correction',draft_key:revised.draft_key,options:results.map(r=>r.answer_index)}})
+    assert.equal(fixed.status(),200)
+    const state=(await fixed.json()).progress
+    assert.ok(state.explored && state.assessment.corrected)
+    await marker(state.mastered?'complete':'explored')
+    assert.equal((await get(node+'/submission-history')).submissions.length,2)
+    console.log('After correction',state.explored,state.mastered,state.assessment.corrected)
     assert.deepEqual(errors,[])
     console.log('Isolated classroom: student submission → teacher publication → other student 403/0 receipts → original student 1 receipt and reviewed lesson OK')
   }finally{

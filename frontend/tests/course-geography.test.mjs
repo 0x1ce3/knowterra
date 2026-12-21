@@ -142,3 +142,31 @@ test('dense points preserve every id and the original atlas partition order', ()
   assert.deepEqual(bins.flat().sort(),[...ids].sort())
   assert.deepEqual(lessonClusters(ids.slice(0,10)),[])
 })
+
+test('terrain light follows exploration and correction, never leaks across reset or rebuilds on a poll', async () => {
+  const { BufferGeometry } = await import('three')
+  const { explorationField } = await import('../prototypes/V4.7-实验交互/src/land.js')
+  const geometry = new BufferGeometry()
+  const bake = explorationField(geometry)
+  const attr = geometry.getAttribute('discovery')
+  const stops = [[0,0,0],[18,0,0]]
+  const center = Math.floor(attr.count / 2)
+  assert.equal(bake(stops,[]),true)
+  assert.ok(attr.getX(center)>0 && attr.getY(center)===0)
+  const version = attr.version
+  assert.equal(bake(structuredClone(stops),[]),false)
+  assert.equal(attr.version,version)
+  stops[0][2] = 1
+  bake(stops,[])
+  const explored = attr.getY(center)
+  assert.ok(explored>0 && attr.getX(center)===0)
+  const before = attr.array.slice()
+  stops[0][2] = 2
+  bake(stops,[[0,0,14,0,1]])
+  assert.ok(attr.getY(center)>explored)
+  assert.ok(attr.array.some((value,i)=>i%2 && i>center*2+40 && value>before[i]))
+  assert.equal(attr.getY(center+56),0)
+  bake([],[])
+  assert.equal(attr.array.some(Boolean),false)
+  geometry.dispose()
+})

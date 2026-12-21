@@ -340,6 +340,11 @@ export function world(canvas,night=false,onNavigate,terrain){
     }
   },
   height:H,
+  setExploration(stops,segments){
+    if(!clock.explore(stops,segments))return
+    dirty=true
+    if(!paused)schedule()
+  },
   setNight(on){target=on?1:0},
   focus(pos,angle,near=false){pose={pos,angle,near};fly(compose(pose))},
   frame(center,span){
