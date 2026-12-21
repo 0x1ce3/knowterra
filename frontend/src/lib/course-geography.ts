@@ -112,6 +112,55 @@ function drySites(height: Surface, count: number) {
   return []
 }
 
+// Reserve room for a neighbourhood, not just an isolated marker. A chapter
+// can reach the outer coast even when all the original landmarks are busy.
+function districts(directory: Directory, plots: Coordinate[], height: Surface, seed: string, graph: ReturnType<typeof graphByGroup>) {
+  const size = height.width!, used: {x:number;y:number;r:number;owner:string}[] = []
+  const seats = new Map<string,Coordinate>()
+  const centres = new Map<string, Coordinate>()
+  const room = (count: number) => 6 + 5.3 * Math.sqrt(count)
+  function pick(owner: string, key: string, count: number, near?: Coordinate) {
+    const reach = room(count)
+    const angle = hash(seed + '/' + key) * 2 * Math.PI
+    const related = graph.get(owner)
+    const target = near ? room(count) + 16 : size * (.33 + .51 * hash(key + seed))
+    const tx = (near?.[0] ?? 0) + target * Math.cos(angle)
+    const ty = (near?.[1] ?? 0) + target * Math.sin(angle)
+    let best = plots[0], min = Infinity
+    for (const p of plots) {
+      const [x,y,z] = p
+      // Prefer sheltered ground near the desired location, with a soft
+      // penalty at the water line. Keep separated coasts in the same world.
+      let cost = Math.hypot(x-tx,y-ty)*.21 + Math.max(0,z-6)*.9
+      if (near) cost += .39 * Math.hypot(x-near[0],y-near[1])
+      for (const site of used) {
+        const d = Math.hypot(x-site.x,y-site.y)
+        const spacing = (reach+site.r)*(site.owner===owner ? .96 : 1.31)
+        cost += Math.max(0,spacing-d)**2*.21
+        if (related?.has(site.owner)) cost += Math.min(2,related.get(site.owner)!/3)*d*.06
+      }
+      if (cost < min) { min = cost; best = p }
+    }
+    used.push({x:best[0],y:best[1],r:reach,owner})
+    return best
+  }
+  for (const section of directory.sections) {
+    const root = pick(section.id,section.id,Math.min(40,section.ids.length))
+    function spread(area: Directory['sections'][number], center: Coordinate) {
+      centres.set(area.id,center)
+      const groups = lessonClusters(area.direct)
+      if (!groups.length) groups.push(area.direct)
+      groups.forEach((ids,i) => {
+        const spot = i ? pick(section.id,area.id+'/'+i,ids.length,center) : center
+        for (const id of ids) seats.set(id,spot)
+      })
+      for (const child of area.children) spread(child,pick(section.id,child.id,Math.min(32,child.ids.length),center))
+    }
+    spread(section,root)
+  }
+  return {centres,seats}
+}
+
 export function buildGeography(project: Project, directory: Directory, height: Surface = () => 1): Geography {
   const key = geographyKey(project, directory), plan = JSON.parse(key) as { seed: string; nodes: SiteNode[]; links: Link[] }
   const groups = directory.sections.map(section => section.id), groupPoints = placeGroups(groups, plan.nodes, plan.links, plan.seed)
@@ -129,7 +178,9 @@ export function buildGeography(project: Project, directory: Directory, height: S
     if (!pos) throw new Error('地表缺少可用落点')
     return { pos, angle: angle([0,0], [pos[0], pos[1]]) }
   }
-  for (const [id, [x,y]] of groupPoints) {
+  const layout = height.width ? districts(directory,plots,height,plan.seed,graphByGroup(plan.nodes,plan.links)) : undefined
+  for (const [id, [x,y]] of layout?.centres ?? groupPoints) {
+    if (layout) { regions.set(id, reserve(centers,x,y)); continue }
     const [a,b] = height.global?.(x,y) ?? [x,y]
     regions.set(id, reserve(centers,a,b))
   }
@@ -142,7 +193,7 @@ export function buildGeography(project: Project, directory: Directory, height: S
       branch(child)
     })
   }
-  directory.sections.forEach(branch)
+  if (!layout) directory.sections.forEach(branch)
   const upstream = new Map<string, string[]>()
   for (const {source, target} of plan.links) {
     const row = upstream.get(target) ?? []
@@ -152,8 +203,8 @@ export function buildGeography(project: Project, directory: Directory, height: S
   // Additions at the end of a reading route cannot displace earlier lessons.
   for (const id of directory.order) {
     const item = directory.byId.get(id)!
-    const center = regions.get(item.area.id)!.pos
-    const nearby = (candidate: string) => directory.byId.get(candidate)?.area === item.area && lessons.has(candidate)
+    const center = layout?.seats.get(id) ?? regions.get(item.area.id)!.pos
+    const nearby = (candidate: string) => directory.byId.get(candidate)?.area === item.area && lessons.has(candidate) && layout?.seats.get(candidate) === layout?.seats.get(id)
     const parent = item.node.parent_id
     const relative = parent && nearby(parent) ? parent : upstream.get(id)?.find(nearby)
     const start = relative ? lessons.get(relative)!.pos : center
@@ -163,6 +214,17 @@ export function buildGeography(project: Project, directory: Directory, height: S
       center[1] + (start[1]-center[1])*bias + radius*Math.sin(theta))
     point.angle = angle([center[0],center[1]], [point.pos[0],point.pos[1]])
     lessons.set(id, point)
+  }
+  // Aim at the occupied centre. Empty planning seats never become a
+  // synthetic topic or alter the student's saved route.
+  if (layout) for (const area of directory.areas.values()) {
+    const origin = regions.get(area.id)!
+    const members = area.ids.map(id=>lessons.get(id)!.pos)
+    const mean = (i:number) => members.reduce((v,p)=>v+p[i],0)/members.length
+    const x=mean(0), y=mean(1)
+    if (Math.hypot(origin.pos[0]-x,origin.pos[1]-y)>14 && height(x,y)>.4) {
+      origin.pos = [x,y,height(x,y)+.85]
+    }
   }
   const all = [...regions.values(), ...lessons.values()], xs = all.map(item => item.pos[0]), ys = all.map(item => item.pos[1])
   if (!all.length) return { key, regions, lessons, bounds: { center: [0,0], span: 54 } }
