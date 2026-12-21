@@ -3,7 +3,8 @@ import {prepareVisibility} from './visibility'
 import {land,H,clamp,sin,cos,hypot,PI} from './land'
 import {build} from './model'
 import {getGlassEngine,setGlassSceneStamp} from './components/liquid-glass/engine'
-export function world(canvas,night=false,onNavigate){
+export { terrainFor } from './land'
+export function world(canvas,night=false,onNavigate,terrain){
  const scope=canvas.closest('[data-atlas-root]')??document
  setGlassSceneStamp(0)
  const scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,.4,720)
@@ -28,7 +29,7 @@ export function world(canvas,night=false,onNavigate){
  // and material uniforms without rebuilding geometry or compiling a variant.
  const dusk={value:night?1:0}
  const ownedTextures=new Set()
- const clock=land(scene,dusk,ownedTextures),animate=build(scene,clock,dusk)
+ const clock=land(scene,dusk,ownedTextures,terrain),animate=build(scene,clock,dusk)
  const daylight=light.color.clone(),moon=new T.Color(0xa5caff)
  const skyDay=sky.color.clone(),skyNight=new T.Color(0x8eaef3)
  const bounceDay=sky.groundColor.clone(),bounceNight=new T.Color(0x805973)

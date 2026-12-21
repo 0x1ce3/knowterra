@@ -104,7 +104,58 @@ export function H(x,y){
  x-=i;y-=j
  return (A[k]*(1-x)+A[k+1]*x)*(1-y)+(A[k+size]*(1-x)+A[k+size+1]*x)*y
 }
-export function land(scene,dusk,ownedTextures=new Set()){
+// Course identity chooses the coast once. Never use progress, title edits or frame time.
+// A comparison URL only changes the local view, it never writes the course recipe.
+export function terrainFor(project,override){
+ const key=project?.format==='custom' ? project.atlas_world?.seed||project.id : ''
+ let code=0
+ for(const letter of key)code=(Math.imul(code,31)+letter.charCodeAt(0))>>>0
+ const shapes=['basin','sound','highlands']
+ return {kind:shapes.includes(override)?override:shapes[code%3],phase:(code%1021)/1021*tau}
+}
+
+// Extend the height field itself so normals, water depth, pick targets and
+// vegetation all agree. Preserve the inner lake, settlements and shipping lanes.
+export function shelf(row,x,y,{kind,phase}){
+ const sound=kind==='sound'
+ if(kind==='basin'||(sound ? y>60||y< -70||x<29&&x> -28 : y<21&&y> -23))return row
+ const n=row[5],m=row[6],f=row[7]
+ const u=x+n*1.65+m*.58+sin(y*.22+phase)*1.6
+ const v=y+m*.88+f*.38+cos(x*.17+phase)*2
+ const lobe=(a,b,w,h,s=0)=>min(w,h)*(1-hypot((u-a)/w,(v-b+(u-a)*s)/h))
+ let edge,height
+ if(sound){
+   // Overlapping spits enclose long tidal sounds cut by oblique channels.
+   edge=x>0 ? max(lobe(54,31,17,8,-.8),lobe(59,11,12,5,.54),
+     lobe(55,-13,15,5.6,.48),lobe(56,-25,11,4,.15),lobe(48,-19,6,15,-.34))
+     : max(lobe(-54,-33,16,6,-.57),lobe(-60,-24,10,5,.41),
+     lobe(-51,-44,14,4.6,-.44),lobe(-63,1,8,7))
+   height=1.4+.42*n+.31*m+.15*f+max(0,edge)*(.36+.19*sin(x*.49-y*.3))
+ }else{
+   const shelf=y>0?max(lobe(21,46,44,17,-.13),lobe(-19,49,23,8,.17),lobe(26,57,15,11,.24))
+     :max(lobe(-23,-45,19,14,.35),lobe(-10,-52,6,12,.35))
+   edge=min(shelf,-max(lobe(9,47,9,5,.11),lobe(32,47,6,10,-.5),lobe(-23,-47,8,4,.29)))
+   const crest=abs(v-(y>0?54:-52)-4*sin(u*.17+phase)-.1*u)
+   height=3.4+1.23*n+.63*m+.27*f+max(0,8-crest)*(.57+.26*ridge(u*.42,v*.2))
+ }
+ // Keep the southern passage open even when a glacial headland turns west.
+ if(y< -36&&x<15)edge=min(edge,hypot((x+5)*.51,y+51)-7.5+.76*n+.45*m)
+ if(sound&&x<0)edge=min(edge,hypot((x+58)*.74,y+17)-4+.7*n)
+ // Fade below sea level, including at the height texture's rim. Abrupt
+ // cutoffs here would leave square patches of turquoise in deep water.
+ const margin=sound?min(54-y,y+62,abs(x)-38):abs(y)-31
+ edge=min(edge,margin+.97*n+.44*m,2*(74-max(abs(x),abs(y)))+n)
+ const z=min(height,.72*edge)+.17*f-max(0,max(abs(x),abs(y))-68)**2*.14
+ if(z<=row[0]||z< -9)return row
+ const cover=clamp((z-row[0])*.37)
+ row[0]=z
+ row[1]*=1-cover
+ row[2]*=1-cover
+ row[3]+=((sound?0:clamp(.3+z*.09))-row[3])*cover
+ return row
+}
+
+export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  // A course or map switch remounts the scene. Keep settlements on their anchors.
  seed=terrainSeed
  const nightHeat=new Uint8Array(A.length)
@@ -119,6 +170,7 @@ export function land(scene,dusk,ownedTextures=new Set()){
     const x=(i-offset)*step,y=(j-offset)*step,k=i+j*size
     const row=field(x,y)
     nativeZ[k]=row[0]
+    shelf(row,x,y,terrain)
     if(y>35){
       const detail=noise(.51*x,.62*y)+.52*noise(x*1.28,y*.72)
       for(const [a,b,w,d,u] of skerries){
@@ -200,7 +252,7 @@ export function land(scene,dusk,ownedTextures=new Set()){
     if(k%size<size-1&&k<A.length-size&&max(z,A[k+size],A[k+1],A[k+size+1])>-.05){
        const l=k+size
        // Preserve the original seeded settlements when adding offshore faces.
-       const seaFace=y>35&&max(nativeZ[k],nativeZ[k+1],nativeZ[l],nativeZ[l+1])<=-.05
+       const seaFace=max(nativeZ[k],nativeZ[k+1],nativeZ[l],nativeZ[l+1])<=-.05
        if((seaFace?grit+.5:rnd())>.5)idx.push(k,k+1,l,k+1,l+1,l)
        else idx.push(k,k+1,l+1,k,l+1,l)
     }
@@ -265,7 +317,7 @@ export function land(scene,dusk,ownedTextures=new Set()){
  float hash(vec2 p){vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
  vec3 seaColor(){
- float d=texture2D(depths,p/153.92+.5).r*(1.-smoothstep(75.,76.8,max(abs(p.x),abs(p.y))));
+ float d=texture2D(depths,p/153.92+.5).r*(1.-smoothstep(71.,76.8,max(abs(p.x),abs(p.y))));
  float t=time*.38;
  float n=noise(p*.083)+.32*noise(p*.27);
  float h=noise(p*vec2(.9,6.)+vec2(t*.47,t)+n);

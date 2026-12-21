@@ -11,4 +11,6 @@ export interface LandscapeRenderer {
   refresh(directoryVisible: boolean): void
   dispose(): void
 }
-export function world(canvas: HTMLCanvasElement, night?: boolean, onNavigate?: (span: number, x: number, y: number, zoom: boolean) => void): LandscapeRenderer
+type TerrainProfile = {kind: 'basin' | 'sound' | 'highlands', phase: number}
+export function terrainFor(project: {format: string, id: string, atlas_world?: {seed: string} | null}, override?: string | null): TerrainProfile
+export function world(canvas: HTMLCanvasElement, night?: boolean, onNavigate?: (span: number, x: number, y: number, zoom: boolean) => void, terrain?: TerrainProfile): LandscapeRenderer

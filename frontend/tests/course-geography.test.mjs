@@ -75,7 +75,7 @@ test('hierarchical child lessons stay close to their local parent without losing
 
 test('16 chapters with 384 anchors fit the actual baked dry terrain with unique XY and height', async () => {
   const { Scene } = await import('three')
-  const { H, land } = await import('../prototypes/V4.7-实验交互/src/land.js')
+  const { H, land, terrainFor } = await import('../prototypes/V4.7-实验交互/src/land.js')
   const p = fixture()
   p.edges = []
   p.regions = Array.from({length:16}, (_,i) => ({
@@ -84,17 +84,29 @@ test('16 chapters with 384 anchors fit the actual baked dry terrain with unique 
     }))
   }))
   p.study_route.ids = p.regions.flatMap(r => r.nodes.map(n=>n.id))
-  land(new Scene(),{value:0})
-  const geo = buildGeography(p,courseDirectory(p),H)
-  const placed = [...geo.lessons.values()]
-  assert.equal(geo.regions.size,16)
-  assert.equal(placed.length,384)
-  for (const [i,{pos:[x,y,z]}] of placed.entries()) {
-    assert.ok(H(x,y) >= .4 && z > H(x,y))
-    for (let j=0;j<i;j++) assert.ok(Math.hypot(placed[j].pos[0]-x,placed[j].pos[1]-y)>3)
+  const coastlines = []
+  for (const shape of ['basin','sound','highlands']) {
+    const profile = terrainFor(p, shape)
+    assert.equal(profile.kind,shape)
+    land(new Scene(),{value:0},new Set(),profile)
+    const sample = []
+    for (let x=-71;x<=71;x+=2) for (let y=-65;y<=65;y+=2) sample.push(H(x,y)>0)
+    for (const before of coastlines) assert.ok(sample.filter((wet,i)=>wet!==before[i]).length>130)
+    coastlines.push(sample)
+    assert.ok(H(0,0)<0 && H(-5,-51)<0 && H(36.87,-29.5)<0)
+    const geo = buildGeography(p,courseDirectory(p),H)
+    const placed = [...geo.lessons.values()]
+    assert.equal(geo.regions.size,16)
+    assert.equal(placed.length,384)
+    for (const [i,{pos:[x,y,z]}] of placed.entries()) {
+      assert.ok(H(x,y) >= .4 && z > H(x,y))
+      for (let j=0;j<i;j++) assert.ok(Math.hypot(placed[j].pos[0]-x,placed[j].pos[1]-y)>3)
+    }
+    const expanded = buildGeography(p,courseDirectory(p),H)
+    assert.deepEqual(expanded,geo)
   }
-  const expanded = buildGeography(p,courseDirectory(p),H)
-  assert.deepEqual(expanded,geo)
+  assert.deepEqual(terrainFor(p),terrainFor({...p, progress:{anything:true}},'bad'))
+  assert.equal(terrainFor({format:'builtin'}).kind,'basin')
 })
 
 test('nested districts, same-name lessons and progress stay attached to the original map', () => {

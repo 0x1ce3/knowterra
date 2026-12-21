@@ -18,7 +18,7 @@ import { identity, learnerScope } from '@/lib/identity'
 import { progressFor, routeSearch, matchRoute, type CourseSection, type routeSteps } from '@/lib/study-route'
 import { chapterForArea, routeNeighbors, type CourseWorld } from '@/lib/course-world'
 import { buildGeography, geographyKey, lessonClusters, zoomLayer, type Surface } from '@/lib/course-geography'
-import { world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
+import { terrainFor, world, type LandscapeRenderer } from '../../prototypes/V4.7-实验交互/src/world'
 import { GlassCard } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-card'
 import { warmGlassEngine } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/engine'
 import { GlassLayer } from '../../prototypes/V4.7-实验交互/src/components/liquid-glass/glass-layer'
@@ -106,6 +106,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   })
   // Score changes and job counters must never remount the world or reset the camera.
   const { sections, references, byId, order } = course
+  const [terrain] = useState(() => terrainFor(project, new URLSearchParams(location.search).get('landform')))
   const [height, setHeight] = useState<Surface>()
   const [areaId, setAreaId] = useState<string>()
   const [scan, setScan] = useState<ScanView>()
@@ -174,7 +175,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     element.addEventListener('webglcontextlost', fallback)
     try {
       warmGlassEngine()
-      renderer.current = world(element, document.documentElement.classList.contains('dark'), navigate)
+      renderer.current = world(element, document.documentElement.classList.contains('dark'), navigate, terrain)
       const sample = renderer.current.height
       setHeight(() => sample)
     } catch (error) {
@@ -190,7 +191,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   }, [])
   useLayoutEffect(() => {
     if (!height) return
-    span.current = geography.bounds.span
+    span.current = Math.min(143, geography.bounds.span + (terrain.kind === 'basin' ? 0 : 16))
     history.current = []
     if (initialNodeId && byId.has(initialNodeId)) locate(initialNodeId, false)
     else overview()
@@ -245,7 +246,9 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     setAreaId(undefined)
     setGroup(null)
     setSelected(null)
-    renderer.current?.frame(geography.bounds.center, geography.bounds.span)
+    const [x,y] = geography.bounds.center
+    const weight = terrain.kind === 'basin' ? 1 : .65
+    renderer.current?.frame([x * weight, y * weight], span.current)
   }
   function locate(id: string, keep = true) {
     const item = byId.get(id)
@@ -325,7 +328,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
 
   // The existing shader samples in viewport coordinates. The header clips
   // the top 56px of this full-height scene without translating the texture.
-  return <div data-atlas-root="" className="absolute inset-x-0 bottom-0 h-dvh overflow-hidden bg-muted" inert={paused}>
+  return <div data-atlas-root="" data-landform={terrain.kind} className="absolute inset-x-0 bottom-0 h-dvh overflow-hidden bg-muted" inert={paused}>
     <canvas ref={canvas} data-atlas-source="" aria-label="课程大陆"
       className="absolute inset-0 size-full touch-none" />
     <div data-map-obstacle="" className="pointer-events-none absolute inset-x-0 top-0 h-14" />

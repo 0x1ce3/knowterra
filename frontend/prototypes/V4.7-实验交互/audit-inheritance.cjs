@@ -402,12 +402,12 @@ async function auditCourses(get, projects, record) {
   const { spatialZones } = await import('../../src/lib/spatial-zones.ts')
   const { buildGeography } = await import('../../src/lib/course-geography.ts')
   const { activityDirectory } = await import('../../src/lib/reading-flow.ts')
-  const { land, H } = await import('./src/land.js')
+  const { land, H, terrainFor } = await import('./src/land.js')
   const { Scene } = await import('three')
   // land() bakes the actual height field; H is the scene's own height lookup.
-  land(new Scene(), {value:0})
   for (const item of projects) {
     const p = await get('projects/' + encodeURIComponent(item.id))
+    land(new Scene(), {value:0}, new Set(), terrainFor(p))
     const nodes = p.regions.flatMap(r => r.nodes)
     const targets = nodes.filter(n => !n.teaching_role || n.teaching_role === 'lesson')
     const dir = courseDirectory(p)
