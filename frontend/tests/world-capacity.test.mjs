@@ -1,4 +1,5 @@
-import {land,terrainFor} from '../prototypes/V4.7-实验交互/src/land.js'
+import {villages} from '../prototypes/V4.7-实验交互/src/settlement.js'
+import {land,terrainFor,noise} from '../prototypes/V4.7-实验交互/src/land.js'
 import {kinds,layoutOf} from '../prototypes/V4.7-实验交互/src/composition.js'
 import {Scene} from 'three'
 import {courseDirectory} from '../src/lib/study-route.ts'
@@ -14,15 +15,21 @@ function course(count,per=24,seed='new-linguistics-course'){
 function bake(p,shape){
  const t=terrainFor(p,shape)
  const scene=new Scene()
- const {height}=land(scene,{value:0},new Set(),t)
+ const {height,nativeHeight}=land(scene,{value:0},new Set(),t)
  const geo=buildGeography(p,courseDirectory(p),height)
- return {t,geo,scene,height}
+ return {t,geo,scene,height,nativeHeight}
 }
 function minDist(list){
  return Math.min(...list.map(p=>Math.min(...list.filter(q=>q!==p).map(q=>Math.hypot(p[0]-q[0],p[1]-q[1])))))
 }
 test('a large course occupies the new coastline, with one walkable stop per lesson',()=>{
- const {geo,t,height}=bake(course(384))
+ const {geo,t,height,nativeHeight}=bake(course(384))
+ const settlements=villages(t,nativeHeight,[],noise)
+ assert.ok(settlements.filter(v=>!v.inland).length>=5)
+ for(const {homes,street} of settlements) {
+   assert.ok(homes.length>=2 && street.length>=2)
+   for(const [x,y,z] of [...homes,...street])assert.equal(nativeHeight(x,y),z)
+ }
  const pts=[...geo.lessons.values()].map(l=>l.pos)
  assert.equal(pts.length,384)
  assert.ok(minDist(pts)>6.5)

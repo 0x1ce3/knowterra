@@ -461,7 +461,8 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  scene.add(water);hinterland(scene,dusk,terrain)
  const core=time.explore
  const sample=(x,y)=>max(abs(x),abs(y))<76?nativeHeight(x,y):-12
- time.height=current=surface(outer?(x,y)=>max(sample(x,y),outer.height(x,y)):sample,terrain)
+ time.nativeHeight=outer?(x,y)=>max(sample(x,y),outer.height(x,y)):sample
+ time.height=current=surface(time.nativeHeight,terrain)
  Object.assign(H,current)
  time.explore=survey((stops,paths)=>{
    if(!core(stops,paths))return false

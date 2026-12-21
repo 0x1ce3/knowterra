@@ -1,3 +1,4 @@
+import {villages} from './settlement.js'
 import {layoutOf} from './composition.js'
 import * as T from 'three'
 import {field,shelf,terrainFor,pads,noise,sin,cos,atan2,hypot,abs,min,max,PI,tau,rnd,clamp} from './land'
@@ -888,6 +889,29 @@ if(coast||glacier){
    }
  }
 }
+// Road shoulders and village lights are baked with the existing town.
+const colonies=villages(terrain,H,roads,noise)
+const gardens=[]
+for(const {center:[cx,cy,z],street,homes,inland} of colonies){
+ const tint=glacier?0x406686:coast?0x2e7982:0xbd6239
+ const upland=z>2.6
+ road(street.map(([x,y])=>[x,y]),.49,upland?0xc9b695:0xe1bd84)
+ cyl(cx,cy,z-.51,.95,.88,.64,stone,9)
+ if(upland)tower(cx,cy,z+.13,.6,1.86,tint,glacier)
+ else{
+   cyl(cx,cy,z+.12,.7,.65,.27,lime,10)
+   cyl(cx,cy,z+.38,.55,.55,.044,0x35909a,10)
+   cyl(cx,cy,z+.35,.08,.05,1.46,wood,6)
+   paneBox(cx,cy,z+1.73,.31,.31,.45,brass)
+   pool(cx,cy,z+1.73,3,.84)
+ }
+ for(const [x,y,h,a] of homes){
+   roads.push([x,y])
+   const u=.64+.12*cos(x*3.6+y)
+   house(x,y,h,u,sin(x*2.3)>0?tint:blue,a,upland?0xc9b391:white)
+   if(!inland)gardens.push([x,y])
+ }
+}
 const towns=batch()
 const pos=towns.geometry.attributes.position
 // R: source, GB: window coordinates, A: diffuse spill.
@@ -1210,6 +1234,31 @@ function populate(){
       }
     }
     for(let j=start;j<verts.length/3;j++)wind[j]=clamp((verts[j*3+2]-z)/3)
+   }
+ }
+ if(terrain.radius){
+   // A separate seeded stream would make the existing mainland shift on
+   // append. Use the field itself for positions, spacing and silhouette.
+   const r=terrain.radius
+   for(let i=0;i<r*r*.59;i++){
+     const x=r*1.1*sin(i*13.33+terrain.phase),y=r*1.1*sin(i*47.67)
+     if(hypot(x,y)<71)continue
+     const z=H(x,y)
+     if(z<.05||z>10||gardens.some(([u,v])=>abs(x-u)<2&&abs(y-v)<2))continue
+     const groveMask=noise(x*.122,y*.11)*.74+.41*noise(x*.057,y*.04)
+     const scale=.57+.61*(.5+.5*cos(i*1.45))
+     if(z<.48||z>6.7){
+       if(i%3===0)rock(x,y,z-.26,scale*.72,scale*.75,z>6.7?0x80868b:0x736d60)
+     }else if(groveMask>-.18&&abs(H(x+.4,y)-H(x-.4,y))<.9){
+       const start=verts.length/3
+       const k=grove[i%grove.length]
+       cyl(x,y,z-.41,.11*scale,.066*scale,1.39*scale,wood,5)
+       if(glacier||z>2.4||i%3){
+         fir(x,y,z+.4*scale,.69*scale,scale,k,i)
+         fir(x,y,z+1.12*scale,.51*scale,scale*.78,grove[(i+2)%grove.length],i)
+       }else rock(x,y,z+1.28*scale,.79*scale,scale*.88,coast?birch[i%birch.length]:k)
+       for(let j=start;j<verts.length/3;j++)wind[j]=clamp((verts[j*3+2]-z)*.43)
+     }
    }
  }
  const mesh=batch()
