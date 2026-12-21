@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, Circle, CircleCheck,
-  Compass, LocateFixed, MapPin, Minus, PanelLeft, Plus, Scan, Search, X,
+  Compass, LocateFixed, MapPin, Minus, PanelLeft, Pin, PinOff, Plus, Scan, Search, X,
   GitBranch, BookOpenText, Workflow, Sigma, Scale, GraduationCap, CircleDot, CheckCheck,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -60,7 +60,7 @@ function DirectorySearch({ query, setQuery }: { query: string; setQuery: (query:
 const desktop = '(min-width: 960px)'
 
 type ScanView = { layer: ReturnType<typeof zoomLayer>; x: number; y: number }
-type Stop = { group: number | null; areaId?: string; selected: string | null; scan?: ScanView; camera: object }
+type Stop = { group: number | null; areaId?: string; selected: string | null; scan?: ScanView; camera: object; rail: boolean }
 
 const kinds = {
   K01: [GitBranch,'结构'], K02: [BookOpenText,'概念'], K03: [Workflow,'过程'],
@@ -94,6 +94,28 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   const [unavailable, setUnavailable] = useState(false)
   const [wide, setWide] = useState(() => matchMedia(desktop).matches)
   const [directory, setDirectory] = useState(wide)
+  const [pinned, setPinned] = useState(false)
+  const gesture = useRef<{id:number; x:number; y:number} | null>(null)
+  const directoryRoot = useRef<HTMLDivElement>(null)
+  const showIndex = useRef<HTMLButtonElement>(null)
+  // Keep the camera's optical centre fixed throughout a drag, even if the
+  // directory tucks away. Reframe only on an explicit navigation command.
+  const keepRail = useRef(false)
+  function foldForTravel() {
+    if (!directory || (wide && pinned) || unavailable) return
+    keepRail.current = wide
+    gesture.current = null
+    setDirectory(false)
+  }
+  function toggleDirectory(open: boolean) {
+    keepRail.current = false
+    if (!open) setPinned(false)
+    setDirectory(open)
+    requestAnimationFrame(() => {
+      if (open) directoryRoot.current?.querySelector('input')?.focus({ preventScroll:true })
+      else showIndex.current?.focus({ preventScroll:true })
+    })
+  }
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [hover, setHover] = useState<string>()
@@ -138,6 +160,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     renderer.current.setExploration(stops,trails)
   }, [height, geography, project.progress, route.prerequisites, next])
   const resume = recent && byId.has(recent) && !done(recent) ? recent : undefined
+  const destination = selected || resume || next
   const chapter = group === null ? undefined : sections[group]
   const area = (areaId && course.areas.get(areaId)) || chapter
   const parents = area?.path.slice(1,-1).flatMap(m => course.areas.get('map:'+m.id) ?? []) ?? []
@@ -182,6 +205,8 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     const element = canvas.current!
     const width = matchMedia(desktop)
     function resize() {
+      keepRail.current = false
+      setPinned(false)
       setWide(width.matches)
       setDirectory(width.matches)
     }
@@ -224,10 +249,16 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   }, [dark])
   useLayoutEffect(() => renderer.current?.setPaused(paused), [paused])
   useLayoutEffect(() => {
-    renderer.current?.refresh(wide && directory)
+    renderer.current?.refresh(wide && (directory || keepRail.current))
   }, [wide, directory, group, sections, areaId, scan, selected])
 
+  function reframe() {
+    if (!keepRail.current) return
+    keepRail.current = false
+    renderer.current?.refresh(false)
+  }
   function focus(at: number[], close = false) {
+    reframe()
     if (close && !wide && !unavailable) setDirectory(false)
     renderer.current?.focus(at.slice(0,3), at[3], close)
   }
@@ -235,12 +266,14 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     const camera = renderer.current?.save()
     if (!camera) return
     const stack = history.current
-    stack.push({ group, areaId, selected, scan, camera })
+    stack.push({ group, areaId, selected, scan, camera, rail: directory || keepRail.current })
     if (stack.length > 32) stack.shift()
   }
   function back() {
     const stop = history.current.pop()
     if (!stop) return overview()
+    keepRail.current = wide && !directory && stop.rail
+    renderer.current?.refresh(wide && (directory || keepRail.current))
     setGroup(stop.group)
     setAreaId(stop.areaId)
     setSelected(stop.selected)
@@ -260,6 +293,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     if (landmark) focus([...landmark.pos, landmark.angle])
   }
   function overview() {
+    reframe()
     history.current = []
     scanning()
     onLocate(undefined)
@@ -350,6 +384,13 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   // the top 56px of this full-height scene without translating the texture.
   return <div data-atlas-root="" data-landform={terrain.kind} className="absolute inset-x-0 bottom-0 h-dvh overflow-hidden bg-muted" inert={paused}>
     <canvas ref={canvas} data-atlas-source="" aria-label="课程大陆"
+      onPointerDown={e => { if (directory && !pinned) gesture.current = {id:e.pointerId, x:e.clientX, y:e.clientY} }}
+      onPointerMove={e => {
+        const start = gesture.current
+        if (start?.id === e.pointerId && Math.hypot(e.clientX-start.x,e.clientY-start.y) >= 12) foldForTravel()
+      }}
+      onLostPointerCapture={() => { gesture.current = null }}
+      onWheel={e => { if (Math.abs(e.deltaY) >= 4) foldForTravel() }}
       className="absolute inset-0 size-full touch-none" />
     <div data-map-obstacle="" className="pointer-events-none absolute inset-x-0 top-0 h-14" />
     {!unavailable && markers.map(m => {
@@ -389,13 +430,21 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
       className="pointer-events-none absolute top-20 right-5 max-w-[60%] truncate rounded-full bg-emerald-950/90 px-4 py-2 text-sm text-white">{announcement}</div>}
 
     <div data-glass-skip="" className="absolute top-[4.5rem] left-4 z-10">
-      {directory || unavailable ?
+      <div ref={directoryRoot} id="atlas-index" hidden={!directory && !unavailable}
+        onKeyDown={e => {
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing && !unavailable && !e.defaultPrevented) toggleDirectory(false)
+        }}>
         <GlassCard className="directory w-[min(20rem,calc(100vw-2rem))] overflow-hidden rounded-3xl">
-          <Card className="max-h-[calc(100dvh-11rem)] gap-2 border-0 bg-transparent py-3 text-inherit shadow-none">
-            <div className="flex items-center justify-between gap-2 px-4">
-              <span className="min-w-0 truncate text-base font-semibold">{project.title}</span>
+          <Card className={`gap-2 border-0 bg-transparent py-3 text-inherit shadow-none ${pinned || unavailable || !wide ? 'max-h-[calc(100dvh-11rem)]' : 'max-h-[min(62dvh,calc(100dvh-11rem))]'}`}>
+            <div className="flex items-center justify-between gap-1 pl-4 pr-2">
+              <span className="min-w-0 truncate text-sm font-semibold" title={project.title}>{project.title}</span>
               <span className="ml-auto shrink-0 text-xs tabular-nums">{order.filter(done).length} / {order.length}</span>
-              {!unavailable && <Button variant="ghost" size="icon-sm" aria-label="收起目录" onClick={() => setDirectory(false)}><X /></Button>}
+              {wide && !unavailable && <Button variant="ghost" size="icon-sm" aria-label="固定目录" aria-pressed={pinned}
+                title={pinned ? '取消固定，移动地图时自动收起' : '固定目录，移动地图时保持展开'}
+                className="rounded-full aria-pressed:bg-foreground/10" onClick={() => setPinned(!pinned)}>
+                {pinned ? <PinOff /> : <Pin />}
+              </Button>}
+              {!unavailable && <Button variant="ghost" size="icon-sm" aria-label="收起目录" onClick={() => toggleDirectory(false)}><X /></Button>}
             </div>
             {unavailable && <span role="status" className="px-4 text-xs">三维地图不可用，仍可从目录阅读</span>}
             <div className="flex items-center justify-between px-4 text-xs tabular-nums" data-scope={area?.id ?? 'world'}
@@ -481,10 +530,19 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
               <span className="truncate">下一站 · {byId.get(next)!.node.title}</span><ArrowRight />
             </Button>}
           </Card>
-        </GlassCard> :
-        <Button id="show" data-glass-host="" className="rounded-full bg-background text-foreground" onClick={() => setDirectory(true)}>
-          <GlassLayer /><PanelLeft />课程目录
+        </GlassCard>
+      </div>
+      {!directory && !unavailable && <GlassCard id="show" className="flex max-w-[calc(100vw-2rem)] items-center rounded-full p-1">
+        <Button ref={showIndex} variant="ghost" aria-label="课程目录" aria-controls="atlas-index" aria-expanded={false}
+          className="gap-2 rounded-full text-inherit" onClick={() => toggleDirectory(true)}>
+          <PanelLeft />目录 <span className="text-xs tabular-nums opacity-80">{metrics.explored}/{metrics.total}</span>
+        </Button>
+        {destination && <Button variant="ghost" size="sm" className="min-w-0 shrink gap-1 rounded-full text-inherit"
+          onClick={() => locate(destination)}
+          title={'定位' + byId.get(destination)!.node.title}>
+          <LocateFixed /><span className="truncate">{selected ? '当前' : resume ? '继续' : '下一站'}</span>
         </Button>}
+      </GlassCard>}
     </div>
     {!unavailable && <GlassCard data-map-obstacle="" data-glass-skip=""
       className="absolute bottom-5 left-4 flex max-w-[calc(100vw-2rem)] items-center gap-0.5 rounded-full p-1 max-sm:[&_button]:px-1">
