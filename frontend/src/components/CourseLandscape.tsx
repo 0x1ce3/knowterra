@@ -306,8 +306,17 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     setAreaId(section.id)
     setSelected(null)
     scanning()
-    const landmark = geography.regions.get(section.id)
-    if (landmark) focus([...landmark.pos, landmark.angle])
+    const visible = contents(section, null)
+    if (visible.length === 1) {
+      const marker = visible[0]
+      focus([...marker.pos, geography.regions.get(section.id)!.angle])
+    } else if (visible.length) {
+      reframe()
+      const xs = visible.map(s=>s.pos[0]), ys = visible.map(s=>s.pos[1])
+      const dx = Math.max(...xs)-Math.min(...xs), dy = Math.max(...ys)-Math.min(...ys)
+      const span = Math.max(dx * (wide ? .99 : 1.18*innerHeight/innerWidth), dy * 1.04) + 20
+      renderer.current?.frame([Math.min(...xs)+dx/2, Math.min(...ys)+dy*.47],span)
+    }
   }
   function overview() {
     reframe()
@@ -318,8 +327,8 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     setGroup(null)
     setSelected(null)
     const [x,y] = geography.bounds.center
-    const weight = terrain.radius ? 1 : .76
-    renderer.current?.frame([x * weight, y * weight], span.current)
+    const weight = terrain.radius ? 1 : .88
+    renderer.current?.frame([x * weight, y * weight], span.current * Math.max(1, innerHeight / innerWidth))
   }
   function locate(id: string, keep = true) {
     const item = byId.get(id)
@@ -372,10 +381,10 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     return { id, ids, lesson: false, title, pos: geography.regions.get(id)!.pos, onClick: () => enter(section),
       current: false, completed: ids.every(done) }
   }
-  function contents(section: CourseSection) {
+  function contents(section: CourseSection, current = selected) {
     const clusters = lessonClusters(section.direct, section.map ? course.sheets.get(section.map.id)?.positions : undefined)
     const direct = clusters.length ? clusters.flatMap(ids => {
-      if (ids.length === 1 || (selected && ids.includes(selected))) return ids.map(pin)
+      if (ids.length === 1 || (current && ids.includes(current))) return ids.map(pin)
       const first = pin(ids[0])
       return [{ ...first, id: 'cluster:'+ids[0], ids, lesson:false, completed:ids.every(done),
         title: first.title + '等', onClick: () => locate(ids[0]) }]
@@ -383,7 +392,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     return [...section.children.map(district), ...direct]
   }
   let markers = scan?.layer === 'lessons' ? order.map(pin)
-    : scan?.layer === 'districts' ? sections.flatMap(contents)
+    : scan?.layer === 'districts' ? sections.flatMap(s=>contents(s))
     : area ? contents(area) : sections.map(district)
   if (scan && markers.length > 28) {
     const dist = (m: typeof markers[number]) => m.current ? -1 : (m.pos[0]-scan.x)**2 + (m.pos[1]-scan.y)**2
