@@ -518,6 +518,14 @@ async function auditFrames(page, go, fieldId, groupButtons, btn, record) {
     if(phase==='drag') await page.mouse.up({button:'right'})
     record(phase,result)
   }
+  // V4.9 folds the directory on a real drag. Restore the original, visible
+  // directory before the timed hops; never click through hidden controls.
+  if(await btn('课程目录').isVisible()){
+    await btn('课程目录').click()
+    await groupButtons.first().waitFor()
+    await page.waitForTimeout(600)
+    record('restored-index',true)
+  }
   // Five two-second camera hops. Use DOM click to avoid counting pointer
   // scheduling outside this interval. Keep the original geometry and DPR.
   record('flights',await page.evaluate(async()=>{

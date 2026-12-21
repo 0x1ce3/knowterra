@@ -41,7 +41,7 @@ async function verify() {
       for(let i=0;i<3;i++){await button('拉远').click();await wait(280)}
       await wait(450)
       await shot(kind)
-      await page.locator('#show').click()
+      await button('课程目录').click()
       await page.getByLabel('搜索知识点').fill('先序遍历')
       await button('定位先序遍历').click()
       await wait(650)

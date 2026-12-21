@@ -110,7 +110,7 @@ async function run() {
     await drag(40,-6,'right')
     assert.ok(await list.isVisible())
     await shot('pinned')
-    await inspect('pinned',0)
+    await inspect('pinned')
     await button('固定目录').click()
     await page.getByLabel('搜索知识点').fill('磁')
     await page.keyboard.press('Escape')
@@ -128,6 +128,24 @@ async function run() {
     await inspect('phone')
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await scenery('phone-scenery',false)
+    if (process.env.KT_LAB_SHOTS) {
+      // Identical source, viewport, directory action and pan for all three
+      // art directions. The comparison override must stay local to this URL.
+      await page.setViewportSize({width:1440,height:900})
+      for (const kind of ['basin','sound','highlands']) {
+        await page.goto(base+'/?atlas=landscape&project='+encodeURIComponent(project)+'&landform='+kind)
+        await page.locator('[data-landform="'+kind+'"] [data-pos] button:visible').first().waitFor()
+        await groups.first().click()
+        await page.waitForTimeout(420)
+        await drag(-535,-18)
+        await open.waitFor()
+        await shot('city-'+kind)
+        await inspect(kind)
+        await button('仅看风景').click()
+        await button('恢复地图导航').waitFor()
+        await shot('scenery-'+kind)
+      }
+    }
     console.log({expanded,compact,errors})
     assert.deepEqual(errors,[])
   } finally {await browser.close()}
