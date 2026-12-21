@@ -120,6 +120,13 @@ export function field(x,y,terrain){
  if(y>3&&y<11&&abs(x+32)<1.7)z=min(z,1.37+.43*(y-3)+max(0,abs(x+32)-.83)*2)
  return [z,desert,fire,ice,r,n,m,f]
 }
+// Reflect only a narrow strip of the seabed around each coast. A shallow
+// underwater shelf must disappear before the survey's rectangular limit.
+function shallows(h,x,y){
+ const deep=min(0,h)
+ const rim=clamp((76.6-max(abs(x),abs(y)))*.15)
+ return 255*clamp(.99+deep*(.109-.024*deep))*rim*rim*(3-2*rim)
+}
 const step=.32, size=481, offset=(size-1)/2
 // Native coordinates are used by the mesh builders and boat tracks.
 function readGrid(A,x,y){
@@ -176,7 +183,7 @@ export function shelf(row,x,y,{kind,phase}){
  // cutoffs here would leave square patches of turquoise in deep water.
  const margin=sound?min(54-y,y+62,abs(x)-38):abs(y)-31
  edge=min(edge,margin+.97*n+.44*m,2*(74-max(abs(x),abs(y)))+n)
- const z=min(height,.72*edge)+.17*f-max(0,max(abs(x),abs(y))-68)**2*.14
+ const z=min(height,.72*edge+.54*min(0,edge))+.17*f-max(0,max(abs(x),abs(y))-68)**2*.14
  if(z<=row[0]||z< -9)return row
  const cover=clamp((z-row[0])*.37)
  row[0]=z
@@ -267,7 +274,7 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
       }
     }
     const z=A[k]=row[0]
-    fields.push(row);pos.push(x,y,z);tex[k]=clamp(.99+min(z,0)*.105)*255
+    fields.push(row);pos.push(x,y,z);tex[k]=shallows(z,x,y)
  }
  // Settle unstable scree at bake time. Geometry, roads and snow all
  // sample the same final surface, including during a camera flight.
@@ -407,6 +414,7 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  }
  mesh.receiveShadow=mesh.castShadow=true;scene.add(mesh)
  const outer=terrain.radius?frontier(scene,terrain,noise,mesh.material):null
+ time.shade=outer?.shade
  const offshore=outer&&explorationField(outer.geo,outer.n,outer.step)
  const side=outer ? Math.ceil(terrain.radius*1.22/step)*2+1 : size
  const depthMap=outer?new Uint8Array(side*side):tex
@@ -414,8 +422,9 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
    const center=(side-1)/2
    for(let j=0;j<side;j++)for(let i=0;i<side;i++){
      const x=(i-center)*step,y=(j-center)*step
-     const h=max(max(abs(x),abs(y))<76?nativeHeight(x,y):-12,outer.height(x,y))
-     depthMap[i+side*j]=clamp(.99+min(0,h)*.105)*255
+     const coreDepth=max(abs(x),abs(y))<76.6?shallows(nativeHeight(x,y),x,y):0
+     const offshoreDepth=shallows(outer.height(x,y),0,0)
+     depthMap[i+side*j]=max(coreDepth,offshoreDepth)
    }
  }
  const depths=new T.DataTexture(depthMap,side,side,T.RedFormat)
@@ -476,13 +485,14 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
 function hinterland(scene,dusk,terrain){
  const xyz=[],rgb=[],index=[],color=new T.Color()
  const otherShore=new T.Color(terrain.kind==='highlands'?0xbacfd9:terrain.kind==='sound'?0xb1ad7c:0x85a66a)
- const N=209
+ const half=max(104,Math.ceil(terrain.radius*.53)+39),N=half*2+1
  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
-    const x=(i-104)*2.6,y=(j-104)*2.6,k=j*N+i
+    const x=(i-half)*2.6,y=(j-half)*2.6,k=j*N+i
     const m=noise(x*.06,y*.06),n=noise(x*.021+30+terrain.phase,y*.022-4+terrain.phase*.58)
     const d=hypot(x/95,y/76)
     const mask=terrain.radius?clamp((hypot(x,y)-terrain.radius*1.18)*.08):clamp((d-1)*3.1)
-    const z=-3.1+mask*(-.42+14*n+6.26*m+noise(x*.11,y*.08)*5.8)
+    const fade=clamp((half-hypot(i-half,j-half)+5*n+3*m)*.09)
+    const z=-3.1+mask*fade*(-.42+14*n+6.26*m+noise(x*.11,y*.08)*5.8)
     xyz.push(x,y,z)
     color.set(z>10?0xe1eaea:z>5?0x53747b:z>1?0x3b6964:0x41757a)
     color.lerp(otherShore,clamp((z-.5)*.27+n*.3-m*.4)*.8)

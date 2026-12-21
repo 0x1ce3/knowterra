@@ -94,3 +94,14 @@ test('append, reorder and duplicate sources preserve old lesson positions across
  assert.notEqual(surveyKey(p,t.kind),surveyKey({...p,created_at:'later'},t.kind))
  assert.deepEqual(expand(profile,{scale:2,radius:1e7}),profile)
 })
+
+test('water depth falls to open sea at the survey rim without flattening the shallows',()=>{
+ const textures=new Set()
+ land(new Scene(),{value:0},textures,terrainFor(course(28),'sound'))
+ const {data,width:n}=[...textures].find(t=>t.image.data.length===t.image.width**2).image
+ for(let i=0;i<n;i++){
+   for(const k of [i,n*(n-1)+i,i*n,i*n+n-1])assert.equal(data[k],0)
+ }
+ assert.ok(data.some(v=>v>180 && v<240))
+ assert.ok(data.some(v=>v>=250))
+})

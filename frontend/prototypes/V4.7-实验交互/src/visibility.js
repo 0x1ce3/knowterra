@@ -64,7 +64,18 @@ function pack(geometry) {
   }
   // Stable within each cell. Keep original vertex attributes (including
   // normals and canopy weights), winding, material and object render order.
-  const far=overviewGrid(geometry)
+  let far=overviewGrid(geometry)
+  const buried=geometry.userData.buried
+  if(buried?.length&&!source){
+    far=[]
+    let cursor=0
+    for(const [start,end] of buried){
+      while(cursor<start)far.push(cursor++)
+      cursor=end
+    }
+    while(cursor<count)far.push(cursor++)
+    delete geometry.userData.buried
+  }
   const packed = new Uint32BufferAttribute(count+(far?.length??0), 1)
   if(far)packed.array.set(far,count)
   for (let i = 0; i < count; i += 3) {
@@ -86,7 +97,7 @@ function pack(geometry) {
     }
     return node
   }
-  return {cells:branch(0,ordered.length),far:far&&{start:count,count:far.length}}
+  return {cells:branch(0,ordered.length),far:far&&{start:count,count:far.length,canopy:!!buried}}
 }
 
 function contained({min,max},frustum){
@@ -136,7 +147,10 @@ export function prepareVisibility(scene) {
     for (const batch of batches) {
       const {mesh,cells,far}=batch
       if(far){
-        batch.wide = span>(batch.wide?182:204)
+        // Half a map unit at most for the tips, a fraction of that for
+        // twigs. Account for enlarged worlds before hiding fine detail.
+        const localSpan=span/Math.max(.01,scene.scale.x)
+        batch.wide = far.canopy?localSpan>(batch.wide?148:166):span>(batch.wide?182:204)
         if(batch.wide){
           mesh.geometry.clearGroups()
           mesh.geometry.addGroup(far.start,far.count,0)

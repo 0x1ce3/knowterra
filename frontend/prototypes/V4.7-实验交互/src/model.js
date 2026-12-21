@@ -1,3 +1,4 @@
+import {exposure} from './frontier.js'
 import {villages} from './settlement.js'
 import {layoutOf} from './composition.js'
 import * as T from 'three'
@@ -1145,6 +1146,11 @@ function settlements(){
 }
 function populate(){
  const wind=[]
+ // Leaves overlap at survey altitude. Keep the largest crown of each tree
+ // and the rocks, dropping the narrow trunks and hidden inner whorls only
+ // in that view. Full geometry still casts its shadow on the first frame.
+ const buried=[]
+ function underCrown(start){buried.push([start,verts.length/3])}
  // Distinct strata for talus, split basalt and eroded sandstone.
  function outcrop(x,y,z,r,h,kind){
     const sides=kind===1?6:5,angle=rnd()*tau
@@ -1206,6 +1212,7 @@ function populate(){
       wet&&local>-.08?'cypress':s>.42||x< -15&&y>6||local>.31?'fir':local<-.31?'broad':'birch'
     const height=(form==='broad'?1.22:1.74)*u
     cyl(x,y,z-.37,.11*u,.068*u,height+.36,wood,5)
+    underCrown(start)
     if(form==='umbrella'){
       // Low, windswept crowns along the coast; leave gaps between groves.
       const r=u*between(.78,1.14),h=z+1.88*u
@@ -1217,7 +1224,9 @@ function populate(){
       const spread=between(.72,1.04)
       for(let l=0;l<3;l++){
        const t=between(.9,1.08)*u
+       const whorl=verts.length/3
        fir(x+.047*l*u,y,z+(.46+l*.69)*u,(.93-l*.16)*t*spread,t,snow&&l>0?(l===2?0xdce6eb:0x86a5a5):l===2?0x476c54:c,l)
+       if(l===1)underCrown(whorl)
       }
     }else if(form==='cypress'){
       const r=between(.31,.53)*u
@@ -1237,8 +1246,8 @@ function populate(){
    }
  }
  if(terrain.radius){
-   // A separate seeded stream would make the existing mainland shift on
-   // append. Use the field itself for positions, spacing and silhouette.
+   // Distribute clusters in the same climate field as the receiving slope.
+   // Only the outer canopy is planted here, after the mainland is complete.
    const r=terrain.radius
    for(let i=0;i<min(18200,r*r*.59);i++){
      const x=r*1.1*sin(i*13.33+terrain.phase),y=r*1.1*sin(i*47.67)
@@ -1246,22 +1255,37 @@ function populate(){
      const z=H(x,y)
      if(z<.05||z>10||gardens.some(([u,v])=>abs(x-u)<2&&abs(y-v)<2))continue
      const groveMask=noise(x*.122,y*.11)*.74+.41*noise(x*.057,y*.04)
-     const scale=.57+.61*(.5+.5*cos(i*1.45))
-     if(z<.48||z>6.7){
-       if(i%3===0)rock(x,y,z-.26,scale*.72,scale*.75,z>6.7?0x80868b:0x736d60)
-     }else if(groveMask>-.18&&abs(H(x+.4,y)-H(x-.4,y))<.9){
+     const warm=exposure(x,y,terrain.phase,noise)
+     const scale=(.62+.37*(1+cos(i*1.45)))*clamp(1+groveMask*.6,.78,1.42)
+     if(z<.48||z>6.7||warm>.74&&groveMask<.08){
+       if(i%3===0){
+         if(warm>.74)outcrop(x,y,z-.12,scale*.74,scale*1.17,2)
+         else rock(x,y,z-.26,scale*.72,scale*.75,z>6.7?0x80868b:0x736d60)
+         clock.shade(x,y,scale)
+       }
+     }else if(groveMask>-.095&&hypot(H(x+.4,y)-H(x-.4,y),H(x,y+.4)-H(x,y-.4))<.94){
        const start=verts.length/3
        const k=grove[i%grove.length]
-       cyl(x,y,z-.41,.11*scale,.066*scale,1.39*scale,wood,5)
-       if(glacier||z>2.4||i%3){
-         fir(x,y,z+.4*scale,.69*scale,scale,k,i)
-         fir(x,y,z+1.12*scale,.51*scale,scale*.78,grove[(i+2)%grove.length],i)
-       }else rock(x,y,z+1.28*scale,.79*scale,scale*.88,coast?birch[i%birch.length]:k)
+       clock.shade(x,y,scale*1.24)
+       cyl(x,y,z-.41,.12*scale,.065*scale,1.33*scale+.41,wood,4)
+       underCrown(start)
+       const t=z+1.32*scale
+       if(glacier||z>3.3||warm<-.44){
+         fir(x,y,z+.4*scale,.78*scale,scale,k,i)
+         fir(x,y,z+1.12*scale,.55*scale,scale*.78,z>4.6?0xe2eef0:grove[(i+2)%grove.length],i)
+       }else if(warm>.38){
+         rock(x,y,t,.73*scale,scale*.96,birch[i%birch.length])
+         if(i%2===0)rock(x+.36*scale,y,t+.52*scale,.63*scale,.81*scale,0xf8ba52)
+       }else{
+         rock(x,y,t,1.16*scale,scale*.73,k)
+         rock(x-.46*scale,y+.28*scale,t+.39*scale,.88*scale,.61*scale,i%2?0x588942:0x50845b)
+       }
        for(let j=start;j<verts.length/3;j++)wind[j]=clamp((verts[j*3+2]-z)*.43)
      }
    }
  }
  const mesh=batch()
+ mesh.geometry.userData.buried=buried
  const weights=new Float32Array(mesh.geometry.attributes.position.count)
  wind.forEach((a,i)=>weights[i]=a)
  mesh.geometry.setAttribute('canopy',new T.BufferAttribute(weights,1))

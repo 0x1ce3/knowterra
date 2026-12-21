@@ -25,3 +25,32 @@ test('far and close surveys share vertex buffers and always restore full detail'
  update(cam,42)
  assert.equal(grid.groups.length,0)
 })
+
+test('distant crowns keep their vertex data, restore covered detail and respect world scale',()=>{
+ const group=new T.Group()
+ group.scale.set(1.5,1.5,1)
+ const forest=new T.BufferGeometry()
+ forest.setAttribute('position',new T.BufferAttribute(new Float32Array(36000*3),3))
+ forest.userData.buried=[[0,3],[9,15],[35997,36000]]
+ const mesh=new T.Mesh(forest,new T.MeshLambertMaterial())
+ mesh.castShadow=true
+ group.add(mesh)
+ const camera=new T.OrthographicCamera(-40,40,40,-40,.1,100)
+ camera.position.z=40
+ camera.updateMatrixWorld()
+ const update=prepareVisibility(group)
+ const index=forest.index
+ assert.equal(forest.groups[0].count,36000)
+ update(camera,230)
+ assert.equal(forest.groups[0].count,36000)
+ update(camera,300)
+ const {start,count}=forest.groups[0]
+ assert.equal(count,35988)
+ assert.deepEqual(Array.from(index.array.slice(start,start+7)),[3,4,5,6,7,8,15])
+ assert.equal(index.array[start+count-1],35996)
+ update(camera,230)
+ assert.equal(forest.groups[0].count,count)
+ update(camera,48)
+ assert.equal(forest.groups[0].count,36000)
+ assert.equal(forest.index,index)
+})

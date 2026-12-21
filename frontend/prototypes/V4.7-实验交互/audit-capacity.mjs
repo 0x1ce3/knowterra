@@ -9,7 +9,7 @@ const seed='held-out-astronomy'
 const base=process.argv[2]
 async function get(path){
   assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/)
-  const res=await fetch(base+'/api/'+path,{redirect:'error'})
+  const res=await fetch(base+'/api/'+path,{redirect:'error',headers:{Connection:'close'}})
   assert.ok(res.ok)
   return res.json()
 }
