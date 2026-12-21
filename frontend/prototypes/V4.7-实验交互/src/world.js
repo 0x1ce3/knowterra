@@ -2,6 +2,7 @@ import * as T from 'three'
 import {prepareVisibility} from './visibility'
 import {land,H,clamp,sin,cos,hypot,PI} from './land'
 import {build} from './model'
+import {placeSites} from './marker-layout'
 import {getGlassEngine,setGlassSceneStamp} from './components/liquid-glass/engine'
 export { terrainFor } from './land'
 export function world(canvas,night=false,onNavigate,terrain){
@@ -166,7 +167,26 @@ export function world(canvas,night=false,onNavigate,terrain){
      }
      obstacles=Array.from(scope.querySelectorAll('.directory,header,nav,.strip-card,#show,[data-map-obstacle]'))
        .filter(el=>el.offsetWidth>0).map(el=>el.getBoundingClientRect())
+     const tutor=document.querySelector('.terra-tutor-trigger')
+     if(onNavigate && tutor?.offsetWidth)obstacles.push(tutor.getBoundingClientRect())
      layoutDirty=false
+   }
+   if(onNavigate){
+     const sites=markers.map(({el,width,height,pos})=>{
+       const p=point.set(...pos).project(camera)
+       return {el,width,height,x:(1+p.x)*w*.5,y:Math.abs(p.z)<=1?(1-p.y)*h*.5:-1000,
+         priority:Number(el.dataset.priority),wasFull:el.style.visibility==='visible'&&!el.hasAttribute('data-compact')}
+     })
+     for(const {el,span,width,height,x,y} of placeSites(sites,w,h,obstacles)){
+       if(span){
+         el.toggleAttribute('data-compact',span===height)
+         const narrow=span<width && span>height ? span+'px' : ''
+         if(el.style.getPropertyValue('--label')!==narrow)el.style.setProperty('--label',narrow)
+       }
+       el.style.transform=span?'translate3d('+x+'px,'+y+'px,0) translate(-50%,-50%)':'translate3d(-2000px,-2000px,0)'
+       el.style.visibility=span?'visible':'hidden'
+     }
+     return
    }
    for(const {el,width,height,pos:[x,y,z]} of markers){
      const p=point.set(x,y,z).project(camera)

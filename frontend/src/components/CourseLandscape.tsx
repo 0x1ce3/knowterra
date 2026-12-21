@@ -250,7 +250,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   useLayoutEffect(() => renderer.current?.setPaused(paused), [paused])
   useLayoutEffect(() => {
     renderer.current?.refresh(wide && (directory || keepRail.current))
-  }, [wide, directory, group, sections, areaId, scan, selected])
+  }, [wide, directory, group, sections, areaId, scan, selected, hover, next])
 
   function reframe() {
     if (!keepRail.current) return
@@ -401,29 +401,37 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
       const relation = near && [...neighbors.get(near)!].join(' / ')
       const [Icon,kind] = m.lesson ? families.get(m.id)! : [MapPin,'区域'] as const
       const detail = [kind,states[state.status],goal && '下一站',state.weakCount && '待巩固 '+state.weakCount,relation].filter(Boolean).join(' · ')
+      // The fixed measuring box prevents icon/name changes feeding back
+      // through ResizeObserver. Only the visible button receives pointers.
+      const titleWidth = Array.from(m.title).reduce((n,ch)=>n+(ch.charCodeAt(0)>255?14:8),0)
+      const width = 48+titleWidth+(!m.lesson?59:byId.get(m.id)?.guide?28:0)+(goal?38:0)+(state.weakCount?32:0)
       return <div key={(m.lesson ? 'point/' : 'area/') + m.id} data-selected={m.current || undefined}
         data-kind={m.lesson ? 'lesson' : 'area'} data-status={state.status} data-glass-skip="" data-pos={m.pos.join(',')}
-        className="invisible absolute top-0 left-0 w-fit">
-        {state.status === 'unseen' && <span aria-hidden className="pointer-events-none absolute -inset-x-5 -inset-y-7 rounded-full bg-radial from-slate-200/60 via-slate-300/30 to-transparent dark:from-slate-600/70 dark:via-slate-700/35" />}
-        {gain && <span key={feedback?.id} aria-hidden className="pointer-events-none absolute inset-0 rounded-full ring-2 ring-teal-400 motion-safe:animate-ping motion-safe:[animation-iteration-count:2]" />}
+        data-priority={hover===m.id?5:m.current?4:goal?3:relation?2:gain?1:0}
+        style={{width: Math.min(width,244)}}
+        className="group/pin pointer-events-none invisible absolute top-0 left-0 flex h-9 max-w-[64vw] items-center justify-center">
+        {gain && <span key={feedback?.id} aria-hidden className="pointer-events-none absolute inset-y-0 w-full rounded-full ring-2 ring-teal-400 motion-safe:animate-ping motion-safe:[animation-iteration-count:2] group-data-[compact]/pin:w-9" />}
         <Button data-glass-host="" variant="ghost" data-lesson-id={m.lesson ? m.id : undefined} aria-label={m.title}
           aria-description={detail} title={m.title+' · '+detail} onClick={m.onClick}
           data-next={goal || undefined} data-relation={relation || undefined}
           onPointerEnter={() => setHover(m.id)} onPointerLeave={() => setHover(undefined)}
           onFocus={() => setHover(m.id)} onBlur={() => setHover(undefined)}
-          className={`relative isolate h-10 max-w-[min(64vw,16rem)] rounded-full border border-white/50 bg-white/80 px-3 text-neutral-900 shadow-md dark:bg-neutral-900/70 dark:text-white
+          className={`pointer-events-auto relative isolate h-9 w-[var(--label,100%)] gap-1.5 rounded-full border border-white/50 bg-white/80 text-neutral-900 shadow-md transition-colors has-[>svg]:px-2 dark:bg-neutral-900/70 dark:text-white group-data-[compact]/pin:w-9 group-data-[compact]/pin:has-[>svg]:px-0
             ${m.current || hover===m.id ? 'ring-2 ring-sky-500' : relation ? 'ring-2 ring-cyan-400' : goal ? 'ring-2 ring-blue-400/80' : ''}
             ${m.completed ? 'border-emerald-500/60' : ''}`}>
           <GlassLayer tint={dark ? .6 : .79} blur={2} />
           {state.status==='complete' ? <CheckCheck className="text-emerald-700 dark:text-emerald-300" />
             : m.completed ? <CircleCheck /> : m.current ? <BookOpen /> : <Icon />}
+          <span className="flex min-w-0 items-center gap-1.5 group-data-[compact]/pin:hidden">
           <span className="truncate">{m.title}</span>
           {m.lesson && byId.get(m.id)?.guide && <span className="text-[10px]">导览</span>}
           {goal && <span className="text-[10px] text-blue-800 dark:text-blue-200">下一站</span>}
           {state.weakCount > 0 && <span aria-label={'待巩固 '+state.weakCount} title={'累计答错 '+state.weakCount+' 次，包含已订正记录'} className="rounded-full bg-amber-400/25 px-1.5 text-xs tabular-nums text-amber-950 dark:text-amber-100">{state.weakCount}</span>}
           {!m.lesson && <span className="flex items-center gap-0.5 text-xs tabular-nums">{m.ids.length} 节<ChevronRight /></span>}
+          </span>
+          {(goal || state.weakCount>0) && <span aria-hidden className={`absolute top-0 right-0 hidden size-2.5 rounded-full border border-white group-data-[compact]/pin:block ${state.weakCount?'bg-amber-500':'bg-sky-500'}`} />}
         </Button>
-        {relation && hover && <span aria-hidden className="pointer-events-none absolute -top-2 left-3 rounded-full bg-cyan-950 px-1.5 text-[10px] text-white">{relation}</span>}
+        {relation && hover && <span aria-hidden className="pointer-events-none absolute -top-2 rounded-full bg-cyan-950 px-1.5 text-[10px] text-white group-data-[compact]/pin:hidden">{relation}</span>}
       </div>
     })}
     {announcement && <div key={feedback?.id} role="status" data-exploration-gain=""

@@ -24,6 +24,38 @@ async function run() {
     }
     page.setDefaultTimeout(14000)
     page.on('pageerror',e=>errors.push(e.message))
+    await page.addInitScript(()=>{
+      window.__THREE_DEVTOOLS__=new EventTarget()
+      window.__THREE_DEVTOOLS__.addEventListener('observe',({detail:r})=>{
+        if(!r.isWebGLRenderer || !r.domElement.matches('[data-atlas-source]'))return
+        const render=r.render
+        r.render=function(scene,camera,...args){
+          window.mapCamera=camera
+          return render.call(this,scene,camera,...args)
+        }
+      })
+    })
+    const inspect=async (phase,min=1)=>{
+      const stats=await page.evaluate(()=>{
+        const camera=window.mapCamera, rects=[]
+        let names=0, drift=0, blocked=0, overlap=0
+        for(const el of document.querySelectorAll('[data-pos]')){
+          if(getComputedStyle(el).visibility!=='visible')continue
+          const b=el.querySelector('button'),r=b.getBoundingClientRect()
+          const x=r.left+r.width/2,y=r.top+r.height/2
+          const p=camera.position.clone().set(...el.dataset.pos.split(',').map(Number)).project(camera)
+          drift=Math.max(drift,Math.hypot(x-(1+p.x)*innerWidth/2,y-(1-p.y)*innerHeight/2))
+          if(!b.contains(document.elementFromPoint(x,y)))blocked++
+          if(rects.some(t=>r.left<t.right&&r.right>t.left&&r.top<t.bottom&&r.bottom>t.top))overlap++
+          if(r.width>40)names++
+          rects.push(r)
+        }
+        return {visible:rects.length,names,drift,blocked,overlap}
+      })
+      console.log(phase,JSON.stringify(stats))
+      assert.ok(stats.visible>=min && stats.names<=(page.viewportSize().width<620?2:4))
+      assert.ok(stats.drift<1 && !stats.blocked && !stats.overlap)
+    }
     assert.equal((await (await page.request.get(base+'/api/status')).json()).model_configured,false)
     await page.route('**/*',route=>{
       const r=route.request()
@@ -36,6 +68,13 @@ async function run() {
     const groups=page.locator('.directory section button[aria-expanded]')
     await groups.first().click()
     await shot('chapter')
+    await inspect('chapter',3)
+    const icon=page.locator('[data-compact] button:visible').first()
+    if(await icon.count()){
+      await icon.hover()
+      await page.waitForTimeout(240)
+      await inspect('hover')
+    }
     const list=page.getByLabel('课程目录',{exact:true}).first()
     const open=page.locator('#show')
     const size=async loc=>{const b=await loc.boundingBox();return Math.round(b.width*b.height)}
@@ -49,12 +88,14 @@ async function run() {
     assert.ok(compact<expanded*.12)
     assert.ok(await button('学习路径与跨层传送').isVisible())
     await shot('pan')
+    await inspect('pan')
     await button('课程目录').click()
     assert.equal(await list.evaluate(el=>el.scrollTop),105)
     await button('固定目录').click()
     await drag(40,-6,'right')
     assert.ok(await list.isVisible())
     await shot('pinned')
+    await inspect('pinned',0)
     await button('固定目录').click()
     await page.getByLabel('搜索知识点').fill('磁')
     await page.keyboard.press('Escape')
@@ -65,6 +106,12 @@ async function run() {
     await page.mouse.move(930,635)
     await page.mouse.wheel(0,132)
     await open.waitFor()
+    await page.setViewportSize({width:390,height:844})
+    await page.reload()
+    await page.locator('[data-pos] button:visible').first().waitFor()
+    await shot('phone')
+    await inspect('phone')
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     console.log({expanded,compact,errors})
     assert.deepEqual(errors,[])
   } finally {await browser.close()}
