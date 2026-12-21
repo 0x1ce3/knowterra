@@ -2,7 +2,7 @@ import {layoutOf} from './composition.js'
 import * as T from 'three'
 import {nativeHeight as H,field,shelf,terrainFor,pads,noise,sin,cos,atan2,hypot,abs,min,max,PI,tau,rnd,clamp} from './land'
 export function build(scene,clock,dusk,terrain=terrainFor()){
-const coast=terrain.kind==='sound',glacier=terrain.kind==='highlands'
+const coast=terrain.kind==='sound'||terrain.kind==='isles',glacier=terrain.kind==='highlands'
 const canopy=coast?[0xe09072,0xf7bb87,0xee967b,0xc96053,0xffd59b]:glacier?
  [0x6eaba1,0x478787,0xc2d999,0x5a9b7e,0xf5c35c]:[0x88aa39,0xbac553,0x529041,0x338153,0xe5a92a]
 const ticks=[]

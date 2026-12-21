@@ -493,7 +493,16 @@ async function auditFrames(page, go, fieldId, groupButtons, btn, record) {
   record('device',await stats())
   for (const phase of ['idle','drag','release']) {
     if(phase==='drag'){
-      await page.mouse.move(902,455)
+      // Keep the same 246px orbit. Labels move with course size, so select
+      // a bare patch of map instead of right-clicking a lesson.
+      const y=await page.evaluate(()=>{
+        for(const h of [455,510,380,585,310,670,230]) {
+          if(document.elementFromPoint(902,h)?.matches('[data-atlas-source]'))return window.dragY=h
+        }
+      })
+      assert.ok(y)
+      record('drag-origin',[902,y])
+      await page.mouse.move(902,y)
       await page.locator('[data-atlas-source]').evaluate(el=>el.addEventListener('pointerdown',e=>window.auditPointer=e.pointerId,{once:true}))
       await page.mouse.down({button:'right'})
       assert.ok(await page.evaluate(()=>window.auditPointer), 'Expected the test drag to start on the canvas')
@@ -501,7 +510,7 @@ async function auditFrames(page, go, fieldId, groupButtons, btn, record) {
     const result=await page.evaluate(async phase=>{
       const canvas=document.querySelector('[data-atlas-source]')
       const move=x=>canvas.dispatchEvent(new PointerEvent('pointermove',{
-        clientX:x,clientY:455,button:2,pointerId:window.auditPointer,pointerType:'mouse',bubbles:true,
+        clientX:x,clientY:window.dragY,button:2,pointerId:window.auditPointer,pointerType:'mouse',bubbles:true,
         buttons:2}))
       const start=performance.now(), first=window.measureAtlas().frames
       await new Promise(resolve=>{

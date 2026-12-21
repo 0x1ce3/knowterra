@@ -1,4 +1,5 @@
 import {land,terrainFor} from '../prototypes/V4.7-实验交互/src/land.js'
+import {kinds,layoutOf} from '../prototypes/V4.7-实验交互/src/composition.js'
 import {Scene} from 'three'
 import {courseDirectory} from '../src/lib/study-route.ts'
 import {buildGeography} from '../src/lib/course-geography.ts'
@@ -37,4 +38,19 @@ test('a large department and small satellite classes keep separate local centres
  assert.ok(extent(p.regions[0])>extent(p.regions[1])*2)
  assert.equal(geo.lessons.size,85)
  assert.equal(geo.regions.size,2)
+})
+
+test('six distinct interior water systems, harbour foundations and sailing lanes',()=>{
+ const charts=[]
+ for(const shape of kinds){
+   const {height:h}=bake(course(28),shape)
+   const z=(x,y)=>h(...h.global(x,y))
+   for(const [x,y] of layoutOf(shape).ports) assert.ok(z(x,y)<0,shape)
+   for(const [x,y] of [[-5,-51],[36.87,-29.5]]) assert.ok(z(x,y)<0,shape)
+   const chart=[]
+   for(let y=-18;y<=18;y++)for(let x=-20;x<=20;x++)chart.push(z(x,y)>0)
+   for(const prior of charts)assert.ok(prior.filter((wet,i)=>chart[i]!==wet).length>130,shape)
+   charts.push(chart)
+ }
+ assert.equal(charts.length,6)
 })

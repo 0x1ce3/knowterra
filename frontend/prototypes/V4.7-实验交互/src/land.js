@@ -115,7 +115,7 @@ export function H(x,y){return current(x,y)}
 // A comparison URL only changes the local view, it never writes the course recipe.
 export function terrainFor(project,override,lessonCount){
  const count=lessonCount??project?.regions?.reduce((sum,r)=>sum+r.nodes.filter(n=>!n.teaching_role||n.teaching_role==='lesson').length,0)
- const key=project?.format==='custom' ? project.atlas_world?.seed||project.id : ''
+ const key=String(project?.atlas_world?.seed||project?.id||'')
  let code=0
  for(const letter of key)code=(Math.imul(code,31)+letter.charCodeAt(0))>>>0
  const kind=kinds.includes(override)?override:kinds[code%kinds.length]
@@ -126,8 +126,8 @@ export function terrainFor(project,override,lessonCount){
 // Extend the height field itself so normals, water depth, pick targets and
 // vegetation all agree. Preserve the inner lake, settlements and shipping lanes.
 export function shelf(row,x,y,{kind,phase}){
- const sound=kind==='sound'
- if(kind==='basin'||(sound ? y>60||y< -70||x<29&&x> -28 : y<21&&y> -23))return row
+ const sound=kind==='sound'||kind==='isles'
+ if(kind==='basin'||kind==='valley'||(sound ? y>60||y< -70||x<29&&x> -28 : y<21&&y> -23))return row
  const n=row[5],m=row[6],f=row[7]
  const u=x+n*1.65+m*.58+sin(y*.22+phase)*1.6
  const v=y+m*.88+f*.38+cos(x*.17+phase)*2
@@ -213,7 +213,7 @@ export function explorationField(geometry,size=481,step=.32){
 export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  // A course or map switch remounts the scene. Keep settlements on their anchors.
  seed=terrainSeed
- const glacier=terrain.kind==='highlands',coast=terrain.kind==='sound'
+ const glacier=terrain.kind==='highlands',coast=terrain.kind==='sound'||terrain.kind==='isles'
  const nightHeat=new Uint8Array(A.length)
  const pos=[],col=[],idx=[],tex=new Uint8Array(size*size),fields=[]
  // Narrow rock spines visible beyond the north coast. They belong to the
