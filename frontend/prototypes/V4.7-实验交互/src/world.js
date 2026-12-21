@@ -29,7 +29,7 @@ export function world(canvas,night=false,onNavigate,terrain){
  // and material uniforms without rebuilding geometry or compiling a variant.
  const dusk={value:night?1:0}
  const ownedTextures=new Set()
- const clock=land(scene,dusk,ownedTextures,terrain),animate=build(scene,clock,dusk)
+ const clock=land(scene,dusk,ownedTextures,terrain),animate=build(scene,clock,dusk,terrain)
  const daylight=light.color.clone(),moon=new T.Color(0xa5caff)
  const skyDay=sky.color.clone(),skyNight=new T.Color(0x8eaef3)
  const bounceDay=sky.groundColor.clone(),bounceNight=new T.Color(0x805973)

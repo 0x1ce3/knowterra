@@ -158,6 +158,7 @@ export function shelf(row,x,y,{kind,phase}){
 export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  // A course or map switch remounts the scene. Keep settlements on their anchors.
  seed=terrainSeed
+ const glacier=terrain.kind==='highlands',coast=terrain.kind==='sound'
  const nightHeat=new Uint8Array(A.length)
  const pos=[],col=[],idx=[],tex=new Uint8Array(size*size),fields=[]
  // Narrow rock spines visible beyond the north coast. They belong to the
@@ -223,7 +224,7 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
     // warmth around the crater and the recessed sandstone court once.
     const dx=x+32,dy=y+24
     const courtyard=max(0,1-(dx*dx+dy*dy)*.024)
-    nightHeat[k]=255*clamp(max(0,1-r*.109)**2*1.6+.14*courtyard*courtyard)
+    nightHeat[k]=255*clamp(max(0,1-r*.109)**2*(glacier?0:1.6)+.14*courtyard*courtyard)
     const grit=n*.5+m*.3+f*.2, moss=noise(x*.08+3,y*.07)+grit*.3
     const blend=(hex,t)=>color.lerp(other.set(hex),clamp(t))
     color.set(0x548163)
@@ -232,7 +233,15 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
     blend(0x63706c,(slope-.51)*1.9);blend(0x5a6e7a,s*.63);blend(0x394756,s*(.54+grit))
     blend(0xdda568,d);blend(0xb75835,d*clamp(slope*1.1-.41));blend(0x77382c,d*clamp((slope-.9)*.75))
     blend(0x572e36,b*.7);blend(0x393345,b*(.86+grit*.42));blend(0x963d2b,b*clamp(grit*1.49+.32))
-    blend(0xff6225,(3.2-r)*2);blend(0xffea3d,(2.9-r)*3)
+    if(glacier){
+      blend(0x627e92,b*.97)
+      blend(0xdaeff2,b*(.59+grit*.48+clamp((z-4)*.12)-slope*.39))
+      blend(0x99e3e7,(3.2-r)*2);blend(0x2aa6b2,(2.9-r)*3)
+      blend(0x92b4ca,s*clamp((abs(y)-32)*.15))
+    }else{
+      if(coast)blend(0x328989,(1-b)*(1-d)*(1-s)*clamp((z-1)*.69)*(.58+.25*moss))
+      blend(0xff6225,(3.2-r)*2);blend(0xffea3d,(2.9-r)*3)
+    }
     blend(0xece1ae,(.89-z)*1.7-slope*.66-b)
     const wind=(A[k+1]-A[k-1])*.36+(A[k+size]-A[k-size])*.2
     const seam=noise(x*.69+y*.33,z*.32+y*.12)+.40*noise(x*1.55-y*.81,z*.78+y*.24)
@@ -340,21 +349,23 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  }
  void main(){`).replace('#include <opaque_fragment>', 'gl_FragColor=vec4(seaColor(),1.);').replace('#include <colorspace_fragment>','').replace('#include <fog_fragment>', 'gl_FragColor.rgb=mix(gl_FragColor.rgb,mix(vec3(.65,.75,.81),vec3(.149,.243,.38),dusk),smoothstep(fogNear,fogFar,vFogDepth));')
  }
- scene.add(water);hinterland(scene,dusk);return time
+ scene.add(water);hinterland(scene,dusk,terrain);return time
 }
 
 // Beyond the main coast the coarser relief continues through the frustum.
-function hinterland(scene,dusk){
+function hinterland(scene,dusk,terrain){
  const xyz=[],rgb=[],index=[],color=new T.Color()
- const N=169
+ const otherShore=new T.Color(terrain.kind==='highlands'?0xbacfd9:terrain.kind==='sound'?0xb1ad7c:0x85a66a)
+ const N=209
  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
-    const x=(i-84)*3.2,y=(j-84)*3.2,k=j*N+i
-    const m=noise(x*.06,y*.06),n=noise(x*.021+30,y*.022-4)
+    const x=(i-104)*2.6,y=(j-104)*2.6,k=j*N+i
+    const m=noise(x*.06,y*.06),n=noise(x*.021+30+terrain.phase,y*.022-4+terrain.phase*.58)
     const d=hypot(x/95,y/76)
     const mask=clamp((d-1)*3.1)
-    const z=-3.1+mask*(-.42+13*n+4.38*m+noise(x*.11,y*.08)*3.2)
+    const z=-3.1+mask*(-.42+14*n+6.26*m+noise(x*.11,y*.08)*5.8)
     xyz.push(x,y,z)
-    color.set(z>10?0x779396:z>6?0x457173:z>1?0x3b6964:0x41757a)
+    color.set(z>10?0xe1eaea:z>5?0x53747b:z>1?0x3b6964:0x41757a)
+    color.lerp(otherShore,clamp((z-.5)*.27+n*.3-m*.4)*.8)
     color.multiplyScalar(.91+.17*m)
     rgb.push(color.r,color.g,color.b)
     if(i&&j&&max(z,xyz[(k-1)*3+2],xyz[(k-N)*3+2],xyz[(k-N-1)*3+2])>0){
@@ -369,8 +380,10 @@ function hinterland(scene,dusk){
     shader.uniforms.dusk=dusk
     shader.vertexShader='varying vec3 shore;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\n shore=position;')
     shader.fragmentShader='uniform float dusk;varying vec3 shore;\n'+shader.fragmentShader.replace('#include <fog_fragment>',`#include <fog_fragment>
-     float haze=smoothstep(0.,4.5,shore.z);
-     vec3 surf=mix(vec3(.04,.15,.22),vec3(.21,.42,.46),smoothstep(.0,.78,shore.z));
+     float relief=sin(shore.x*.8+sin(shore.y*1.9))*sin(shore.y*1.2+shore.x*.37);
+     float haze=smoothstep(.1,2.6,shore.z+relief*.76);
+     gl_FragColor.rgb*=.83+.16*relief+.08*sin(shore.z*4.+relief);
+     vec3 surf=mix(vec3(.04,.15,.22),vec3(.24,.47,.48),smoothstep(.0,.68,shore.z+.2*relief));
      gl_FragColor.rgb=mix(mix(surf*mix(vec3(1.),vec3(.31,.51,.69),dusk),gl_FragColor.rgb,haze),mix(vec3(.65,.75,.81),vec3(.149,.243,.38),dusk),smoothstep(fogNear,fogFar,vFogDepth));`)
  }
  scene.add(new T.Mesh(geom,distant))
