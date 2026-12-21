@@ -73,6 +73,26 @@ test('hierarchical child lessons stay close to their local parent without losing
   assert.notEqual(parent.join(','), child.join(','))
 })
 
+test('appending a chapter preserves existing course anchors, progress identity and coastline', async () => {
+  const { Scene } = await import('three')
+  const { H, land, terrainFor } = await import('../prototypes/V4.7-实验交互/src/land.js')
+  const current = fixture()
+  current.progress['lesson-15'] = {explored:true, mastered:true, attempts:2}
+  const appended = structuredClone(current)
+  appended.regions.push({id:'region-d',title:'补充例题',nodes:[
+    {id:'lesson-16',title:'知识点 1',level:'leaf',blocks:[]},
+  ]})
+  appended.study_route.ids.push('lesson-16')
+  appended.edges.push({source:'lesson-15',target:'lesson-16',relation:'prerequisite'})
+  assert.deepEqual(terrainFor(current),terrainFor(appended))
+  land(new Scene(),{value:0},new Set(),terrainFor(current))
+  const before = buildGeography(current,courseDirectory(current),H)
+  const after = buildGeography(appended,courseDirectory(appended),H)
+  for (const [id,anchor] of before.lessons) assert.deepEqual(after.lessons.get(id),anchor,id)
+  assert.equal(after.lessons.size,16)
+  assert.deepEqual(current.progress,appended.progress)
+})
+
 test('16 chapters with 384 anchors fit the actual baked dry terrain with unique XY and height', async () => {
   const { Scene } = await import('three')
   const { H, land, terrainFor } = await import('../prototypes/V4.7-实验交互/src/land.js')
