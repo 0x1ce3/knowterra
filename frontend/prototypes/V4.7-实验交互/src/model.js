@@ -436,7 +436,9 @@ function giant(x,y,z,R){
  cyl(x,y,z-.8,1.72*R,.65*R,7*R,wood)
  around(9,(a,i)=>{
  beam(rad(x,y,z+2*R,.66*R,a),rad(x,y,z-.65*R,3.7*R,a),.67*R,wood,.24*R)
- const p=rad(x,y,z+(8.1+i*.4)*R,between(2.3,4.36)*R,a)
+ const spread=between(2.3,4.36)*R
+ const p=rad(x,y,z+(glacier?7.1+i*.93:coast?8.26+i*.18:8.1+i*.4)*R,spread*(glacier?1.14-.088*i:coast?1.26:1),a)
+ if(coast)p[0]+=1.7*R
  beam([x,y,z+3.6*R],p,.62*R,wood,.24*R)
  const k=pick(canopy)
  for(let j=0;j<6;j++)rock(...rad(...p,between(.4,2.4)*R,j),between(1.32,1.99)*R,between(1.03,1.62)*R,k)
@@ -444,7 +446,10 @@ function giant(x,y,z,R){
    for(let j=0;j<18;j++){
      const angle=a+between(-1.6,1.6), [u,v]=rad(...p,between(1.51,3.28),angle)
      rock(u,v,p[2]+between(-.58,1.28),between(.64,1.54),between(.6,1.13),pick([k,k,canopy[0],canopy[2]]))
-     if(j%4===0){
+     if(glacier && j%4===0){
+       cyl(u,v,p[2]-.36,.029,.28,.86,0xc5ecfa,5)
+       rock(u,v,p[2]+.74,1.21,.61,0xecf8fc)
+     }else if(j%4===0){
        const h=between(1.22,3.16)
        beam([u,v,p[2]],[u+.26,v,p[2]-h],.087,0x486938,.027)
        for(let m=0;m<4;m++)rock(u+.22,v,p[2]-h*.27*m,.22,.53,0x78993c)
@@ -483,10 +488,12 @@ function giant(x,y,z,R){
 giant(0,29,4,1.22)
 for(let i=0;i<84;i++){
  const a=i*2.4,r=5.43*Math.sqrt(i/84)
- rock(r*cos(a),29+r*sin(a),19.47-r*.42+sin(i)*.81,between(.95,1.93),between(.85,1.56),pick([0xcad257,0x8db442,0xacc542,0xe1c24f]))
+ const height=glacier?24.3-r*1.62:coast?17.34-r*.34:19.47-r*.42
+ const leaves=glacier?[0x88babc,0xb3dce1,0xe2f3f9,0x659799]:coast?canopy:[0xcad257,0x8db442,0xacc542,0xe1c24f]
+ rock(r*cos(a)+(coast?2:0),29+r*sin(a),height+sin(i)*.81,between(.95,1.93),between(.85,1.56),pick(leaves))
 }
 for(let x of [-4.8,4.8]){
- tower(x,25.4,H(x,25.4),.84,3.4,red)
+ tower(x,25.4,H(x,25.4),.84,3.4,glacier?blue:coast?copper:red,coast)
 }
 for(let [x,y] of [[-10,23],[11,23],[5,37]]){
  const z=H(x,y);giant(x,y,z,.49);bridge(0,29,x,y,9.35,z+2.1,.84,true)
@@ -510,9 +517,9 @@ for(let a of [-.47,-1.42,-2.1,2.88,1.5,.56]){
 }
 for(let i=-2;i<=2;i++){
  const x=31+i*2,y=3+sin(i*3)
- box(x,y,2,2.2,4,2.51,0x704b42)
- roof(x,y,4.48,1.1,2.14,1,dark)
- cyl(x,y+1,4.5,.65,.44,3+cos(i*2),0x442d32)
+ box(x,y,2,2.2,4,2.51,glacier?0x8493a1:0x704b42)
+ roof(x,y,4.48,1.1,2.14,glacier?1.75:1,glacier?0xd2e4f0:dark)
+ cyl(x,y+1,4.5,.65,.44,3+cos(i*2),glacier?0x3a586c:0x442d32)
  cyl(x,y+1,7.4+cos(i*2),.6,.62,.35,brass)
 }
 function wheel(x,y,z,r){
@@ -1103,7 +1110,8 @@ function populate(){
       prev=p
     }
  }
- const grove=[0x346846,0x407b42,0x3b6645,0x164c45,0x597e33,0x31593d],birch=[0xf9ad30,0xc05721,0xe88c24,0xbfbd45]
+ const grove=glacier?[0x285569,0x447e80,0x2b5b56,0x334b60]:[0x346846,0x407b42,0x3b6645,0x164c45,0x597e33,0x31593d]
+ const birch=coast?[0xea8261,0xc55339,0xf1a954,0xc86b40]:[0xf9ad30,0xc05721,0xe88c24,0xbfbd45]
  for(let i=0;i<16500;i++){
    const x=between(-66,66),y=between(-51,51),z=H(x,y)
    if(z<-.41||x>15&&x<29.5&&y< -16&&y> -30||x>10&&x<24&&y<-27&&y>-38||pads.some(([a,b,r])=>hypot(x-a,y-b)<r+1)||roads.some(([a,b])=>(x-a)**2+(y-b)**2<1.25))continue
@@ -1128,11 +1136,18 @@ function populate(){
     const c=pick(grove)
     const start=verts.length/3
     const wet=y<0&&x>8&&x<32||coast&&abs(x)>49,local=noise(x*.125+terrain.phase,y*.162)
-    const form=wet&&local>-.08?'cypress':s>.42||x< -15&&y>6||local>.31?'fir':local<-.31?'broad':'birch'
+    const form=glacier && (y>0||local>-.36)?'fir':coast&&s<.41&&local<.14?'umbrella':
+      wet&&local>-.08?'cypress':s>.42||x< -15&&y>6||local>.31?'fir':local<-.31?'broad':'birch'
     const height=(form==='broad'?1.22:1.74)*u
     cyl(x,y,z-.37,.11*u,.068*u,height+.36,wood,5)
-    if(form==='fir'){
-      const snow=s>.57&&z>2.8&&rnd()<.79
+    if(form==='umbrella'){
+      // Low, windswept crowns along the coast; leave gaps between groves.
+      const r=u*between(.78,1.14),h=z+1.88*u
+      beam([x,y,z+.77*u],[x+.54*u,y,h],.098*u,wood,.058*u,4)
+      rock(x+.51*u,y,h,r,.52*u,local<-.2?0x38725c:0x678242)
+      rock(x-.23*u,y+.31*u,h-.19*u,.66*r,.42*u,0x305e46)
+    }else if(form==='fir'){
+      const snow=glacier?(z*.22+y*.007+local*.35>rnd()*.72):s>.57&&z>2.8&&rnd()<.79
       const spread=between(.72,1.04)
       for(let l=0;l<3;l++){
        const t=between(.9,1.08)*u
@@ -1143,7 +1158,7 @@ function populate(){
       rock(x,y,z+1.52*u,r,u*1.38,pick([0x1e5149,0x37583e,0x306447]))
       cyl(x,y,z+1.97*u,r*.81,0,u*1.45,0x366345,6)
     }else{
-      const autumn=noise(x*.14+21,y*.13)>(glacier?.13:coast?.58:.32)
+      const autumn=noise(x*.14+21,y*.13)>(glacier?.13:coast?.08:.32)
       const key=autumn?pick(birch):pick([0x57823e,0x779742,0x50763a,0x397456])
       const a=rnd()*tau,flat=form==='broad'
       if(flat)beam([x,y,z+.58*u],rad(x,y,z+height,.65*u,a),.09*u,wood,.057*u,4)

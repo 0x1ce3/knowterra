@@ -299,6 +299,17 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
     blend(0x475969,scour*(.72+fold))
     const snow=clamp(s*.89+min(z-5,7.5)*.103-slope*.54+grit*.27+wind+shelf*(.52*seam-.05)-d*2-b*2-scour*(.31+.48*fold))
     blend(0x7798ae,snow*1.55*(1-b));blend(0xf0f6fe,(snow-.42)*2.34*(1-b))
+    // Wind-scoured slopes keep their bedrock. The altitude of the frost
+    // line and the sediment bands varies continuously with the course.
+    if(glacier){
+      const frost=clamp(.54+.32*moss+.24*grit+.17*wind+.13*(z-2)+.009*y-.54*slope-.65*d+.17*sin(x*.23+terrain.phase))
+      blend(0x799aab,frost+.38*clamp(1.23-z))
+      blend(0xe0f0fa,(frost-.29)*1.86)
+    }else if(coast){
+      const tidal=clamp(1.45-z+.36*grit)*(1-b)
+      blend(0xf8d594,tidal*(.81+.19*sin(y*1.28+terrain.phase+3*moss)))
+      blend(0xe6b672,(1-s)*(1-b)*clamp(.49+.74*moss-.38*slope+.31*grit))
+    }
     const ao=clamp((A[k+5]+A[k-5]+A[k+size*5]+A[k-size*5])*.25-z,0,1)||0
     if(fields[k][8])color.set(slope>1.14?0x455362:z<1.3?0x64767c:0x517766)
     color.multiplyScalar(1+f*.079+m*.064+(rnd()-.5)*.083-.42*ao)
@@ -382,6 +393,8 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  vec3 c=mix(vec3(.024,.086,.17),vec3(.07,.235,.32),clamp(.68+n*.42-length(p*vec2(1.,1.2))*.009+.002*p.y,0.,1.));
  c=mix(c,vec3(.065,.305,.388),smoothstep(.02,.8,d+n*.18));
  c=mix(c,vec3(.13,.54,.56),smoothstep(.65,1.13,d+n*.085));
+ ${glacier?'c=c*vec3(.96,.85,1.15)+vec3(.13,.19,.22)*smoothstep(.74,.96,d+.13*h);':
+    coast?'c=mix(c,vec3(.064,.48,.44),.73*smoothstep(.32,.91,d+.17*n));':''}
  c+=.116*smoothstep(.91,.992,d+.034*h)+.125*smoothstep(.971,.999,d);
  c+=.048*smoothstep(.935,.991,cos(d*93.-t*2.2+n*4.))*smoothstep(.74,.96,d);
  // Sunlight over the open strait, narrowing towards the storm coast.
