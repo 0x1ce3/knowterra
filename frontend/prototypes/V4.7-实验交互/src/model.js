@@ -1,3 +1,4 @@
+import {layoutOf} from './composition.js'
 import * as T from 'three'
 import {nativeHeight as H,field,shelf,terrainFor,pads,noise,sin,cos,atan2,hypot,abs,min,max,PI,tau,rnd,clamp} from './land'
 export function build(scene,clock,dusk,terrain=terrainFor()){
@@ -173,12 +174,9 @@ function road(points,w=.64,col=0xe1bd7c,lift=.137){
  if(lift===.137&&i%3===0)roads.push([x,y]);prev=[a,b]
  }
 }
-road([[-32,14],[-25,12],[-19,11],[-20,4],[-17,0]])
-road([[0,29],[-3,20],[0,13]])
+const layout=layoutOf(terrain.kind)
+for(const path of layout.roads)road(path)
 road([[0,29],[9,21],[18,17],[24,9],[31,3]])
-road([[17,0],[23,-2],[31,3]])
-road([[-17,0],[-21,-7],[-19,-15],[-25,-22],[-33,-22]])
-road([[17,0],[21,-10],[18,-17]])
 road([[-33,-22],[-38,-14],[-31,-4],[-34,1],[-32,3]],.49)
 function bridge(x,y,X,Y,z,Z,w,hanging=false){
  const l=hypot(X-x,Y-y),a=atan2(Y-y,X-x),n=Math.ceil(l/2)
@@ -217,14 +215,30 @@ function bridge(x,y,X,Y,z,Z,w,hanging=false){
  }
 }
 // Water capital. Four bridges meet a tiered civic centre.
-for(let [x,y] of [[-19,0],[19,0],[0,15],[0,-15]]){
+if(terrain.kind==='basin')for(let [x,y] of [[-19,0],[19,0],[0,15],[0,-15]]){
  const l=hypot(x,y);bridge(x/l*5,y/l*5,x,y,1.18,max(.6,H(x,y)+.2),1.45)
 }
-// The island landing and the four road mouths are shared. Keep each skyline
-// inside the existing quay, so switching landscapes never moves a lesson.
-if(coast)tideHall()
-else if(glacier)ridgeArchive()
-else lakeRotunda()
+// Bake a complete building in its own frame before placing it. Keep its
+// window coordinates, lanterns and spill together in the existing town draw.
+for(const [x,y,,style,r] of layout.ports){
+ const start=verts.length,firstPool=pools.length,firstLight=litFaces.length
+ if(style==='tide')tideHall()
+ else if(style==='archive')ridgeArchive()
+ else lakeRotunda()
+ for(let i=start;i<verts.length;i+=3){
+   verts[i]=x+r*verts[i];verts[i+1]=y+r*verts[i+1];verts[i+2]*=r
+ }
+ for(const p of pools.slice(firstPool)){p.x=x+r*p.x;p.y=y+r*p.y;p.z*=r;p.r*=r}
+ for(const face of litFaces.slice(firstLight))if(face[6]){
+   face[3]=x+r*face[3];face[4]=y+r*face[4]
+   for(let i=5;i<=7;i++)face[i]*=r
+ }
+ if(terrain.kind!=='basin'){
+   const [u,v]=layout.roads.flat().reduce((a,b)=>hypot(a[0]-x,a[1]-y)<hypot(b[0]-x,b[1]-y)?a:b)
+   const k=5.5*r/hypot(u-x,v-y)
+   bridge(x+(u-x)*k,y+(v-y)*k,u,v,1.3*r,max(.59,H(u,v)+.15),.97)
+ }
+}
 function lakeRotunda(){
 cyl(0,0,-.5,6.7,6.5,1.6,stone,32);cyl(0,0,1.09,6.6,6.6,.23,white,32)
 cyl(0,0,1.31,4.1,4,1.24,0xd7b473,24)
@@ -332,7 +346,7 @@ function ridgeArchive(){
  around(8,a=>beam(rad(0,0,8.7,1.43,a),rad(0,0,11.24,.31,a),.06,brass,.024),PI/8)
  cyl(0,0,11.17,.35,0,1.23,brass)
 }
-for(const [x,y] of [[-8,-6],[8,5],[-7,7],[7,-6]]){
+if(terrain.kind==='basin')for(const [x,y] of [[-8,-6],[8,5],[-7,7],[7,-6]]){
  cyl(x,y,-.2,1.8,1.55,1.13,stone,10)
  if(coast){
    cyl(x,y,.93,1.58,1.58,.12,white,12)
@@ -696,7 +710,7 @@ function ship(x,y,r,a){
  }
  tri(p(0,0,4.15),p(0,0,3.82),p(-.84,0,4.07),red)
 }
-for(const p of [[32.35,-21.86,.82,.04],[29.02,-31.72,.69,-1.48],[-58,-17,.92,-.3],[-9,-3,.52,.11]])ship(...p)
+for(const p of [[32.35,-21.86,.82,.04],[29.02,-31.72,.69,-1.48],[-58,-17,.92,-.3],[-9,-3,.52,.11]])if(H(p[0],p[1])<0)ship(...p)
 // A ring of wind-bent palms and a broken arcade mark the oasis approach.
 for(let j=0;j<15;j++){
  const a=j*2.4, x=-19+cos(a)*between(4.2,6.5),y=-26+sin(a)*between(3.5,5.4),z=H(x,y)
@@ -999,7 +1013,7 @@ function life(){
  smoke.onBeforeRender=(_,__,cam)=>{
    const t=clock.value
    smoke.material.opacity=.235-.125*dusk.value
-   obj.quaternion.copy(cam.quaternion)
+   obj.quaternion.copy(scene.quaternion).invert().multiply(cam.quaternion)
    for(let i=0;i<100;i++){
      const a=(i*.381966+t*(i<36?.184:i<60?.045:.32))%1,side=i%3-1
      if(i<36){
@@ -1042,7 +1056,7 @@ function settlements(){
  beam([-32,14.17,12],[-32.37,14.17,12.37],.06,wood)
  beam([-32,14.17,12],[-31.77,14.17,12.63],.05,wood)
  // Porticos and inlaid dome ribs in the lake city.
- if(!coast&&!glacier){
+ if(terrain.kind==='basin'){
  around(12,a=>{
    for(let j=0;j<5;j++){
     const point=i=>rad(0,0,5.79+sin(i*PI/10)*2.94,2.53*cos(i*PI/10),a)

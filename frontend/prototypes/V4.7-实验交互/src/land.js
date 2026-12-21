@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {inland,kinds,layoutOf} from './composition.js'
 import {frontier} from './frontier.js'
 import {capacity,surface,survey} from './capacity.js'
 export const {sin,cos,atan2,hypot,abs,max,min,pow,floor,PI}=Math, tau=PI*2
@@ -116,8 +117,9 @@ export function terrainFor(project,override,lessonCount){
  const key=project?.format==='custom' ? project.atlas_world?.seed||project.id : ''
  let code=0
  for(const letter of key)code=(Math.imul(code,31)+letter.charCodeAt(0))>>>0
- const shapes=['basin','sound','highlands']
- return {...(count?capacity(count):{scale:1,radius:0}),kind:shapes.includes(override)?override:shapes[code%3],phase:(code%1021)/1021*tau}
+ const kind=kinds.includes(override)?override:kinds[code%kinds.length]
+ const phase=(code%1021)/1021*tau
+ return {...(count?capacity(count):{scale:1,radius:0}),kind,phase,turn:layoutOf(kind).bearing+.31*sin(phase)}
 }
 
 // Extend the height field itself so normals, water depth, pick targets and
@@ -224,6 +226,7 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
     const row=field(x,y)
     nativeZ[k]=row[0]
     shelf(row,x,y,terrain)
+    inland(row,x,y,terrain)
     if(y>35){
       const detail=noise(.51*x,.62*y)+.52*noise(x*1.28,y*.72)
       for(const [a,b,w,d,u] of skerries){
