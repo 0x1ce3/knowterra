@@ -54,6 +54,17 @@ const crags=[
  [-49,27,-51,33,6,4,6],[-33,23,-36,19,6,4,3],[-26,32,-22,23,11,5,4]]
 const peaks=[[15,34,9,9,11],[22,28,9,9,8],[49,21,8,9,7],[48,8,8,8,6],[34,-34,6,8,8]]
 export const pads=[[-32,14,7,5.2],[0,29,5,4],[-33,-22,7,3],[31,3,6,2.2],[25,-22,5,1.5]]
+// Meander long streams and open river mouths only away from foundations.
+// Shipping lanes keep a clear corridor even at the most eccentric phase.
+function catchment(x,y,phase,rough,kind) {
+ const bend=sin(phase+y*.135)*3.2+1.44*sin(phase*.7+y*.42)
+ const channel=kind==='valley'?abs(y-.28*x-3.1*sin(x*.29+phase))-1.55 :
+   y< -5?abs(x-3-4*sin(y*.22)-2*sin(y*.45)-bend)-1.75 :
+   x< -9&&x> -49?abs(y+5+.72*x-2.7*sin(x*.26)-.58*bend)-1.38:100
+ const branch=y< -24&&x> -15 ? abs(x+3+(y+24)*.51-bend)-.79:100
+ const outlet=kind==='isles'?abs(x+13+5*sin(y*.2+phase))-2.36:100
+ return min(channel,branch,outlet)+rough*.28
+}
 export function field(x,y,terrain){
  const phase=terrain?.phase??0
  const n=noise(x*.14,y*.14),m=noise(x*.37,y*.37),f=noise(x*.96,y*.96)
@@ -64,16 +75,24 @@ export function field(x,y,terrain){
  const ice=clamp(el(-36,29,32,20)*.12+rough*.08+.4)
  const coast=max(el(0,3,37,32),el(-34,23,27,21),el(-50,9,14,14),el(-4,33,25,16),el(37,11,22,23),el(17,-21,29,20),el(-36,-18,23,24),el(-20,-25,17,19),el(3,-33,13,14),el(48,-7,16,8),el(42,-30,10,7),el(-58,-29,7,5),el(-57,34,9,6),el(59,24,6,6),el(-21,46,6,4),el(-26,-47,7,4),el(20,48,6,3))
  const lake=max(el(0,0,16.5,13),el(-11,5,9,6),el(8,-8,9,8),el(36,-24,9,9),el(33,-31,9,12),el(-59,-17,12,6),el(-19,-26,4.2,2.86))
- const river= y<-5?abs(x-3-4*sin(y*.22)-2*sin(y*.45))-1.9 : x<-9&&x>-49?abs(y+5+.72*x-2.7*sin(x*.26))-1.35:100
- let edge=min(coast+rough*1.6,-lake+rough*.8,river+rough*.28)
+ const river=catchment(x,y,phase,rough,terrain?.kind)
+ const outer=clamp((hypot(x,y)-30)*.067)
+ const tide=outer*(4.8*noise(.056*x+phase,.039*y-phase)+2.4*sin(.14*x+.27*y+phase))
+ const coastEdge=coast+rough*1.6+tide
+ let edge=min(coastEdge,-lake+rough*.8,river)
+ // Preserve both animated ship tracks, including the turning circles.
+ if(x>28&&y< -18)edge=min(edge,hypot((x-36.87)*2,y+29.5)-6.7,
+    hypot((x-42)*.48,y+43)-6.25,hypot((x-52)*.67,y+41)-4.8)
+ if(y< -44)edge=min(edge,hypot((x+5)*.46,y+51)-6.3)
  let z=min(edge*.54,1.4)+min(edge*.12,1.5)+max(0,edge)*.014+(rough*.45+noise(x*.062,y*.062)*1.6)*clamp(edge*.33)
  let mt=0
  for(const [cx,cy,rx,ry,h] of peaks){
    const a=(x-cx)/rx,b=(y-cy)/ry
    if(abs(a)>1.5||abs(b)>1.5)continue
    const u=a+.1*n+.43*sin(phase+cx*.48),v=b+.08*m+.34*cos(phase+cy*.54)
+   const spur=clamp((abs(u)+abs(v))*.68)*.21*ridge(2.45*u+phase,v+.64*u)
    const d=Math.sqrt(.023+u*u+.89*v*v+.36*u*v)-.15
-   mt=max(mt,h*(1-1.1*d+.105*n+.042*m+.018*f))
+   mt=max(mt,h*(1-1.1*d+.105*n+.042*m+.018*f+spur))
  }
  mt*=.88+.12*ridge(x*.32,y*.21)+.04*ridge(x*.94,y*.76)
  if(x< -11&&y>7)mt+=massif(x+4.5*sin(phase+.088*y),y+3.4*cos(phase+.082*x))*.96
@@ -101,15 +120,17 @@ export function field(x,y,terrain){
  if(y>3&&y<11&&abs(x+32)<1.7)z=min(z,1.37+.43*(y-3)+max(0,abs(x+32)-.83)*2)
  return [z,desert,fire,ice,r,n,m,f]
 }
-const step=.32, size=481, offset=(size-1)/2, A=new Float32Array(size*size)
+const step=.32, size=481, offset=(size-1)/2
 // Native coordinates are used by the mesh builders and boat tracks.
-export function nativeHeight(x,y){
+function readGrid(A,x,y){
  x=clamp(x/step+offset,0,size-1.001);y=clamp(y/step+offset,0,size-1.001)
  const i=floor(x),j=floor(y),k=i+j*size
  x-=i;y-=j
  return (A[k]*(1-x)+A[k+1]*x)*(1-y)+(A[k+size]*(1-x)+A[k+size+1]*x)*y
 }
-let current=nativeHeight
+// Compatibility export for offline audits. Live samplers retain their own
+// grid so comparing two worlds never changes the first one's coordinates.
+let current=()=>-12
 export function H(x,y){return current(x,y)}
 // Course identity chooses the coast once. Never use progress, title edits or frame time.
 // A comparison URL only changes the local view, it never writes the course recipe.
@@ -149,6 +170,7 @@ export function shelf(row,x,y,{kind,phase}){
  }
  // Keep the southern passage open even when a glacial headland turns west.
  if(y< -36&&x<15)edge=min(edge,hypot((x+5)*.51,y+51)-7.5+.76*n+.45*m)
+ if(y< -18&&x>28)edge=min(edge,hypot((x-36.87)*2,y+29.5)-6.7,hypot((x-42)*.48,y+43)-6.25,hypot((x-52)*.67,y+41)-4.8)
  if(sound&&x<0)edge=min(edge,hypot((x+58)*.74,y+17)-4+.7*n)
  // Fade below sea level, including at the height texture's rim. Abrupt
  // cutoffs here would leave square patches of turquoise in deep water.
@@ -189,7 +211,7 @@ export function explorationField(geometry,size=481,step=.32){
    if(key===last)return false
    last=key
    data.fill(0)
-   const radius=stops.length>90?3.1:5.4
+   const radius=stops.length>90?3.8:5.4
    for(const [x,y,state] of stops){
      if(!state)dab(x,y,radius,0,215)
      else{
@@ -213,6 +235,8 @@ export function explorationField(geometry,size=481,step=.32){
 export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  // A course or map switch remounts the scene. Keep settlements on their anchors.
  seed=terrainSeed
+ const A=new Float32Array(size*size)
+ const nativeHeight=(x,y)=>readGrid(A,x,y)
  const glacier=terrain.kind==='highlands',coast=terrain.kind==='sound'||terrain.kind==='isles'
  const nightHeat=new Uint8Array(A.length)
  const pos=[],col=[],idx=[],tex=new Uint8Array(size*size),fields=[]
@@ -337,7 +361,7 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setAttribute('color',new T.Float32BufferAttribute(col,3));g.setIndex(idx);g.computeVertexNormals()
  g.setAttribute('heat',new T.BufferAttribute(nightHeat,1,true))
  const mesh=new T.Mesh(g,new T.MeshLambertMaterial({vertexColors:true}))
- const time={value:0,explore:explorationField(g)}
+ const time={value:0,explore:explorationField(g),nativeHeight}
  // Small mipmapped tile, sampled in object space so strokes stay put during flights.
  const grains=new Uint8Array(256*256*4)
  for(let j=0;j<256;j++)for(let i=0;i<256;i++){

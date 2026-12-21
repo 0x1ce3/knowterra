@@ -46,7 +46,9 @@ test('six distinct interior water systems, harbour foundations and sailing lanes
    const {height:h}=bake(course(28),shape)
    const z=(x,y)=>h(...h.global(x,y))
    for(const [x,y] of layoutOf(shape).ports) assert.ok(z(x,y)<0,shape)
-   for(const [x,y] of [[-5,-51],[36.87,-29.5]]) assert.ok(z(x,y)<0,shape)
+   for(const [x,y,a,b] of [[-5,-51,9,1.72],[36.87,-29.5,1.48,4.9],[42,-43,9,2.8],[52,-41,4.6,2]]){
+     for(let t=0;t<6.28;t+=.05)assert.ok(z(x+a*Math.cos(t),y+b*Math.sin(t))<0,shape+' '+x)
+   }
    const chart=[]
    for(let y=-18;y<=18;y++)for(let x=-20;x<=20;x++)chart.push(z(x,y)>0)
    for(const prior of charts)assert.ok(prior.filter((wet,i)=>chart[i]!==wet).length>130,shape)
