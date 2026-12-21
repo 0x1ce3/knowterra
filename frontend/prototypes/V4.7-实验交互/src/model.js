@@ -220,6 +220,12 @@ function bridge(x,y,X,Y,z,Z,w,hanging=false){
 for(let [x,y] of [[-19,0],[19,0],[0,15],[0,-15]]){
  const l=hypot(x,y);bridge(x/l*5,y/l*5,x,y,1.18,max(.6,H(x,y)+.2),1.45)
 }
+// The island landing and the four road mouths are shared. Keep each skyline
+// inside the existing quay, so switching landscapes never moves a lesson.
+if(coast)tideHall()
+else if(glacier)ridgeArchive()
+else lakeRotunda()
+function lakeRotunda(){
 cyl(0,0,-.5,6.7,6.5,1.6,stone,32);cyl(0,0,1.09,6.6,6.6,.23,white,32)
 cyl(0,0,1.31,4.1,4,1.24,0xd7b473,24)
 cyl(0,0,2.52,4.2,4.1,.2,white,24)
@@ -231,8 +237,108 @@ around(20,(a,i)=>{
  if(i%5===0)return
  let [x,y]=rad(0,0,1.33,5.23,a);house(x,y,1.33,.84,pick([copper,blue,0x59aba4]),a+PI/2)
 },0)
+}
+function tideHall(){
+ // Limestone tidal steps, a scalloped glass facade and a fan of vaulted
+ // shells. Ribs follow the same surface as the roof and share its seams.
+ const sea=0x245564, shell=0xffefd1
+ cyl(0,0,-.65,6.97,6.45,1.74,0xab7051,24)
+ cyl(0,0,1.08,6.64,6.62,.19,shell,24)
+ for(let j=0;j<5;j++)cyl(0,0,1.27+j*.15,5.4-j*.19,5.38-j*.19,.15,j%2?0xeab875:0xffdf9d,24)
+ cyl(0,0,2.01,4.44,4.22,1.08,sea,36)
+ around(36,a=>{
+   const [x,y]=rad(0,0,2.02,4.38,a)
+   cyl(x,y,2.02,.084,.12,1.07,white,5)
+ },0)
+ cyl(0,0,3.02,4.45,4.52,.17,shell,36)
+ for(const side of [-1,1])for(let j=0;j<3;j++){
+   const angle=side*(j+.5)*.802, h=6.04-j*1.46
+   const at=(t,u)=>{
+     const a=angle+u*.401, r=4.37*t
+     const crown=1-u*u
+     return [r*sin(a),r*cos(a),3.19+(t**1.7)*(1.28+(h-1.28)*crown)+.61*crown*sin(PI*t)]
+   }
+   for(let i=0;i<8;i++){
+     const u=i*.25-1, v=u+.25
+     for(let k=0;k<8;k++){
+       const s=k/8,t=(k+1)/8
+       quad(at(s,u),at(s,v),at(t,v),at(t,u),i%2?shell:0xf4d7ab)
+       if(i%2===0 && (i>0||j||side>0))beam(at(s,u),at(t,u),i===0?.062:.026,i===0?brass:white,.035,4)
+       if(j===2&&i===7){
+         const a=at(s,1),b=at(t,1)
+         quad([a[0],a[1],3.19],[b[0],b[1],3.19],b,a,sea)
+         beam(a,b,.065,brass)
+       }
+     }
+     const a=at(1,u), b=at(1,v)
+     const first=verts.length/3
+     quad([a[0],a[1],3.17],[b[0],b[1],3.17],b,a,i%2?0x438b92:sea)
+     illuminateRange(first,i%3===0?.49:.17)
+     beam([a[0],a[1],3.17],a,.038,copper)
+     beam(a,b,.069,white)
+   }
+ }
+ // Open-air theatre looking south towards the water.
+ for(let j=0;j<7;j++){
+    const y=-3.86-j*.37
+    box(0,y,1.25,3.5-j*.19,.4,1.97-j*.27,j%2?0xe4c394:shell)
+ }
+ for(let j=0;j<3;j++){
+    cyl(0,-1.2,3.19+j*.16,1.48-j*.21,1.46-j*.21,.16,[brass,copper,white][j],24)
+ }
+ for(const sign of [-1,1]){
+    for(let k=0;k<4;k++){
+      const a=sign*(.5+.155*k), [x,y]=rad(0,0,0,5.91,a-PI/2)
+      cyl(x,y,1.23,.116,.09,1.1,copper,6)
+      beam([x,y,2.28],[x+.14,y+.28,2.96],.48,k%2?0xe27c4e:shell,.04,6)
+    }
+ }
+}
+function ridgeArchive(){
+ const ice=0xdfedf2, slate=0x324665, tile=0x305976, flint=0x67728a
+ cyl(0,0,-.64,7.12,6.65,1.81,flint,8,PI/8)
+ cyl(0,0,1.16,6.87,6.88,.18,ice,8,PI/8)
+ // Two wings enclose a lantern atrium. Alternating snow ledges, steep
+ // gables and narrow windows keep the profile legible from the far bank.
+ for(const sign of [-1,1]){
+   const x=sign*3.22
+   box(x,0,1.31,1.88,6.2,2.64,0xe5c4a1)
+   roof(x,0,3.93,3.29,1.13,1.81,tile,PI/2)
+   beam([x,-3.3,5.74],[x,3.3,5.74],.125,ice)
+   for(let i=-2;i<=2;i++){
+     arch(x+sign*.95,1.16*i,1.75,.66,1.85,PI/2,slate,ice)
+     box(x+sign*.68,i*1.16,4.43,.68,.57,.48,lime)
+     roof(x+sign*.68,i*1.16,4.91,.46,.41,.45,ice)
+   }
+   tower(sign*3.1,3.29,1.33,1.05,3.88,slate)
+   tower(sign*3.08,-3.38,1.33,.83,2.44,tile)
+   box(sign*1.94,2.14,1.32,2.28,1.69,2.22,stone)
+   roof(sign*1.94,2.14,3.54,1.24,.99,.82,slate)
+ }
+ for(let i=0;i<8;i++)box(0,-4.69+i*.365,1.32,2.88,.39,.17*(1+i),i%2?0xc7b8ac:white)
+ for(let i=0;i<3;i++){
+   const r=2.52-.46*i,z=1.31+2.44*i
+   cyl(0,0,z,r,r,2.02,slate,8,PI/8)
+   around(8,a=>{
+     const [x,y]=rad(0,0,z,r*.926,a)
+     arch(x,y,z+.16,r*.37,1.63,a+PI/2,0xd07b3c,white)
+     const [p,q]=rad(0,0,z,r,a+PI/8)
+     cyl(p,q,z,.14,.09,2.04,ice,5)
+   })
+   cyl(0,0,z+1.99,r+.36,r-.28,.58,tile,8,PI/8)
+   cyl(0,0,z+1.96,r+.35,r+.35,.1,ice,8,PI/8)
+ }
+ cyl(0,0,8.7,1.43,.31,2.55,slate,8,PI/8)
+ around(8,a=>beam(rad(0,0,8.7,1.43,a),rad(0,0,11.24,.31,a),.06,brass,.024),PI/8)
+ cyl(0,0,11.17,.35,0,1.23,brass)
+}
 for(const [x,y] of [[-8,-6],[8,5],[-7,7],[7,-6]]){
- cyl(x,y,-.2,1.8,1.55,1.13,stone,10);tower(x,y,.93,.68,1.6,copper,true)
+ cyl(x,y,-.2,1.8,1.55,1.13,stone,10)
+ if(coast){
+   cyl(x,y,.93,1.58,1.58,.12,white,12)
+   around(6,a=>cyl(x+cos(a),y+sin(a),1,.094,.083,1.21,wood,6))
+   cyl(x,y,2.18,1.34,.09,1.04,0xce633c,12)
+ }else tower(x,y,.93,.68,1.6,glacier?blue:copper,!glacier)
  bridge(x,y,x*.47,y*.47,1,1.32,.74)
 }
 // Alpine cloister
@@ -910,6 +1016,7 @@ function settlements(){
  beam([-32,14.17,12],[-32.37,14.17,12.37],.06,wood)
  beam([-32,14.17,12],[-31.77,14.17,12.63],.05,wood)
  // Porticos and inlaid dome ribs in the lake city.
+ if(!coast&&!glacier){
  around(12,a=>{
    for(let j=0;j<5;j++){
     const point=i=>rad(0,0,5.79+sin(i*PI/10)*2.94,2.53*cos(i*PI/10),a)
@@ -922,6 +1029,7 @@ function settlements(){
     cyl(x,y,.22,.103,.106,1.72,white,6)
     box(x,y,1.91,.91,.25,.17,brass,a+PI/2)
  })
+ }
  // Canal district: low arcades and teal awnings along the quay.
  for(let i=0;i<8;i++){
    if(i===3||i===4)continue
