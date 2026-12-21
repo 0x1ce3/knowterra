@@ -499,18 +499,26 @@ function giant(x,y,z,R){
   }
  }
 }
-giant(0,29,4,1.22)
+// The settlement follows the wooded terrace. The same root embeds the trunk,
+ // low lantern towers and both ends of each hanging path in the terrain.
+const groveX=2.4*sin(terrain.phase+layout.bearing*4)
+const groveY=29+2*cos(terrain.phase+layout.bearing*4)
+const floorZ=H(groveX,groveY)
+giant(groveX,groveY,floorZ,1.22)
 for(let i=0;i<84;i++){
  const a=i*2.4,r=5.43*Math.sqrt(i/84)
  const height=glacier?24.3-r*1.62:coast?17.34-r*.34:19.47-r*.42
  const leaves=glacier?[0x88babc,0xb3dce1,0xe2f3f9,0x659799]:coast?canopy:[0xcad257,0x8db442,0xacc542,0xe1c24f]
- rock(r*cos(a)+(coast?2:0),29+r*sin(a),height+sin(i)*.81,between(.95,1.93),between(.85,1.56),pick(leaves))
+ rock(groveX+r*cos(a)+(coast?2:0),groveY+r*sin(a),floorZ-4+height+sin(i)*.81,between(.95,1.93),between(.85,1.56),pick(leaves))
 }
 for(let x of [-4.8,4.8]){
- tower(x,25.4,H(x,25.4),.84,3.4,glacier?blue:coast?copper:red,coast)
+ tower(groveX+x,groveY-3.6,H(groveX+x,groveY-3.6),.84,3.4,glacier?blue:coast?copper:red,coast)
 }
-for(let [x,y] of [[-10,23],[11,23],[5,37]]){
- const z=H(x,y);giant(x,y,z,.49);bridge(0,29,x,y,9.35,z+2.1,.84,true)
+for(const [u,v] of [[-10,23],[11,23],[5,37]]){
+ const x=u+3*cos(terrain.phase+u),y=v+2*sin(terrain.phase+v)
+ const z=H(x,y)
+ if(z<.45)continue
+ giant(x,y,z,.49);bridge(groveX,groveY,x,y,floorZ+5.35,z+2.1,.84,true)
 }
 // Caldera and foundry
 for(let a of [-.47,-1.42,-2.1,2.88,1.5,.56]){
@@ -1147,9 +1155,9 @@ function populate(){
  const birch=coast?[0xea8261,0xc55339,0xf1a954,0xc86b40]:[0xf9ad30,0xc05721,0xe88c24,0xbfbd45]
  for(let i=0;i<16500;i++){
    const x=between(-66,66),y=between(-51,51),z=H(x,y)
-   if(z<-.41||x>15&&x<29.5&&y< -16&&y> -30||x>10&&x<24&&y<-27&&y>-38||pads.some(([a,b,r])=>hypot(x-a,y-b)<r+1)||roads.some(([a,b])=>(x-a)**2+(y-b)**2<1.25))continue
-   const [,d,b,s,r]=shelf(field(x,y),x,y,terrain)
-   const scale=between(.52,1.37),gro= noise(x*.2,y*.2)+.47*noise(x*.44,y*.44)
+   if(z<-.41||layout.ports.some(([u,v,r])=>hypot(x-u,y-v)<r)||x>15&&x<29.5&&y< -16&&y> -30||x>10&&x<24&&y<-27&&y>-38||pads.some(([a,b,r])=>hypot(x-a,y-b)<r+1)||roads.some(([a,b])=>(x-a)**2+(y-b)**2<1.25))continue
+   const [,d,b,s,r]=shelf(field(x,y,terrain),x,y,terrain)
+   const scale=between(.52,1.37),gro= noise(x*.16+terrain.phase*5,y*.12)+.47*noise(x*.36,y*.44)+.32*sin(.27*x-.09*y+terrain.phase)
    if(z<.33||rnd()<.058){
      if(z>5.18&&s>.5)continue
      const R=scale*between(.26,.82)

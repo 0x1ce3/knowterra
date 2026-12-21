@@ -54,7 +54,8 @@ const crags=[
  [-49,27,-51,33,6,4,6],[-33,23,-36,19,6,4,3],[-26,32,-22,23,11,5,4]]
 const peaks=[[15,34,9,9,11],[22,28,9,9,8],[49,21,8,9,7],[48,8,8,8,6],[34,-34,6,8,8]]
 export const pads=[[-32,14,7,5.2],[0,29,5,4],[-33,-22,7,3],[31,3,6,2.2],[25,-22,5,1.5]]
-export function field(x,y){
+export function field(x,y,terrain){
+ const phase=terrain?.phase??0
  const n=noise(x*.14,y*.14),m=noise(x*.37,y*.37),f=noise(x*.96,y*.96)
  const rough=n*2.1+m*.95+f*.48+noise(x*2,y*2)*.19
  const el=(a,b,w,h)=>min(w,h)*(1-Math.sqrt(((x-a)/w)**2+((y-b)/h)**2))
@@ -70,12 +71,12 @@ export function field(x,y){
  for(const [cx,cy,rx,ry,h] of peaks){
    const a=(x-cx)/rx,b=(y-cy)/ry
    if(abs(a)>1.5||abs(b)>1.5)continue
-   const u=a+.1*n,v=b+.08*m
+   const u=a+.1*n+.43*sin(phase+cx*.48),v=b+.08*m+.34*cos(phase+cy*.54)
    const d=Math.sqrt(.023+u*u+.89*v*v+.36*u*v)-.15
    mt=max(mt,h*(1-1.1*d+.105*n+.042*m+.018*f))
  }
  mt*=.88+.12*ridge(x*.32,y*.21)+.04*ridge(x*.94,y*.76)
- if(x< -11&&y>7)mt+=massif(x,y)*.96
+ if(x< -11&&y>7)mt+=massif(x+4.5*sin(phase+.088*y),y+3.4*cos(phase+.082*x))*.96
  z+=mt*clamp(edge*.28)
  if(desert){
    const k=clamp((noise(x*.085+3,y*.092)+.14+rough*.028)*1.3)
@@ -223,7 +224,7 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  const color=new T.Color(),other=new T.Color()
  for(let j=0;j<size;j++)for(let i=0;i<size;i++){
     const x=(i-offset)*step,y=(j-offset)*step,k=i+j*size
-    const row=field(x,y)
+    const row=field(x,y,terrain)
     nativeZ[k]=row[0]
     shelf(row,x,y,terrain)
     inland(row,x,y,terrain)
