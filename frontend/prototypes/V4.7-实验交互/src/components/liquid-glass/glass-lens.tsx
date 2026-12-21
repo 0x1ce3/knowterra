@@ -619,9 +619,16 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     io.observe(root)
     const ro = new ResizeObserver(() => {
       syncOrientation()
-      if (!active) sync(false)
+      // A breakpoint can move the selected button mid-spring. The old
+      // centre would otherwise survive until the next selection change.
+      sync(false)
+      if (!active) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height)
+        engine.wake()
+      }
     })
     ro.observe(root)
+    for (const option of root.querySelectorAll('[role="radio"],[role="tab"]')) ro.observe(option)
     engine.add(view)
 
     return () => {

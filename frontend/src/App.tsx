@@ -35,8 +35,8 @@ import {
 import { ExplorationAtlas } from './components/ExplorationAtlas'
 import { OverviewAtlas } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
-import { TeacherWorkbench } from './components/TeacherWorkbench'
-import { Tutor } from './components/Tutor'
+const TeacherWorkbench = lazy(() => import('./components/TeacherWorkbench').then(m => ({default:m.TeacherWorkbench})))
+const Tutor = lazy(() => import('./components/Tutor').then(m => ({default:m.Tutor})))
 
 type Overlay = 'create' | 'settings' | 'source' | 'material' | null
 
@@ -109,6 +109,7 @@ function KnowTerraShell() {
   const [initialPageId, setInitialPageId] = useState<string | null>(null)
   const [readingPage, setReadingPage] = useState<ReadingPageContext | null>(null)
   const [deleting, setDeleting] = useState<string>()
+  const [teacherMounted, setTeacherMounted] = useState(false)
   const [teacherOpen, setTeacherOpen] = useState(false)
   const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
   const [tutorPage, setTutorPage] = useState<{ page: ReadingPageContext | null; followReading: boolean } | null>(null)
@@ -149,6 +150,7 @@ function KnowTerraShell() {
     setOpenNodeId(null)
     setInitialPageId(null)
     setTeacherOpen(false)
+    setTeacherMounted(false)
     setTutorPage(null)
     setTutorNodeId(null)
     setTutorDraft(null)
@@ -634,7 +636,7 @@ function KnowTerraShell() {
               </Tooltip>}
 
               {identity().role !== 'student' && <Button variant="outline" size="sm" aria-label="教师工作台" title="教师工作台"
-                className="px-2 sm:px-3" onClick={() => setTeacherOpen(true)}>
+                className="px-2 sm:px-3" onClick={() => { setTeacherMounted(true); setTeacherOpen(true) }}>
                 <ClipboardList aria-hidden="true" />
                 <span className="hidden sm:inline">教师工作台</span>
               </Button>}
@@ -679,6 +681,7 @@ function KnowTerraShell() {
             <CollapsibleContent forceMount ref={tutorPanel} data-reading={!!openEntry || undefined} tabIndex={-1}
               className="terra-sanctum terra-tutor-panel data-[state=closed]:hidden">
               {tutorMounted && (
+                <Suspense fallback={<Button variant="ghost" className="m-3" onClick={() => changeTutorOpen(false)}>载入助教中 · 关闭</Button>}>
                 <Tutor
                   key={project.id}
                   project={project}
@@ -706,20 +709,23 @@ function KnowTerraShell() {
                   onSource={(materialId, number) => void openSource(materialId, number)}
                   onClose={() => changeTutorOpen(false)}
                 />
+                </Suspense>
               )}
             </CollapsibleContent>
           </Collapsible>
         </div>
       </main>
 
-      {identity().role !== 'student' && <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
+      {teacherMounted && identity().role !== 'student' && <Suspense fallback={teacherOpen &&
+        <Button className="fixed right-4 top-16 z-50" variant="outline" onClick={() => setTeacherOpen(false)}>载入教师工作台中 · 关闭</Button>}>
+        <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
         modelConfigured={Boolean(service?.model_configured)} onLessonUpdated={mergeLesson} onPublished={mergePublication}
         onOpenLesson={(nodeId, pageId) => {
           const { node, region } = course.entries.get(nodeId) ?? {}
           if (!region || !node?.lesson) return
           setTeacherOpen(false)
           openNodeCard(node, region, pageId)
-        }} />}
+        }} /></Suspense>}
 
       <Dialog open={Boolean(deleting)} onOpenChange={open => { if (!open) setDeleting(undefined) }}>
         <DialogContent aria-describedby={undefined}>
