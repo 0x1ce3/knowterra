@@ -86,22 +86,28 @@ function placeGroups(groups: string[], nodes: SiteNode[], links: Link[], seed: s
   }
   return placed
 }
-export type Surface = (x: number, y: number) => number
+export type Surface = ((x: number, y: number) => number) & {
+  width?: number
+  scale?: number
+  global?: (x: number,y: number) => [number,number]
+}
 
 // The terrain is shared with the renderer. Reserve an actual piece of dry
 // land for each lesson, across chapter boundaries. Region labels are a
 // separate zoom layer, so they don't compete with lessons for the same slots.
 function drySites(height: Surface, count: number) {
-  for (const gap of [3.45, 3, 2.5, 2.1]) {
+  const width = height.width ?? 59, depth = height.width ?? 38
+  const gaps = height.width ? [7.6,7,6.5,6,5.5,5,4.5] : [4.9,4,3.45,3,2.5,2.1]
+  for (const gap of gaps) {
     const sites: Coordinate[] = []
-    for (let i = -Math.floor(38 / (.87 * gap)); i <= 38 / (.87 * gap); i++) {
+    for (let i = -Math.floor(depth / (.87 * gap)); i <= depth / (.87 * gap); i++) {
       const y = i * gap * .87
-      for (let x = -59 + Math.abs(i % 2) * gap / 2; x <= 59; x += gap) {
+      for (let x = -(Math.floor(width/gap) - Math.abs(i % 2)/2)*gap; x <= width; x += gap) {
         const z = height(x, y)
         if (Number.isFinite(z) && z >= .4) sites.push([x, y, z + .85])
       }
     }
-    if (sites.length >= count || gap === 2.1) return sites
+    if (sites.length >= count) return sites
   }
   return []
 }
@@ -123,7 +129,10 @@ export function buildGeography(project: Project, directory: Directory, height: S
     if (!pos) throw new Error('地表缺少可用落点')
     return { pos, angle: angle([0,0], [pos[0], pos[1]]) }
   }
-  for (const [id, [x,y]] of groupPoints) regions.set(id, reserve(centers,x,y))
+  for (const [id, [x,y]] of groupPoints) {
+    const [a,b] = height.global?.(x,y) ?? [x,y]
+    regions.set(id, reserve(centers,a,b))
+  }
   function branch(area: Directory['sections'][number]) {
     const [x,y] = regions.get(area.id)!.pos
     const phase = hash(plan.seed + '/' + area.id) * Math.PI * 2
@@ -149,7 +158,7 @@ export function buildGeography(project: Project, directory: Directory, height: S
     const relative = parent && nearby(parent) ? parent : upstream.get(id)?.find(nearby)
     const start = relative ? lessons.get(relative)!.pos : center
     const theta = hash(plan.seed + '/' + item.area.id + '/' + id) * Math.PI * 2
-    const bias = relative ? .82 : 0, radius = relative ? 2.8 : 5
+    const bias = relative ? .82 : 0, radius = height.width ? (relative ? 6.8 : 10) : (relative ? 2.8 : 5)
     const point = reserve(plots, center[0] + (start[0]-center[0])*bias + radius*Math.cos(theta),
       center[1] + (start[1]-center[1])*bias + radius*Math.sin(theta))
     point.angle = angle([center[0],center[1]], [point.pos[0],point.pos[1]])

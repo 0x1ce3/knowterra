@@ -1,25 +1,28 @@
 import * as T from 'three'
 import {prepareVisibility} from './visibility'
-import {land,H,clamp,sin,cos,hypot,PI} from './land'
+import {land,terrainFor,clamp,sin,cos,hypot,PI} from './land'
 import {build} from './model'
 import {placeSites} from './marker-layout'
 import {getGlassEngine,setGlassSceneStamp} from './components/liquid-glass/engine'
 export { terrainFor } from './land'
-export function world(canvas,night=false,onNavigate,terrain){
+export function world(canvas,night=false,onNavigate,terrain=terrainFor()){
+ const {scale,turn=0,radius}=terrain
+ const reach=Math.max(160,scale*(radius||74)*2.45)
+ const range=scale*(radius||76)
  const scope=canvas.closest('[data-atlas-root]')??document
  setGlassSceneStamp(0)
- const scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,.4,720)
+ const scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,.4,Math.max(720,reach*3.8))
  camera.up.set(0,0,1)
  const renderer=new T.WebGLRenderer({canvas,preserveDrawingBuffer:true,antialias:true,powerPreference:'high-performance'})
  renderer.shadowMap.enabled=true
  renderer.shadowMap.type=T.PCFShadowMap
  renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true
  const light=new T.DirectionalLight(0xffddba,2.94)
- light.position.set(-86,-30,102)
+ light.position.set(-86,-30,102).multiplyScalar(scale)
  light.castShadow=true
  const mobile=matchMedia('(max-width:720px)').matches
  light.shadow.mapSize.setScalar(Math.min(renderer.capabilities.maxTextureSize,mobile?2048:3072))
- Object.assign(light.shadow.camera,{left:-78,right:78,top:78,bottom:-78,near:1,far:285})
+ Object.assign(light.shadow.camera,{left:-78*scale,right:78*scale,top:78*scale,bottom:-78*scale,near:1,far:285*scale})
  light.shadow.camera.updateProjectionMatrix()
  light.shadow.bias=-.00018;light.shadow.normalBias=.074;light.shadow.radius=1.4
  const sky=new T.HemisphereLight(0xdfeeff,0xa192ad,1.42);sky.position.set(0,0,1)
@@ -30,7 +33,11 @@ export function world(canvas,night=false,onNavigate,terrain){
  // and material uniforms without rebuilding geometry or compiling a variant.
  const dusk={value:night?1:0}
  const ownedTextures=new Set()
- const clock=land(scene,dusk,ownedTextures,terrain),animate=build(scene,clock,dusk,terrain)
+ const atlas=new T.Group()
+ atlas.scale.set(scale,scale,Math.sqrt(scale))
+ atlas.rotation.z=turn
+ scene.add(atlas)
+ const clock=land(atlas,dusk,ownedTextures,terrain),animate=build(atlas,clock,dusk,terrain)
  const daylight=light.color.clone(),moon=new T.Color(0xa5caff)
  const skyDay=sky.color.clone(),skyNight=new T.Color(0x8eaef3)
  const bounceDay=sky.groundColor.clone(),bounceNight=new T.Color(0x805973)
@@ -52,10 +59,10 @@ export function world(canvas,night=false,onNavigate,terrain){
  // Frustum cull individual tiles in the close view without changing LOD.
  // Put the opaque foreground ahead of procedural terrain and water. Early
  // depth rejection saves the hidden fragment work; retain all PCF samples.
- for(const m of scene.children){
+ for(const m of atlas.children){
    if(m.isMesh && m.castShadow && m.material.side===T.DoubleSide)m.renderOrder=-1
  }
- const updateVisibility=prepareVisibility(scene)
+ const updateVisibility=prepareVisibility(atlas)
  const home={x:0,y:-1.45,h:2.4,a:-.092,e:.757,z:1}
  const v={...home},goal={...v},rendered={...v}
  let rail=0,railGoal=0,withIndex=false,w,h,dirty=true,last=-1,travel=null,pose=null,base,prevTime=performance.now()
@@ -282,7 +289,7 @@ export function world(canvas,night=false,onNavigate,terrain){
    animate(clock.value)
    present(t,changed)
  }
- const clampPos=q=>{q.x=clamp(q.x,-74,74);q.y=clamp(q.y,-57,57)}
+ const clampPos=q=>{q.x=clamp(q.x,-range,range);q.y=clamp(q.y,-range,range)}
  // Intersect the cursor ray with the current horizontal teaching plane.
  function ground(x,y,q){
   const r=units(q.z),d=r/(2*Math.tan(PI/12)),dx=(x-(w+rail)*.5)*r/h,dy=(h*.5-y)*r/h
@@ -295,7 +302,7 @@ export function world(canvas,night=false,onNavigate,terrain){
    if(travel)snap()
    pose=null
    const p=ground(x,y,q)
-   q.z=clamp(q.z*k,base/(onNavigate?160:Math.min(160,Math.max(95,base*1.45))),base/23)
+   q.z=clamp(q.z*k,base/(onNavigate?reach:Math.min(160,Math.max(95,base*1.45))),base/23)
    shift(q,p,ground(x,y,q))
    onNavigate?.(units(q.z),q.x,q.y,true)
  }
@@ -316,7 +323,7 @@ export function world(canvas,night=false,onNavigate,terrain){
    const o=[...touches.values()].find(i=>i!==p),len=i=>hypot(i.clientX-o.clientX,i.clientY-o.clientY)
    const mid=i=>[(o.clientX+i.clientX)/2,(o.clientY+i.clientY)/2]
    const start=ground(...mid(p),v)
-   v.z=clamp(v.z*len(e)/Math.max(1,len(p)),base/160,base/23)
+   v.z=clamp(v.z*len(e)/Math.max(1,len(p)),base/reach,base/23)
    shift(v,start,ground(...mid(e),v))
   }else if(e.buttons===2||e.shiftKey){
     v.a+=dx*.005;v.e=clamp(v.e+dy*.004,.49,1.29)
@@ -359,7 +366,7 @@ export function world(canvas,night=false,onNavigate,terrain){
       schedule()
     }
   },
-  height:H,
+  height:clock.height,
   setExploration(stops,segments){
     if(!clock.explore(stops,segments))return
     dirty=true
@@ -369,7 +376,7 @@ export function world(canvas,night=false,onNavigate,terrain){
   focus(pos,angle,near=false){pose={pos,angle,near};fly(compose(pose))},
   frame(center,span){
    const x=Number(center[0])||0,y=Number(center[1])||0
-   const extent=clamp(Number(span)||54,54,150)
+   const extent=clamp(Number(span)||54,54,reach)
    pose=null
    fly({x,y,h:4,a:-.092,e:.82,z:base/extent})
   },

@@ -110,17 +110,19 @@ test('16 chapters with 384 anchors fit the actual baked dry terrain with unique 
     assert.equal(profile.kind,shape)
     land(new Scene(),{value:0},new Set(),profile)
     const sample = []
-    for (let x=-71;x<=71;x+=2) for (let y=-65;y<=65;y+=2) sample.push(H(x,y)>0)
+    for (let x=-71;x<=71;x+=2) for (let y=-65;y<=65;y+=2) sample.push(H(...H.global(x,y))>0)
     for (const before of coastlines) assert.ok(sample.filter((wet,i)=>wet!==before[i]).length>130)
     coastlines.push(sample)
-    assert.ok(H(0,0)<0 && H(-5,-51)<0 && H(36.87,-29.5)<0)
+    // These are the native sailing channels. Project all three through the same
+    // transform as the ship meshes before probing the world surface.
+    for (const [x,y] of [[0,0],[-5,-51],[36.87,-29.5]]) assert.ok(H(...H.global(x,y))<0)
     const geo = buildGeography(p,courseDirectory(p),H)
     const placed = [...geo.lessons.values()]
     assert.equal(geo.regions.size,16)
     assert.equal(placed.length,384)
     for (const [i,{pos:[x,y,z]}] of placed.entries()) {
       assert.ok(H(x,y) >= .4 && z > H(x,y))
-      for (let j=0;j<i;j++) assert.ok(Math.hypot(placed[j].pos[0]-x,placed[j].pos[1]-y)>3)
+      for (let j=0;j<i;j++) assert.ok(Math.hypot(placed[j].pos[0]-x,placed[j].pos[1]-y)>6)
     }
     const expanded = buildGeography(p,courseDirectory(p),H)
     assert.deepEqual(expanded,geo)

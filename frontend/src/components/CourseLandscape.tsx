@@ -144,7 +144,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   })
   // Score changes and job counters must never remount the world or reset the camera.
   const { sections, references, byId, order } = course
-  const [terrain] = useState(() => terrainFor(project, new URLSearchParams(location.search).get('landform')))
+  const [terrain] = useState(() => terrainFor(project, new URLSearchParams(location.search).get('landform'), order.length))
   const [height, setHeight] = useState<Surface>()
   const [areaId, setAreaId] = useState<string>()
   const [scan, setScan] = useState<ScanView>()
@@ -253,7 +253,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
   }, [])
   useLayoutEffect(() => {
     if (!height) return
-    span.current = Math.min(143, geography.bounds.span + (terrain.kind === 'basin' ? 0 : 16))
+    span.current = geography.bounds.span + (terrain.kind === 'basin' ? 0 : 10)
     history.current = []
     if (initialNodeId && byId.has(initialNodeId)) locate(initialNodeId, false)
     else overview()
@@ -318,7 +318,7 @@ export default function CourseLandscape({ project, course, route, weakCounts, in
     setGroup(null)
     setSelected(null)
     const [x,y] = geography.bounds.center
-    const weight = terrain.kind === 'basin' ? 1 : .65
+    const weight = terrain.radius ? 1 : .76
     renderer.current?.frame([x * weight, y * weight], span.current)
   }
   function locate(id: string, keep = true) {

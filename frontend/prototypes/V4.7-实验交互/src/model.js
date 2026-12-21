@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {H,field,shelf,terrainFor,pads,noise,sin,cos,atan2,hypot,abs,min,max,PI,tau,rnd,clamp} from './land'
+import {nativeHeight as H,field,shelf,terrainFor,pads,noise,sin,cos,atan2,hypot,abs,min,max,PI,tau,rnd,clamp} from './land'
 export function build(scene,clock,dusk,terrain=terrainFor()){
 const coast=terrain.kind==='sound',glacier=terrain.kind==='highlands'
 const canopy=coast?[0xe09072,0xf7bb87,0xee967b,0xc96053,0xffd59b]:glacier?

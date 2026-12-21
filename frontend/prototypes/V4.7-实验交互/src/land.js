@@ -1,4 +1,6 @@
 import * as T from 'three'
+import {frontier} from './frontier.js'
+import {capacity,surface,survey} from './capacity.js'
 export const {sin,cos,atan2,hypot,abs,max,min,pow,floor,PI}=Math, tau=PI*2
 export const clamp=(x,a=0,b=1)=>max(a,min(b,x))
 let seed=7543
@@ -98,20 +100,24 @@ export function field(x,y){
  return [z,desert,fire,ice,r,n,m,f]
 }
 const step=.32, size=481, offset=(size-1)/2, A=new Float32Array(size*size)
-export function H(x,y){
+// Native coordinates are used by the mesh builders and boat tracks.
+export function nativeHeight(x,y){
  x=clamp(x/step+offset,0,size-1.001);y=clamp(y/step+offset,0,size-1.001)
  const i=floor(x),j=floor(y),k=i+j*size
  x-=i;y-=j
  return (A[k]*(1-x)+A[k+1]*x)*(1-y)+(A[k+size]*(1-x)+A[k+size+1]*x)*y
 }
+let current=nativeHeight
+export function H(x,y){return current(x,y)}
 // Course identity chooses the coast once. Never use progress, title edits or frame time.
 // A comparison URL only changes the local view, it never writes the course recipe.
-export function terrainFor(project,override){
+export function terrainFor(project,override,lessonCount){
+ const count=lessonCount??project?.regions?.reduce((sum,r)=>sum+r.nodes.filter(n=>!n.teaching_role||n.teaching_role==='lesson').length,0)
  const key=project?.format==='custom' ? project.atlas_world?.seed||project.id : ''
  let code=0
  for(const letter of key)code=(Math.imul(code,31)+letter.charCodeAt(0))>>>0
  const shapes=['basin','sound','highlands']
- return {kind:shapes.includes(override)?override:shapes[code%3],phase:(code%1021)/1021*tau}
+ return {...(count?capacity(count):{scale:1,radius:0}),kind:shapes.includes(override)?override:shapes[code%3],phase:(code%1021)/1021*tau}
 }
 
 // Extend the height field itself so normals, water depth, pick targets and
@@ -157,7 +163,8 @@ export function shelf(row,x,y,{kind,phase}){
 
 // Two one-byte channels on the terrain, baked only on learning changes.
 // R is cool haze, G warm light. Never use the route to infer a completion.
-export function explorationField(geometry){
+export function explorationField(geometry,size=481,step=.32){
+ const offset=(size-1)/2
  const data=new Uint8Array(size*size*2)
  const light=new T.BufferAttribute(data,2,true).setUsage(T.DynamicDrawUsage)
  geometry.setAttribute('discovery',light)
@@ -371,12 +378,24 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
     diffuseColor.rgb *= (1.+grain+.048*valley)*(.982-.18*smoothstep(.25,1.,clouds));`)
  }
  mesh.receiveShadow=mesh.castShadow=true;scene.add(mesh)
- const depths=new T.DataTexture(tex,size,size,T.RedFormat)
+ const outer=terrain.radius?frontier(scene,terrain,noise,mesh.material):null
+ const offshore=outer&&explorationField(outer.geo,outer.n,outer.step)
+ const side=outer ? Math.ceil(terrain.radius*1.22/step)*2+1 : size
+ const depthMap=outer?new Uint8Array(side*side):tex
+ if(outer){
+   const center=(side-1)/2
+   for(let j=0;j<side;j++)for(let i=0;i<side;i++){
+     const x=(i-center)*step,y=(j-center)*step
+     const h=max(max(abs(x),abs(y))<76?nativeHeight(x,y):-12,outer.height(x,y))
+     depthMap[i+side*j]=clamp(.99+min(0,h)*.105)*255
+   }
+ }
+ const depths=new T.DataTexture(depthMap,side,side,T.RedFormat)
  // Both samplers live in onBeforeCompile closures, outside the material properties.
  ownedTextures.add(grainMap);ownedTextures.add(depths)
  depths.magFilter=depths.minFilter=T.LinearFilter;depths.needsUpdate=true
  const sea=new T.MeshLambertMaterial()
- const water=new T.Mesh(new T.PlaneGeometry(1400,1400),sea)
+ const water=new T.Mesh(new T.PlaneGeometry(4200,4200),sea)
  water.receiveShadow=true
  sea.onBeforeCompile=shader=>{
  Object.assign(shader.uniforms,{depths:{value:depths},time,dusk})
@@ -386,7 +405,7 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  float hash(vec2 p){vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
  vec3 seaColor(){
- float d=texture2D(depths,p/153.92+.5).r*(1.-smoothstep(71.,76.8,max(abs(p.x),abs(p.y))));
+ float d=texture2D(depths,p/${(side*step).toFixed(2)}+.5).r*(1.-smoothstep(${(side*step/2-5).toFixed(2)},${(side*step/2).toFixed(2)},max(abs(p.x),abs(p.y))));
  float t=time*.38;
  float n=noise(p*.083)+.32*noise(p*.27);
  float h=noise(p*vec2(.9,6.)+vec2(t*.47,t)+n);
@@ -411,7 +430,17 @@ export function land(scene,dusk,ownedTextures=new Set(),terrain=terrainFor()){
  }
  void main(){`).replace('#include <opaque_fragment>', 'gl_FragColor=vec4(seaColor(),1.);').replace('#include <colorspace_fragment>','').replace('#include <fog_fragment>', 'gl_FragColor.rgb=mix(gl_FragColor.rgb,mix(vec3(.65,.75,.81),vec3(.149,.243,.38),dusk),smoothstep(fogNear,fogFar,vFogDepth));')
  }
- scene.add(water);hinterland(scene,dusk,terrain);return time
+ scene.add(water);hinterland(scene,dusk,terrain)
+ const core=time.explore
+ const sample=(x,y)=>max(abs(x),abs(y))<76?nativeHeight(x,y):-12
+ time.height=current=surface(outer?(x,y)=>max(sample(x,y),outer.height(x,y)):sample,terrain)
+ Object.assign(H,current)
+ time.explore=survey((stops,paths)=>{
+   if(!core(stops,paths))return false
+   offshore?.(stops,paths)
+   return true
+ },current)
+ return time
 }
 
 // Beyond the main coast the coarser relief continues through the frustum.
@@ -423,7 +452,7 @@ function hinterland(scene,dusk,terrain){
     const x=(i-104)*2.6,y=(j-104)*2.6,k=j*N+i
     const m=noise(x*.06,y*.06),n=noise(x*.021+30+terrain.phase,y*.022-4+terrain.phase*.58)
     const d=hypot(x/95,y/76)
-    const mask=clamp((d-1)*3.1)
+    const mask=terrain.radius?clamp((hypot(x,y)-terrain.radius*1.18)*.08):clamp((d-1)*3.1)
     const z=-3.1+mask*(-.42+14*n+6.26*m+noise(x*.11,y*.08)*5.8)
     xyz.push(x,y,z)
     color.set(z>10?0xe1eaea:z>5?0x53747b:z>1?0x3b6964:0x41757a)
