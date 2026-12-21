@@ -1702,7 +1702,7 @@ void main() {
 let sceneStamp: number | undefined
 export function setGlassSceneStamp(stamp: number) { sceneStamp = stamp }
 
-function createEngine(): GlassEngine | null {
+function startProgram(parallel = false) {
   const glCanvas = document.createElement('canvas')
   // KnowTerra: reserve the shared target before context creation. Growing a live
   // GL framebuffer for the first reader can force a synchronous driver flush.
@@ -1724,12 +1724,28 @@ function createEngine(): GlassEngine | null {
   const packedFragment = FRAGMENT
     .replace('precision highp float;', 'precision highp float;\nuniform vec2 uTileOrigin;')
     .replaceAll('gl_FragCoord.xy', '(gl_FragCoord.xy - uTileOrigin)')
-  const fs = compile(gl.FRAGMENT_SHADER, packedFragment)
-  const program = gl.createProgram()
-  if (!vs || !fs || !program) return null
-  gl.attachShader(program, vs)
-  gl.attachShader(program, fs)
-  gl.linkProgram(program)
+  if (!vs) return null
+  const ext = parallel && gl.getExtension('KHR_parallel_shader_compile')
+  const link = (src: string) => {
+    const fs = compile(gl.FRAGMENT_SHADER, src)
+    const program = gl.createProgram()
+    if (!fs || !program) return null
+    gl.attachShader(program, vs)
+    gl.attachShader(program, fs)
+    gl.bindAttribLocation(program, 0, 'a')
+    gl.linkProgram(program)
+    gl.deleteShader(fs)
+    return { program, fs }
+  }
+  // Zero neighbours is exactly the stock, isolated-surface case. Compiling
+  // this first avoids expanding all four neighbours in every frost sample
+  // before a single control can draw. Preserve all 32 taps and original optics.
+  const first = link(ext ? packedFragment.replace('uniform float uNearCount;', 'const float uNearCount = 0.0;') : packedFragment)
+  if (!first) return null
+  return { glCanvas, gl, vs, ...first, compile, ext, full: () => link(packedFragment) }
+}
+
+function createEngine({ glCanvas, gl, vs, fs, program, compile, ext, full }: NonNullable<ReturnType<typeof startProgram>>): GlassEngine | null {
   // A shader's own status is asked for only when linking fails: every such question waits for
   // the GPU, and a program that linked has answered it.
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
@@ -2046,9 +2062,13 @@ function createEngine(): GlassEngine | null {
   const POINTER_NEAR = { reach: 48, after: 600 }
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
-  gl.uniform1i(gl.getUniformLocation(program, 'uBack'), 0)
-  gl.uniform1i(gl.getUniformLocation(program, 'uFront'), 1)
-  gl.uniform1i(gl.getUniformLocation(program, 'uAround'), 2)
+  const bindSamplers = () => {
+    gl.uniform1i(gl.getUniformLocation(program, 'uBack'), 0)
+    gl.uniform1i(gl.getUniformLocation(program, 'uFront'), 1)
+    gl.uniform1i(gl.getUniformLocation(program, 'uAround'), 2)
+    gl.uniform1i(gl.getUniformLocation(program, 'uFrostPic'), 3)
+  }
+  bindSamplers()
   /**
    * The frost's own pass. Frost is 32 readings of the page for every pixel of the glass, most of
    * what the GPU does for a frosted card. From `area` device px of glass up, and where the frost
@@ -2061,9 +2081,8 @@ function createEngine(): GlassEngine | null {
    * frosts by a different amount at every point, and keeps the one pass too.
    */
   const FROST_PASS = { area: 150_000, sigma: 5, texel: 2.5, most: 3 }
-  gl.uniform1i(gl.getUniformLocation(program, 'uFrostPic'), 3)
-  const tileAt = gl.getUniformLocation(program, 'uTileOrigin')
-  const frostPassAt = gl.getUniformLocation(program, 'uFrostPass')
+  let tileAt = gl.getUniformLocation(program, 'uTileOrigin')
+  let frostPassAt = gl.getUniformLocation(program, 'uFrostPass')
   /** What uFrostPass.x holds now. */
   let frostPassHeld = 0
   const frostPic = { tex: null as WebGLTexture | null, fbo: null as WebGLFramebuffer | null, w: 0, h: 0, broken: false }
@@ -2089,7 +2108,7 @@ function createEngine(): GlassEngine | null {
     frostPic.h = th
     return !frostPic.broken
   }
-  const locations = new Map<string, WebGLUniformLocation | null>()
+  let locations = new Map<string, WebGLUniformLocation | null>()
   const u = (name: string) => {
     if (!locations.has(name)) locations.set(name, gl.getUniformLocation(program, name))
     return locations.get(name) ?? null
@@ -2106,7 +2125,20 @@ function createEngine(): GlassEngine | null {
     sizes.push(b === undefined ? 1 : c === undefined ? 2 : d === undefined ? 3 : 4)
     sent.push(a, b ?? 0, c ?? 0, d ?? 0)
   }
-  const held = new Map<string, [number, number, number, number]>()
+  let held = new Map<string, [number, number, number, number]>()
+  // Uniforms belong to a program. Keep both sets warm so a spring crossing
+  // another button cannot force a full upload or reset the live backdrop.
+  const isolated = { program, locations, held, tileAt, frostPassAt, frostPassHeld }
+  let fused = isolated
+  let bound = isolated
+  const chooseProgram = (hasNeighbours: boolean) => {
+    const next = hasNeighbours ? fused : isolated
+    if (bound === next) return
+    bound.frostPassHeld = frostPassHeld
+    bound = next
+    ;({ program, locations, held, tileAt, frostPassAt, frostPassHeld } = next)
+    gl.useProgram(program)
+  }
   const send = () => {
     for (let i = 0; i < names.length; i++) {
       const at = i * 4
@@ -2538,6 +2570,7 @@ function createEngine(): GlassEngine | null {
    * already read this frame; any other is read now. Returns the views whose neighbours (as their
    * shaders take them) changed, and those whose `near` changed, which must paint what lies behind again.
    */
+  let joined = !ext
   const cohere = (lensOf: Map<GlassView, GlassLens | null>) => {
     const pool: Melt[] = []
     const showing = new Set<GlassView>()
@@ -2683,7 +2716,29 @@ function createEngine(): GlassEngine | null {
   // A GL -> 2D handoff per button forces the browser to resolve the entire
   // shared drawing buffer each time. Preserve native sizes and pixel centres.
   const blits: {v: GlassView; x:number; y:number; w:number; h:number; only: Shown|null}[]=[]
-  let nextX=0,nextY=0,row=0
+  // A tall course directory shares the sheet with short search/pin strips.
+  // A row as tall as the directory spilled those strips into another GL→2D
+  // resolve on every drag frame. Fit the next strip beside or below any
+  // existing tile. Even origins preserve 2-by-2 derivative groups.
+  const fitTile = (w: number, h: number) => {
+    let x = 0, y = Infinity
+    for (let i = -1; i < blits.length; i++) {
+      const left = i < 0 ? 0 : (blits[i].x + blits[i].w + 1) & ~1
+      if (left + w > glCanvas.width) continue
+      let bottom = 0
+      for (const tile of blits) {
+        if (left < tile.x + tile.w && left + w > tile.x) bottom = Math.max(bottom, (tile.y + tile.h + 1) & ~1)
+        if (bottom >= y) break
+      }
+      if (bottom < y) { x = left; y = bottom }
+      if (!y) break
+    }
+    if (y + h > glCanvas.height) {
+      flushTiles()
+      return [0, 0]
+    }
+    return [x, y]
+  }
   const flushTiles=()=>{
     for(const {v,x,y,w,h,only} of blits){
       const top=glCanvas.height-y-h
@@ -2693,7 +2748,6 @@ function createEngine(): GlassEngine | null {
       v.drawn?.()
     }
     blits.length=0
-    nextX=nextY=row=0
   }
   const draw = (v: GlassView, refresh: boolean, repaint: boolean, read?: GlassLens | null, kept = false, lightOnly = false) => {
     const m = read !== undefined ? read : v.lens(refresh)
@@ -3087,21 +3141,14 @@ function createEngine(): GlassEngine | null {
     // The same layers and the same uniforms as the frame on the canvas: nothing to draw.
     if (fresh && on.sent.length === sent.length && sent.every((value, i) => value === on.sent[i])) return
     on.sent = sent.slice()
+    chooseProgram(count > 0)
     // The shared target only grows. Flush all tiles before a destructive resize.
     if (glCanvas.width < devW || glCanvas.height < devH) {
       flushTiles()
       glCanvas.width = Math.max(glCanvas.width, devW)
       glCanvas.height = Math.max(glCanvas.height, devH)
     }
-    if(nextX + devW > glCanvas.width){
-      nextY += row
-      row = nextX = 0
-    }
-    if(nextY + devH > glCanvas.height) flushTiles()
-    // Keep tile origins even for the shader's 2-by-2 derivative groups.
-    const tileX=nextX, tileY=nextY
-    nextX+=(devW+1)&~1
-    row=Math.max(row,(devH+1)&~1)
+    const [tileX, tileY] = fitTile(devW, devH)
     // What lies beneath, what rides on top and what surrounds the glass: the pictures taken on
     // this frame are uploaded, the others are the ones this view already has.
     gl.activeTexture(gl.TEXTURE0)
@@ -3221,7 +3268,7 @@ function createEngine(): GlassEngine | null {
     if (stepDrivers(dt)) running = busy = true
     // Buttons melt into each other (COHESION): they are drawn after the rest, once every one has
     // been measured, so each melts into the others as they are on this frame.
-    const melting = COHESION.on
+    const melting = joined && COHESION.on
     if (!melting && nears.size) {
       for (const v of nears.keys()) {
         v.near = undefined
@@ -3633,6 +3680,33 @@ function createEngine(): GlassEngine | null {
     engine = undefined
   })
 
+  if (ext) {
+    // Change programs between frames in the same GL context. Views, live
+    // textures, spring velocities, pointer capture and focus stay in place.
+    const next = full()?.program
+    if (next) afterLink(gl, next, ext, () => {
+      if (dead || !gl.getProgramParameter(next, gl.LINK_STATUS)) {
+        gl.deleteProgram(next)
+        return
+      }
+      gl.useProgram(next)
+      program = next
+      bindSamplers()
+      fused = {
+        program, locations: new Map(), held: new Map(), frostPassHeld: 0,
+        tileAt: gl.getUniformLocation(program, 'uTileOrigin'),
+        frostPassAt: gl.getUniformLocation(program, 'uFrostPass'),
+      }
+      program = bound.program
+      gl.useProgram(program)
+      // Isolated surfaces already show the exact final image. Recompute
+      // proximity once and repaint only controls that actually fuse.
+      joined = true
+      meltsChanged = true
+      wake()
+    })
+  }
+
   return {
     add: (v) => {
       views.add(v)
@@ -3711,9 +3785,50 @@ function createEngine(): GlassEngine | null {
 
 let engine: GlassEngine | null | undefined
 
+// The atlas opts in before mounting its controls. On a cold GPU a synchronous
+// LINK_STATUS here used to block the whole directory for several seconds.
+// Keep the kit's CSS fallback clickable until WebGL has really finished.
+function afterLink(gl: WebGL2RenderingContext, program: WebGLProgram, ext: KHR_parallel_shader_compile, done: () => void) {
+  const poll = () => {
+    if (gl.isContextLost() || gl.getProgramParameter(program, ext.COMPLETION_STATUS_KHR)) done()
+    else requestAnimationFrame(poll)
+  }
+  requestAnimationFrame(poll)
+}
+
+const listeners = new Set<() => void>()
+export function onGlassReady(callback: () => void) {
+  listeners.add(callback)
+  return () => { listeners.delete(callback) }
+}
+export function glassPending() { return pending }
+let pending = false
+export function warmGlassEngine() {
+  if (engine !== undefined) return
+  const program = startProgram(true)
+  engine = null
+  if (!program) return
+  const { gl, ext } = program
+  pending = true
+  const finish = () => {
+    try {
+      if (!gl.isContextLost()) engine = createEngine(program)
+    } finally {
+      pending = false
+      for (const notify of listeners) notify()
+    }
+  }
+  // Without the extension let the first frame paint before querying the driver.
+  if (ext) afterLink(gl, program.program, ext, finish)
+  else requestAnimationFrame(() => requestAnimationFrame(finish))
+}
+
 /** The shared engine (created on first use, client only). `null` = no WebGL2: use the CSS look. */
 export function getGlassEngine(): GlassEngine | null {
   if (typeof window === 'undefined') return null
-  if (engine === undefined) engine = createEngine()
+  if (engine === undefined) {
+    const program = startProgram()
+    engine = program && createEngine(program)
+  }
   return engine
 }

@@ -1,6 +1,8 @@
 import {
   AlertCircle, CheckCircle2, FileText, FolderPlus, LoaderCircle, Search, Upload, X,
 } from 'lucide-react'
+import { projectPreference } from '@/lib/identity'
+import { StudyButton } from './StudyGlass'
 import { useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -15,8 +17,8 @@ import { Progress } from '@/components/ui/progress'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import {
-  api, errorText, isStaticPreview, sourceLabel,
-  type Citation, type MaterialDetail, type Project, type ProjectStreamEvent,
+  ApiError, api, errorText, isStaticPreview, sourceLabel,
+  type ProjectSummary, type Citation, type MaterialDetail, type Project, type ProjectStreamEvent,
 } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
@@ -38,12 +40,51 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
   const [title, setTitle] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [step, setStep] = useState<'form' | 'progress'>('form')
-  const [percent, setPercent] = useState(0)
+  // Persist only the prior ids, never the files or course text. Reloading an
+  // interrupted tab must not silently submit a second chargeable request.
+  const key = projectPreference() + ':creating'
+  const [uncertain, setUncertain] = useState<string[] | null>(() => {
+    try {
+      const ids = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+      return Array.isArray(ids) && ids.every(id => typeof id === 'string') ? ids : null
+    } catch { return null }
+  })
+  const [matches, setMatches] = useState<ProjectSummary[] | null>(null)
+  const [checking, setChecking] = useState(false)
+  function remember(ids: string[] | null) {
+    setUncertain(ids)
+    try {
+      if (ids) sessionStorage.setItem(key, JSON.stringify(ids))
+      else sessionStorage.removeItem(key)
+    } catch { /* Still protected within the current dialog. */ }
+  }
+  async function verifyResult(id?: string) {
+    if (!uncertain || inFlight.current) return
+    inFlight.current = true
+    setChecking(true)
+    setError('')
+    try {
+      if (id) {
+        const existing = await api.project(id)
+        remember(null)
+        onCreated(existing)
+      } else {
+        const recent = await api.projects()
+        setMatches(recent.filter(p => p.format === 'custom' && !uncertain.includes(p.id)))
+      }
+    } catch (cause) {
+      setError(errorText(cause))
+    } finally {
+      inFlight.current = false
+      setChecking(false)
+    }
+  }
   const [stageEvent, setStageEvent] = useState<ProjectStreamEvent | null>(null)
   const [error, setError] = useState('')
   const [isDropping, setIsDropping] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const inFlight = useRef(false)
+  const stream = useRef<AbortController | null>(null)
 
   function addFiles(incoming: FileList | null) {
     if (!incoming || inFlight.current) return
@@ -90,28 +131,35 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!files.length || inFlight.current || !configured) return
+    if (!files.length || inFlight.current || !configured || uncertain) return
     inFlight.current = true
     setError('')
     setStep('progress')
-    setPercent(8)
-    setStageEvent({ stage: 'extracting', current: 1, total: files.length, filename: files[0].name, percent: 8 })
+    setStageEvent(null)
+    setMatches(null)
+    let submitted = false
     try {
-      const created = await api.createProjectStream(title, files, evt => {
-        setStageEvent(evt)
-        if ('percent' in evt) setPercent(evt.percent)
-      })
+      const existing = await api.projects()
+      remember(existing.map(p => p.id))
+      submitted = true
+      const controller = new AbortController()
+      stream.current = controller
+      const created = await api.createProjectStream(title, files, setStageEvent, controller.signal)
+      remember(null)
       onCreated(created)
     } catch (cause) {
-      setError(errorText(cause))
+      if (!submitted || (cause instanceof ApiError && cause.code !== 'creation_unknown')) remember(null)
+      setError(stream.current?.signal.aborted ? '已停止等待，服务端可能仍在创建工程。' : errorText(cause))
       setStep('form')
     } finally {
+      stream.current = null
       inFlight.current = false
     }
   }
 
   const busy = step === 'progress'
-  const currentStage = stageEvent?.stage ?? 'extracting'
+  const currentStage = stageEvent?.stage
+  const percent = stageEvent && 'percent' in stageEvent ? stageEvent.percent : null
   const stages = [
     {
       key: 'extracting',
@@ -123,7 +171,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
     },
     {
       key: 'generating',
-      label: 'AI 构建知识图谱与学习卡片',
+      label: '组织知识点、章节与学习路径',
       done: currentStage === 'saving' || currentStage === 'done',
       active: currentStage === 'generating',
     },
@@ -137,7 +185,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
 
   return (
     <DialogContent
-      className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+      className="terra-sanctum max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
       onInteractOutside={event => { if (busy) event.preventDefault() }}
       onEscapeKeyDown={event => { if (busy) event.preventDefault() }}
       showCloseButton={!busy}
@@ -247,11 +295,24 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
             </Alert>
           )}
 
+          {uncertain && <Alert>
+            <AlertTitle>上次创建结果待核对</AlertTitle>
+            <AlertDescription className="space-y-2">
+              <p>服务可能仍在处理。先查看新增工程，重复提交可能再次产生费用。</p>
+              <Button type="button" size="sm" disabled={checking} onClick={() => void verifyResult()}>核对新增工程</Button>
+              {matches?.map(p => <Button key={p.id} type="button" variant="outline" disabled={checking}
+                className="h-auto w-full min-w-0 justify-start whitespace-normal text-left wrap-anywhere"
+                onClick={() => void verifyResult(p.id)}>打开 {p.title} · {p.material_count} 份资料</Button>)}
+              {matches?.length === 0 && <p role="status">暂未发现新增工程，可稍后再次核对。</p>}
+              {matches && <Button type="button" size="sm" variant="link" disabled={checking}
+                onClick={() => { remember(null); setError(''); setMatches(null) }}>已核对，允许重新提交</Button>}
+            </AlertDescription>
+          </Alert>}
           <DialogFooter>
-            <Button type="submit" disabled={!configured || !files.length}>
+            <StudyButton type="submit" disabled={!configured || !files.length || Boolean(uncertain)}>
               <FolderPlus className="size-4" />
               创建并生成 ({files.length})
-            </Button>
+            </StudyButton>
           </DialogFooter>
         </form>
       ) : (
@@ -261,12 +322,15 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
               <span className="font-medium text-foreground">
                 {title.trim() || '正在生成知识工程'}
               </span>
-              <span className="tabular-nums text-muted-foreground">{percent}%</span>
+              <span role="status" className="tabular-nums text-muted-foreground">
+                {percent === null ? '等待服务确认' : percent + '%'}
+              </span>
             </div>
-            <Progress value={percent} className="h-2" />
+            {percent !== null && <Progress aria-label="工程创建进度" value={percent} className="h-2" />}
+            <p className="text-sm text-muted-foreground">地图就绪后即可探索。打开知识点会优先生成这一节，其余微课在后台继续。</p>
           </div>
 
-          <div className="space-y-2.5">
+          <div aria-live="polite" className="space-y-2.5">
             {stages.map(item => (
               <div
                 key={item.key}
@@ -286,6 +350,8 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
               </div>
             ))}
           </div>
+          {uncertain && <Button type="button" variant="outline" size="sm"
+            onClick={() => stream.current?.abort()}>停止等待并核对结果</Button>}
         </div>
       )}
     </DialogContent>
@@ -294,7 +360,7 @@ export function CreateProjectDialog({ configured, onCreated, onConfig }: CreateP
 
 export function SettingsDialog({ configured }: { configured: boolean }) {
   return (
-    <DialogContent className="sm:max-w-lg">
+    <DialogContent className="terra-sanctum max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>{isStaticPreview ? '静态预览说明' : '模型配置'}</DialogTitle>
       </DialogHeader>

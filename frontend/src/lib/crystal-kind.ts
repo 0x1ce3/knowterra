@@ -1,4 +1,4 @@
-import type { Block } from '../lib/api'
+import type { Block, KnowledgeNode } from '../lib/api'
 import { recursiveFrames, waitingFrames, type Tree } from '../lib/binary-traversal'
 export const families = {
   K01: '结构枝晶',
@@ -44,4 +44,11 @@ export function trace(block: Extract<Block, { type: 'binary-traversal' }>) {
       ? waitingFrames(tree, order, block.mode === 'queue')
       : recursiveFrames(tree, order, block.mode === 'leaves' ? 'leaves' : 'orders', block.labels ?? {})
   return frames.filter((f, i) => f.output.length > (frames[i - 1]?.output.length ?? 0))
+}
+
+export function teachingCrystal(node: KnowledgeNode, compareOrders = false) {
+  const blocks = [...node.blocks, ...(node.lesson?.pages.flatMap(page=>page.blocks) ?? [])]
+  if (compareOrders || /辨析|能否唯一|唯一性|判断.*唯一/.test(node.title)) return 'K05'
+  if (/迁移|综合应用|换个场景/.test(node.title)) return 'K06'
+  return crystalKind(blocks,/应用|综合/.test(node.title))
 }

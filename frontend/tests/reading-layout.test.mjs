@@ -17,6 +17,7 @@ test('a unique illustrated example keeps left and right slots without exposing v
 })
 test('no cross-file or ambiguous example, even with identical page numbers and names', () => {
   for (const pages of [[demo, demo], [{ ...demo, degraded: true }], [{ ...demo, placeholder: true }],
+    [{ ...demo, blocks: [{ ...tree, children: undefined }] }],
     [{ ...demo, sources: [{ material_id: 'two', page: 2 }] }], [{ ...demo, sources: [] }]]) {
     assert.equal(sharedExample(hook, pages), undefined)
   }

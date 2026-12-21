@@ -14,6 +14,23 @@ function spread(coord) {
   return (n | n << 1) & 0x55555555
 }
 
+// Keep both index ranges resident. Only very wide, high-altitude views
+// sample a coarser grid. Both ranges read the same full normals, light,
+// discovery and colour buffers, with no mesh rebuild or streaming pause.
+function overviewGrid(geometry) {
+  if(!geometry.hasAttribute('discovery'))return
+  const p=geometry.attributes.position
+  const n=Math.sqrt(p.count)
+  if(!Number.isInteger(n))return
+  const result=[]
+  for(let j=0;j<n-2;j+=2)for(let i=0;i<n-2;i+=2){
+    const a=j*n+i,b=a+2,c=a+2*n,d=c+2
+    if(Math.max(p.getZ(a),p.getZ(b),p.getZ(c),p.getZ(d))<=-.05)continue
+    result.push(a,b,d,a,d,c)
+  }
+  return result
+}
+
 function pack(geometry) {
   const position = geometry.getAttribute('position')
   const source = geometry.index?.array
@@ -47,21 +64,59 @@ function pack(geometry) {
   }
   // Stable within each cell. Keep original vertex attributes (including
   // normals and canopy weights), winding, material and object render order.
-  const packed = new Uint32BufferAttribute(count, 1)
+  let far=overviewGrid(geometry)
+  const buried=geometry.userData.buried
+  if(buried?.length&&!source){
+    far=[]
+    let cursor=0
+    for(const [start,end] of buried){
+      while(cursor<start)far.push(cursor++)
+      cursor=end
+    }
+    while(cursor<count)far.push(cursor++)
+    delete geometry.userData.buried
+  }
+  const packed = new Uint32BufferAttribute(count+(far?.length??0), 1)
+  if(far)packed.array.set(far,count)
   for (let i = 0; i < count; i += 3) {
     const cell = cells.get(cellOf(i))
     for (let j = i; j < i + 3; j++) packed.array[cell.end++] = source ? source[j] : j
   }
   geometry.setIndex(packed)
   geometry.addGroup(0, count, 0) // the first, static shadow pass needs every caster
-  return ordered
+  // Morton neighbours share a parent volume. Skip a whole run when the
+  // camera is close, and coalesce fully visible runs in an overview.
+  function branch(lo,hi) {
+    const bounds = new Box3()
+    for (let i=lo;i<hi;i++) bounds.union(ordered[i].bounds)
+    const node = {bounds,start:ordered[lo].start,end:ordered[hi-1].end}
+    if(hi-lo<=8)node.children=ordered.slice(lo,hi)
+    else {
+      const mid=(lo+hi)>>1
+      node.children=[branch(lo,mid),branch(mid,hi)]
+    }
+    return node
+  }
+  return {cells:branch(0,ordered.length),far:far&&{start:count,count:far.length,canopy:!!buried}}
+}
+
+function contained({min,max},frustum){
+  for (const {normal:n,constant:c} of frustum.planes) {
+    if (n.x*(n.x<0?max.x:min.x)+n.y*(n.y<0?max.y:min.y)+n.z*(n.z<0?max.z:min.z)+c<0) return false
+  }
+  return true
 }
 
 function select(geometry, cells, frustum) {
   geometry.clearGroups()
   let start = -1, end = 0
-  for (const cell of cells) {
-    if (!frustum.intersectsBox(cell.bounds)) continue
+  function visit(cell) {
+    const {bounds,children}=cell
+    if (!frustum.intersectsBox(bounds)) return
+    if(children && !contained(bounds,frustum)){
+      for(const child of children)visit(child)
+      return
+    }
     if (start < 0) start = cell.start
     else if (cell.start - end > MAX_GAP) {
       geometry.addGroup(start, end - start, 0)
@@ -69,6 +124,7 @@ function select(geometry, cells, frustum) {
     }
     end = cell.end
   }
+  visit(cells)
   if (start >= 0) geometry.addGroup(start, end - start, 0)
 }
 
@@ -81,14 +137,26 @@ export function prepareVisibility(scene) {
         Array.isArray(mesh.material) || mesh.material.transparent) continue
     const g = mesh.geometry
     if (g.groups.length || (g.index?.count ?? g.attributes.position.count) < 30000) continue
-    const cells = pack(g)
+    const ranges = pack(g)
     mesh.material = [mesh.material] // Three uses geometry groups for material arrays
-    batches.push({ mesh, cells })
+    batches.push({ mesh, ...ranges })
   }
   const view = new Matrix4(), clip = new Matrix4(), frustum = new Frustum()
-  return camera => {
+  return (camera,span=0) => {
     view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-    for (const {mesh, cells} of batches) {
+    for (const batch of batches) {
+      const {mesh,cells,far}=batch
+      if(far){
+        // Half a map unit at most for the tips, a fraction of that for
+        // twigs. Account for enlarged worlds before hiding fine detail.
+        const localSpan=span/Math.max(.01,scene.scale.x)
+        batch.wide = far.canopy?localSpan>(batch.wide?148:166):span>(batch.wide?182:204)
+        if(batch.wide){
+          mesh.geometry.clearGroups()
+          mesh.geometry.addGroup(far.start,far.count,0)
+          continue
+        }
+      }
       clip.multiplyMatrices(view, mesh.matrixWorld)
       frustum.setFromProjectionMatrix(clip)
       select(mesh.geometry, cells, frustum)

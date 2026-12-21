@@ -53,7 +53,7 @@ import {
   TEMPO_CSS,
   clamp,
   cohesionSoftness,
-  getGlassEngine,
+  getGlassEngine, glassPending, onGlassReady,
   lerp,
   mixRgb,
   rgbCss,
@@ -506,6 +506,10 @@ export function GlassStyles() {
   )
 }
 
+export function useGlassPending() {
+  return useSyncExternalStore(onGlassReady, glassPending, () => false)
+}
+
 export function GlassLayer({
   material = 'clear',
   droplet = 'none',
@@ -524,6 +528,7 @@ export function GlassLayer({
   restHeight,
   optics,
 }: GlassLayerProps) {
+  const pending = useGlassPending()
   const canvasRef = useRef<HTMLCanvasElement>(null)
   // The droplet mode changes without rebuilding the glass, so the change itself animates.
   const dropletRef = useRef(droplet)
@@ -560,7 +565,7 @@ export function GlassLayer({
     const canvas = canvasRef.current
     const host = canvas?.parentElement
     const ctx = canvas?.getContext('2d')
-    const engine = disabled ? null : getGlassEngine()
+    const engine = disabled || pending ? null : getGlassEngine()
     if (!canvas || !host || !ctx || !engine) return
 
     const clear = material === 'clear'
@@ -568,7 +573,7 @@ export function GlassLayer({
     // overlays. Snapshot it directly at native resolution, avoiding a DOM
     // traversal and an intermediate texture copy for every marker on every frame.
     const atlas = clear && !backdrop && !except
-      ? host.closest('#root')?.querySelector<HTMLCanvasElement>(':scope > canvas[data-atlas-source]')
+      ? host.closest('[data-atlas-root],#root')?.querySelector<HTMLCanvasElement>(':scope > canvas[data-atlas-source]')
       : null
     let w = 0
     let h = 0
@@ -1360,7 +1365,7 @@ export function GlassLayer({
       nodRef.current = null
       unlit()
     }
-  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull])
+  }, [pending, material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull])
 
   return (
     <>

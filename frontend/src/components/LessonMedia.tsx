@@ -132,29 +132,29 @@ export function SearchTrace({ trace, onLine, codeText }: { trace: NonNullable<Le
   )
 }
 
-export function AnnotatedCode({ projectId, sourceCode, activeLine, onLine }: {
-  projectId: string; sourceCode: LessonCode; activeLine: number | null; onLine: (line: number) => void
+export function AnnotatedCode({ projectId, sourceCode, activeLine, onLine, notesOnly }: {
+  notesOnly?: boolean; projectId: string; sourceCode: LessonCode; activeLine: number | null; onLine: (line: number) => void
 }) {
   const { material_id, page } = sourceCode.source
   const url = `/api/projects/${projectId}/materials/${material_id}/pages/${page}/image`
   return (
     <figure className="@container/media min-w-0 space-y-3 rounded-lg border bg-card p-3">
       <figcaption className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
-        课件源代码 · 第 {page} 页 · {sourceCode.first_line ? '原页文本行号' : '片段行号'}
+        {notesOnly ? '逐行批注' : '课件源代码'} · 第 {page} 页 · {sourceCode.first_line ? '原页文本行号' : '片段行号'}
         {!isStaticPreview && (
           <Button asChild variant="outline" size="sm">
             <a href={url} target="_blank" rel="noreferrer">查看代码原页</a>
           </Button>
         )}
       </figcaption>
-      <div className="grid gap-3 @[41rem]/media:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <pre className="overflow-x-auto rounded-md bg-muted/60 py-2 text-xs leading-6"><code>
+      <div className={cn('grid gap-3', !notesOnly && '@[41rem]/media:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]')}>
+        {!notesOnly && <pre className="overflow-x-auto rounded-md bg-muted/60 py-2 text-xs leading-6"><code>
           {sourceCode.text.split('\n').map((line, index) => (
             <span key={index} className={cn('block w-full min-w-max pr-3', activeLine === index + 1 && 'bg-primary/15')}>
               <span aria-hidden className="inline-block w-9 pr-2 text-right text-muted-foreground">{(sourceCode.first_line ?? 1) + index}</span>{line}
             </span>
           ))}
-        </code></pre>
+        </code></pre>}
         <ol className="space-y-2">
           {sourceCode.notes.map(note => (
             <li key={note.line} className={cn('rounded border p-2 text-sm', activeLine === note.line && 'border-primary bg-primary/5')}>

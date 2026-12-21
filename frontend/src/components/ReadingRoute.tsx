@@ -65,7 +65,7 @@ export function ReadingRoute({ pages, screens, node, goal, status, index, visite
       </CollapsibleTrigger>
       <CollapsibleContent><LessonText text={goal} className="pt-2 text-sm leading-6" /></CollapsibleContent>
     </Collapsible>}
-    <div className="hidden items-center justify-between px-1 pt-1 text-xs font-semibold text-muted-foreground @3xl/reader:flex">
+    <div className="flex items-center justify-between px-1 pt-1 text-xs font-semibold text-muted-foreground">
       学习路线<span className="font-mono tabular-nums">{index + 1} / {pages.length}</span>
     </div>
     <div ref={track} data-lesson-stepper className="flex gap-1 overflow-x-auto overscroll-x-contain p-1 @3xl/reader:max-h-[max(10rem,calc(100cqh-13rem))] @3xl/reader:flex-col @3xl/reader:overflow-y-auto">

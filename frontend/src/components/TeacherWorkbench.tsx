@@ -9,10 +9,12 @@ import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/component
 import { Card, CardContent } from '@/components/ui/card'
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '@/components/ui/chart'
 import { Progress } from '@/components/ui/progress'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import GlassPicker from './GlassPicker'
+import { GlassTabBar } from './GlassSegments'
+import { StudyBackdrop } from './StudyGlass'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
 import { needsSupplement, scoreLabel, teacherOverview } from '@/lib/teacher-quality'
 import {
   api, errorText, type KnowledgeNode, type LessonQualityResponse, type NodeHeatmapItem, type Project,
@@ -80,11 +82,11 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
     title: row.title, explored: percent(row.explored_rate), mastered: percent(row.mastered_rate),
   }))
   return <div className="min-w-0 space-y-4">
-    <Card className="min-w-0 border-slate-200/80 bg-white py-4 shadow-xs">
+    <Card className="min-w-0 border-border bg-card py-4 shadow-xs">
       <CardContent className="space-y-3 px-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">知识点探索率与掌握率对比</h3>
+            <h3 className="text-sm font-semibold text-foreground">知识点探索率与掌握率对比</h3>
             {rows.length > 12 && <p className="text-xs text-muted-foreground">图中展示前 12 个节点，全部节点见下表。</p>}
           </div>
           <div className="flex flex-wrap gap-2">
@@ -94,7 +96,7 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
         </div>
         <ChartContainer config={rateChart} className="h-48 w-full min-w-0 sm:h-56" aria-label="节点探索率与掌握率对比">
           <BarChart data={comparison} margin={{ left: 0, right: 8 }} accessibilityLayer>
-            <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="#e2e8f0" />
+            <CartesianGrid vertical={false} strokeDasharray="3 3" stroke="var(--border)" />
             <XAxis dataKey="title" minTickGap={12} tickFormatter={title => String(title).slice(0, 6)} />
             <YAxis domain={[0, 100]} width={43} tickFormatter={value => value + '%'} />
             <ChartTooltip content={<ChartTooltipContent />} />
@@ -104,7 +106,7 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
         </ChartContainer>
       </CardContent>
     </Card>
-    <Card className="min-w-0 overflow-hidden border-slate-200/80 bg-white py-0 shadow-xs">
+    <Card className="min-w-0 overflow-hidden border-border bg-card py-0 shadow-xs">
       <Table aria-label="班级节点热力图" className="block sm:table">
       <TableHeader className="sr-only sm:not-sr-only sm:table-header-group">
         <TableRow>
@@ -120,7 +122,7 @@ function Heatmap({ rows, generated, withheld, busy, onInspect, onPublish, onOpen
               <div className="font-medium wrap-anywhere">{row.title}</div>
               <div className="mt-1 flex flex-wrap gap-1">
                 <Badge variant="outline">{levelLabels[row.level]}</Badge>
-                {row.content_status === 'partial' && <Badge variant="outline" className="text-amber-800">{row.practice_only ? '仅补测验' : '正文待补'}</Badge>}
+                {row.content_status === 'partial' && <Badge variant="outline" className="text-amber-800 dark:text-amber-300">{row.practice_only ? '仅补测验' : '正文待补'}</Badge>}
                 {row.practice_pending && <Badge variant="secondary">待组题</Badge>}
               </div>
             </TableCell>
@@ -412,7 +414,7 @@ function LessonInspection({ project, node, targetPage, busy, modelConfigured, on
             <p className="text-xs text-muted-foreground wrap-anywhere">{page.id}</p>
             {quality?.weak_pages.includes(page.id) && <Badge variant="outline">薄弱页</Badge>}
           </div>
-          {page.placeholder || page.degraded ? <Badge variant="outline" className="text-amber-800">
+          {page.placeholder || page.degraded ? <Badge variant="outline" className="text-amber-800 dark:text-amber-300">
             {page.placeholder ? '占位页待补' : '简化页待补'}
           </Badge> : <Button size="sm" variant="outline"
             disabled={project.format !== 'custom' || !modelConfigured || Boolean(busy)}
@@ -457,6 +459,7 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
       return
     }
     const controller = new AbortController()
+    setAnalyticsError('')
     void api.projectAnalytics(projectId, controller.signal).then(next => {
       if (controller.signal.aborted) return
       setAnalytics(next)
@@ -523,9 +526,10 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
   const avgMastered = rows.length ? rows.reduce((sum, row) => sum + row.mastered_rate, 0) / rows.length : 0
 
   return <Sheet open={open} onOpenChange={onOpenChange}>
-    <SheetContent aria-describedby={undefined} className="terra-sanctum w-full min-w-0 gap-0 overflow-hidden border-l border-slate-200/80 sm:max-w-4xl">
-      <SheetHeader className="shrink-0 border-b bg-white/90 py-3.5 pr-12 backdrop-blur-sm">
-        <SheetTitle className="flex min-w-0 flex-col items-start gap-1 text-slate-900 sm:flex-row sm:items-center sm:gap-2">
+    <SheetContent aria-describedby={undefined} className="terra-sanctum w-full min-w-0 gap-0 overflow-hidden border-l border-border sm:max-w-4xl">
+      <SheetHeader data-study-surface="" className="terra-sanctum-header shrink-0 border-b py-3.5 pr-12">
+        <StudyBackdrop />
+        <SheetTitle className="flex min-w-0 flex-col items-start gap-1 text-foreground sm:flex-row sm:items-center sm:gap-2">
           <span className="shrink-0 whitespace-nowrap">教师教研工作台</span>
           <Badge variant="outline" className="min-w-0 max-w-full whitespace-normal wrap-anywhere border-indigo-200 bg-indigo-50 text-xs font-normal text-indigo-800">
             {project.title}
@@ -541,9 +545,9 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
             { label: '五维已评分', value: overview && rows.length ? overview.counts.scored + '/' + rows.length : '—',
               sub: overview?.pendingLabel, accent: 'border-l-amber-500' },
           ].map(kpi => (
-            <Card key={kpi.label} className={`min-w-0 gap-1 border-slate-200/80 border-l-4 bg-white px-3 py-2.5 shadow-xs ${kpi.accent}`}>
+            <Card key={kpi.label} className={`min-w-0 gap-1 border-border border-l-4 bg-card px-3 py-2.5 shadow-xs ${kpi.accent}`}>
               <p className="text-xs font-medium text-muted-foreground wrap-anywhere">{kpi.label}</p>
-              <p className="text-xl font-bold tracking-tight text-slate-900 tabular-nums">{analytics ? kpi.value : '—'}</p>
+              <p className="text-xl font-bold tracking-tight text-foreground tabular-nums">{analytics ? kpi.value : '—'}</p>
               <p className="text-[11px] text-muted-foreground">{analytics ? kpi.sub : analyticsError ? '数据不可用' : '加载中…'}</p>
             </Card>
           ))}
@@ -563,14 +567,14 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
         {mutationError && <Alert variant="destructive"><AlertDescription>{mutationError}</AlertDescription></Alert>}
         {notice && <p role="status" className="text-sm">{notice}</p>}
         <Tabs value={tab} onValueChange={value => setTab(value as View)} className="min-w-0">
-          <TabsList className={project.format==='custom'
-            ? 'grid min-h-16 w-full grid-cols-2 gap-y-1 sm:min-h-9 sm:w-fit sm:grid-cols-4'
-            : 'grid h-auto w-full grid-cols-3 sm:w-fit'} aria-label="教师工作台视图">
-            <TabsTrigger value="heatmap" className="min-w-0 text-xs sm:text-sm">班级热力图</TabsTrigger>
-            <TabsTrigger value="signals" className="min-w-0 text-xs sm:text-sm">预警与错因</TabsTrigger>
-            <TabsTrigger value="quality" className="min-w-0 text-xs sm:text-sm">单节质检</TabsTrigger>
-            {project.format==='custom' && <TabsTrigger value="audit" className="min-w-0 text-xs sm:text-sm">知识核对</TabsTrigger>}
-          </TabsList>
+          <div className="min-w-0 overflow-x-auto px-1 py-2">
+            <GlassTabBar value={tab} label="教师工作台视图" className="w-full min-w-fit text-xs sm:w-fit" options={[
+              { value:'heatmap', label:'班级热力图' },
+              { value:'signals', label:'预警与错因' },
+              { value:'quality', label:'单节质检' },
+              ...(project.format==='custom' ? [{ value:'audit', label:'知识核对' }] : []),
+            ]} />
+          </div>
           {tab==='audit' && project.format==='custom' && <TabsContent value="audit" className="min-w-0">
             <KnowledgeAuditPanel project={project}/>
           </TabsContent>}
@@ -585,13 +589,9 @@ export function TeacherWorkbench({ project, open, onOpenChange, modelConfigured,
           </TabsContent>
           <TabsContent value="quality" className="min-w-0 space-y-3">
             {selected ? <>
-              <Select value={selected.id} onValueChange={nodeId => setSelection({ nodeId })}>
-                <SelectTrigger className="w-full min-w-0 sm:max-w-lg" aria-label="选择质检微课"><SelectValue /></SelectTrigger>
-                <SelectContent position="popper" className="max-w-[min(90vw,32rem)]">
-                  {lessons.map(node => <SelectItem key={node.id} className="whitespace-normal wrap-anywhere"
-                    value={node.id}>{node.title}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <GlassPicker label="选择质检微课" value={selected.id} onChange={nodeId => setSelection({ nodeId })}
+                className="w-full min-w-0 sm:max-w-lg"
+                groups={[{items: lessons.map(node => ({value:node.id, label:node.title}))}]} />
               <LessonInspection key={selected.id + ':' + revision} project={project} node={selected}
                 summary={analytics?.node_heatmap.find(row => row.node_id === selected.id)} refresh={refresh}
                 targetPage={selection?.nodeId === selected.id ? selection.pageId : undefined} busy={busy}

@@ -1,4 +1,4 @@
-import { useReadingState } from '@/components/ReadingMemory'
+import { useReadingNumber } from '@/components/ReadingMemory'
 import { useEffect, useMemo, useRef } from 'react'
 import {
   Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow,
@@ -49,7 +49,7 @@ function FlowStepNode({ data }: NodeProps<Node<FlowStepData>>) {
 const flowNodeTypes = { flowStep: FlowStepNode }
 
 function FlowDiagram({ items }: { items: Array<{ title: string; text: string }> }) {
-  const [selected, setSelected] = useReadingState('InteractiveBlocks.selected', 0)
+  const [selected, setSelected] = useReadingNumber('InteractiveBlocks.selected', 0, 0, items.length - 1)
   const safeIndex = Math.min(selected, items.length - 1)
   const containerRef = useRef<HTMLDivElement>(null)
   const { fitView } = useReactFlow()
@@ -136,7 +136,7 @@ function FlowDiagram({ items }: { items: Array<{ title: string; text: string }> 
 }
 
 function CompareDiagram({ items }: { items: Array<{ title: string; text: string }> }) {
-  const [selected, setSelected] = useReadingState('InteractiveBlocks.selected', 0)
+  const [selected, setSelected] = useReadingNumber('InteractiveBlocks.selected', 0, 0, items.length - 1)
   const safeIndex = Math.min(selected, items.length - 1)
 
   return (

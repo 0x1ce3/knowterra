@@ -1,11 +1,12 @@
+import { AskExperiment, StudyButton } from '@/components/StudyGlass'
 import { createContext, Fragment, memo, useContext, useRef } from 'react'
-import { useReadingState } from '../ReadingMemory'
+import { useReadingNumber, useReadingState } from '../ReadingMemory'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
-import { Slider } from '@/components/ui/slider'
+import { LabSlider } from './LabSlider'
 import { inspectEvidence, isInteractionBlock, observeRange, type InteractionBlock, type RangeActivity } from '@/lib/interaction'
 import { guidance, readSession, saveSession, sessionKey, updateAttempt, type InteractionSession } from '@/lib/interaction-guidance'
 import { cn } from '@/lib/utils'
@@ -27,10 +28,19 @@ function Quote({ text, highlight }: { text: string; highlight?: string }) {
   if (!highlight) return text
   return text.split(highlight).map((part, index) => (
     <Fragment key={index}>
-      {index > 0 && <mark className="bg-amber-200 font-medium text-amber-950 dark:bg-amber-800 dark:text-amber-50">{highlight}</mark>}
+      {index > 0 && <mark className="bg-amber-200 font-medium text-amber-950">{highlight}</mark>}
       {part}
     </Fragment>
   ))
+}
+
+function useControls(name: string, lab?: InteractionBlock) {
+  const range = lab?.activity.kind === 'range' ? lab.activity : undefined
+  const center = range ? range.observe === 'increments' ? range.initial + 1 : range.target : 0
+  const [index, seek] = useReadingNumber(name + '.tick', center, 0, (range?.values.length ?? 1) - 1)
+  const [reference, anchor] = useReadingNumber(name + '.anchor', range?.initial ?? 0, 0, (range?.values.length ?? 1) - 1)
+  const [selected, inspect] = useReadingNumber(name + '.inspection', -1, -1, (lab?.sources.length ?? 0) - 1)
+  return { index, seek, reference, anchor, inspection: lab?.sources[selected]?.id, inspect }
 }
 
 function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; storageKey: string | null }) {
@@ -48,17 +58,11 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
   const correct = checkpoint.correct_id === attempt.selected
   const first = attempt.first
   const corrected = correct && first !== undefined && first !== null && first !== checkpoint.correct_id
-  const task = practice ? 'variant' : 'main'
-  const center = activity.kind === 'range' ? activity.observe === 'increments' ? activity.initial + 1 : activity.target : 0
-  const [ticks, setTicks] = useReadingState<Record<string, number>>('ticks', {})
-  const [anchors, setAnchors] = useReadingState<Record<string, number>>('anchors', {})
-  const [inspections, setInspections] = useReadingState<Record<string, string>>('sources', {})
+  const baseControls = useControls('main', original)
+  const extraControls = useControls('variant', original.variant)
+  const { index, seek, reference, anchor, inspection, inspect } = practice ? extraControls : baseControls
   const [expanded, expand] = useReadingState('details', true)
-  const inspection = inspections[task]
-  const index = ticks[task] ?? center
-  const reading = resolved && activity.kind === 'range' ? observeRange(activity, index, anchors[task]) : null
-  const seek = (value: number) => setTicks(previous => ({ ...previous, [task]: value }))
-  const anchor = (value: number) => setAnchors(previous => ({ ...previous, [task]: value }))
+  const reading = resolved && activity.kind === 'range' ? observeRange(activity, index, reference) : null
   const evidence = inspectEvidence(lab, resolved ? inspection ?? undefined : attempt.selected, resolved)
 
   function remember(next: InteractionSession) {
@@ -69,6 +73,15 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
   function act(action: Parameters<typeof updateAttempt>[2]) {
     remember({ ...session, [practice ? 'extra' : 'main']: updateAttempt(lab, attempt, action) })
     question.current?.focus({ preventScroll: true })
+    // Updating a reading can insert the entire derivation above the question.
+    // Keep feedback within reach without moving the world behind the reader.
+    requestAnimationFrame(() => {
+      const target = question.current
+      const reader = target?.closest('[data-lesson-scroll]')
+      if (!target || !reader) return
+      const bounds = reader.getBoundingClientRect(), box = target.getBoundingClientRect()
+      if (box.top < bounds.top || box.bottom > bounds.bottom - 96) reader.scrollTop += box.top - bounds.top - 18
+    })
   }
 
   function switchTask() {
@@ -83,7 +96,7 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
         <Button type="button" size="sm" variant="outline" onClick={switchTask}>回看原题</Button>
       </div>}
       <div className="grid min-w-0 items-start gap-4 @[43rem]/task:grid-cols-[minmax(0,1.06fr)_minmax(0,1fr)] @[43rem]/task:gap-6">
-        <div className="min-w-0 space-y-3" aria-label="实验操作" role="group">
+        <div className="min-w-0 space-y-3 @[43rem]/task:sticky @[43rem]/task:top-4" aria-label="实验操作" role="group">
           <p className="text-[15px] leading-7">{lab.goal}</p>
           <div className="grid min-w-0 gap-3">
             {sources.map((source, index) => (
@@ -104,7 +117,7 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
           {resolved && activity.kind === 'compare' && <div className="flex flex-wrap gap-2">
             {sources.map(source => <Button key={source.id} size="sm" variant="outline"
               aria-pressed={(inspection ?? checkpoint.correct_id) === source.id}
-              onClick={() => setInspections(previous => ({ ...previous, [task]: source.id }))}>核对{answerLabel(source.id)}</Button>)}
+              onClick={() => inspect(sources.indexOf(source))}>核对{answerLabel(source.id)}</Button>)}
           </div>}
           {evidence && 'verb' in evidence && <Card className="gap-2 bg-muted/40 p-3 shadow-none">
             <span className="text-xs text-muted-foreground">{resolved ? '原文中的直接关系' : attempt.selected ? '你的假设 · 待核对' : '只找直接相连的一步'}</span>
@@ -116,7 +129,7 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
             {!resolved && <p>{evidence.note}</p>}
           </Card>}
         </div>
-        <aside aria-label="联动讲解" className="min-w-0 space-y-3 rounded-lg bg-muted/40 p-3 @[43rem]/task:p-4">
+        <aside aria-label="联动讲解" className="study-notes min-w-0 space-y-3 p-3 @[43rem]/task:p-4">
           <div className="flex items-center gap-2 text-xs font-semibold text-primary">
             <span>{!resolved ? attempt.phase === 'predict' ? '先做判断' : '回到依据' : '对照讲解'}</span>
             <Separator className="min-w-0 flex-1" />
@@ -133,10 +146,10 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="h-auto max-w-full whitespace-normal"
-                disabled={(anchors[task] ?? activity.initial) === index}
+                disabled={reference === index}
                 onClick={() => anchor(index)}>以 {reading.current} 为参照</Button>
-              {anchors[task] !== undefined && anchors[task] !== activity.initial && <>
-                <Button size="sm" variant="outline" onClick={() => seek(anchors[task])}>回到参照点</Button>
+              {reference !== activity.initial && <>
+                <Button size="sm" variant="outline" onClick={() => seek(reference)}>回到参照点</Button>
                 <Button size="sm" variant="ghost" onClick={() => anchor(activity.initial)}>恢复原题参照</Button>
               </>}
             </div>
@@ -162,10 +175,10 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
             {attempt.phase === 'predict' ? (
               <div role="group" aria-label="预测选项" className="flex flex-wrap gap-2">
                 {checkpoint.options.map(option => (
-                  <Button key={option.id} type="button" variant="outline" onClick={() => act({ type: 'choose', id: option.id })}
-                    className="h-auto max-w-full min-w-16 whitespace-normal shadow-none">
+                  <StudyButton key={option.id} type="button" variant="outline" onClick={() => act({ type: 'choose', id: option.id })}
+                    className="h-auto min-h-9 max-w-full min-w-16 whitespace-normal px-4 py-2 shadow-none">
                     {option.label}
-                  </Button>
+                  </StudyButton>
                 ))}
                 <Button type="button" variant="secondary" onClick={() => act({ type: 'uncertain' })}>我不确定</Button>
                 <Button type="button" variant="ghost" className="text-muted-foreground" onClick={() => act({ type: 'skip' })}>
@@ -181,16 +194,16 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
                   <p>{guidance(lab, attempt)}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button type="button" size="sm" onClick={() => act({ type: 'retry' })}>再试一次</Button>
-                  {!attempt.clue && <Button type="button" size="sm" variant="outline" onClick={() => act({ type: 'clue' })}>查看线索</Button>}
-                  <Button type="button" size="sm" variant="ghost" onClick={() => act({ type: 'reveal' })}>查看完整解析</Button>
+                  <StudyButton type="button" size="sm" onClick={() => act({ type: 'retry' })}>再试一次</StudyButton>
+                  {!attempt.clue && <StudyButton type="button" size="sm" variant="outline" onClick={() => act({ type: 'clue' })}>查看线索</StudyButton>}
+                  <StudyButton type="button" size="sm" variant="ghost" onClick={() => act({ type: 'reveal' })}>查看完整解析</StudyButton>
                 </div>
               </div>
             ) : (
               <>
                 <div role="status" className="space-y-1">
                   <p className={cn('w-fit font-medium',
-                    correct && 'rounded-md bg-emerald-50 px-2 py-1 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200')}>
+                    correct && 'rounded-md bg-emerald-50 px-2 py-1 text-emerald-900')}>
                     {correct ? (corrected ? '订正正确' : '预测正确') : '核对答案'} · {answerLabel(checkpoint.correct_id)}
                   </p>
                   <p className="whitespace-pre-wrap tabular-nums">{checkpoint.explanation}</p>
@@ -209,6 +222,17 @@ function Prediction({ lab: original, storageKey }: { lab: InteractionBlock; stor
               </>
             )}
           </div>
+          <AskExperiment describe={() => [
+            lab.title, checkpoint.question,
+            attempt.selected && '我选了「' + answerLabel(attempt.selected) + '」',
+            reading && activity.kind === 'range' && [
+              '当前' + activity.input_label, reading.current,
+              activity.output_label, activity.values[index][1], activity.output_unit,
+            ].filter(Boolean).join(' '),
+            reading?.total,
+            evidence && 'label' in evidence && '正在核对「' + evidence.label + '」',
+            reading?.comparison?.calculation,
+          ].filter(Boolean).join('，')} />
         </aside>
       </div>
     </div>
@@ -232,19 +256,19 @@ function RangeExplorer({ activity, index, setIndex }: { activity: RangeActivity;
           <dd className="text-base font-semibold text-primary">{output} {output_unit}</dd>
         </div>
       </dl>
-      <Slider aria-label={input_label} className="h-7" min={0} max={values.length - 1} step={1}
-        value={[index]} onValueChange={([value]) => setIndex(value)} />
+      <LabSlider label={input_label} min={0} max={values.length - 1} step={1} value={index}
+        valueText={`${input_label} ${input} ${input_unit}，${output_label} ${output} ${output_unit}`} onChange={setIndex} />
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="outline" disabled={index === 0}
-          onClick={() => setIndex(index - 1)}>前一格</Button>
-        <Button type="button" size="sm" variant="outline" disabled={index === values.length - 1}
-          onClick={() => setIndex(index + 1)}>后一格</Button>
+        <StudyButton type="button" size="sm" variant="outline" disabled={index === 0}
+          onClick={() => setIndex(index - 1)}>前一格</StudyButton>
+        <StudyButton type="button" size="sm" variant="outline" disabled={index === values.length - 1}
+          onClick={() => setIndex(index + 1)}>后一格</StudyButton>
         {activity.boundaries?.map(i => (
-          <Button type="button" size="sm" key={i} className="max-w-full h-auto whitespace-normal"
-            onClick={() => setIndex(i)}>分界 · {values[i][0]} {input_unit}</Button>
+          <StudyButton type="button" size="sm" key={i} className="max-w-full h-auto whitespace-normal"
+            onClick={() => setIndex(i)}>分界 · {values[i][0]} {input_unit}</StudyButton>
         ))}
-        <Button type="button" size="sm" variant="outline" onClick={() => setIndex(initial)}>回到起点</Button>
-        <Button type="button" size="sm" variant="outline" onClick={() => setIndex(target)}>回到目标</Button>
+        <StudyButton type="button" size="sm" variant="outline" onClick={() => setIndex(initial)}>回到起点</StudyButton>
+        <StudyButton type="button" size="sm" variant="outline" onClick={() => setIndex(target)}>回到目标</StudyButton>
       </div>
     </div>
   )

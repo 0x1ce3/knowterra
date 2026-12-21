@@ -5,13 +5,15 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import type { KnowledgeNode, Project } from '@/lib/api'
-import { matchRoute, type courseIndex, type routeSteps } from '@/lib/study-route'
+import { routeSearch, type CourseDirectory, type courseIndex, type routeSteps } from '@/lib/study-route'
 
 type Props = {
+  course: CourseDirectory
   index: ReturnType<typeof courseIndex>
   route: ReturnType<typeof routeSteps>
-  entries: Map<string, {node: KnowledgeNode}>
+  entries: Map<string, {node: KnowledgeNode; region: Project['regions'][number]}>
   project: Project
+  lightTrigger?: boolean
   weakCounts: Map<string,number>
   goTo: (id:string)=>boolean
 }
@@ -41,7 +43,7 @@ function TrailChart(){
 }
 
 // Keep typing and list filtering local so no WebGL scene is rebuilt while searching.
-export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
+export function Journey({course,index,route,entries,project,weakCounts,goTo,lightTrigger}:Props){
   const [open,setOpen]=useState(false)
   const [query,setQuery]=useState('')
   const [error,setError]=useState(false)
@@ -49,8 +51,8 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
   const next=pending[0]
   const [offset,setOffset]=useState(0)
   const matches=useMemo(()=>open ? order.flatMap((id,i)=>
-    !query || matchRoute(index.paths.get(id)!,entries.get(id)!.node.title,query) ? [{id,number:i+1}] : []
-  ) : [],[open,order,index,entries,query])
+    !query || routeSearch(course,id,query) ? [{id,number:i+1}] : []
+  ) : [],[open,order,course,query])
   const start=offset<matches.length ? offset : 0
   function jump(id:string){
     if(!goTo(id)){setError(true);return}
@@ -64,7 +66,8 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
   }}>
     <DialogTrigger asChild>
       <Button variant="ghost" size="sm" aria-label="学习路径与跨层传送"
-        className="h-7 gap-1 rounded-lg bg-sky-300/10 px-2 text-xs text-sky-100 hover:bg-sky-300/20">
+        className={lightTrigger ? 'h-7 gap-1 rounded-full px-2 text-xs text-inherit' :
+          'h-7 gap-1 rounded-lg bg-sky-300/10 px-2 text-xs text-sky-100 hover:bg-sky-300/20'}>
         <Route className="size-3.5" />路径
       </Button>
     </DialogTrigger>
@@ -86,14 +89,14 @@ export function Journey({index,route,entries,project,weakCounts,goTo}:Props){
       <div key={query+start} className="min-h-0 px-3 pb-3 overflow-y-auto overscroll-contain" aria-label="传送目的地">
         {!matches.length && <p role="status" className="p-4 text-sm text-sky-200/70">未找到匹配的知识点</p>}
         {matches.slice(start,start+pageSize).map(({id,number})=>{
-          const path=index.paths.get(id)!
+          const path=index.owners.get(id)
           const title=entries.get(id)!.node.title
-          const trail=path.map(m=>m.title).join(' › ')
+          const trail=path?.map(m=>m.title).join(' › ') ?? entries.get(id)!.region.title
           const state=project.progress[id]
           const weak=weakCounts.get(id)??0
           const prior=Array.from(prerequisites.get(id)??[],key=>entries.get(key)!.node.title)
           const done=state?.mastered||state?.explored
-          return <Button key={id} variant="ghost" aria-label={'传送至 '+trail+' › '+title}
+          return <Button key={id} variant="ghost" data-journey-node={id} aria-label={'传送至 '+trail+' › '+title}
             className="group relative flex h-auto overflow-hidden min-h-16 w-full justify-start gap-3 rounded-xl border border-transparent px-2 py-4 sm:px-3 text-left whitespace-normal hover:border-sky-200/20 hover:bg-sky-200/10 aria-[current=step]:border-amber-300/35 aria-[current=step]:bg-linear-to-r aria-[current=step]:from-amber-300/12 aria-[current=step]:to-amber-300/3"
             aria-current={id===next ? 'step' : undefined} onClick={()=>jump(id)}>
             <span className="relative grid w-9 shrink-0 place-items-center">

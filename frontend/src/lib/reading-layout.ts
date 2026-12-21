@@ -80,7 +80,7 @@ export function sharedExample(page: LessonPage, pages: LessonPage[]) {
     .flatMap(p => p.blocks.filter((b): b is Binary => b.type === 'binary-traversal' && b.mode === 'orders'))
   if (examples.length !== 1) return
   const { root, children } = examples[0]
-  const pair = children[root]
+  const pair = children?.[root]
   if (!Array.isArray(pair) || !pair[0] || !pair[1]) return
   // Mere co-occurrence can also describe a different tree, or reversed children.
   const text = page.introduction.replace(/\s+/g, '').replace(/根节点/g, '根结点')

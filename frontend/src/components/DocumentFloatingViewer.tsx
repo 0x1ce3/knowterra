@@ -1,7 +1,8 @@
+import { StudyBackdrop, StudyButton } from '@/components/StudyGlass'
 import { LoaderCircle, Maximize2, MessageSquare, Minimize2, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type CSSProperties } from 'react'
 import { assignAtlasBiomes, atlasBiomes } from '@/lib/atlas-biomes'
-import { courseIndex } from '@/lib/study-route'
+import { isTeachingTarget } from '@/lib/study-route'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -27,17 +28,19 @@ function skipUnfold(view:HTMLElement){
 interface DocumentFloatingViewerProps {
   project: Project
   region: Region
+  owner?: string
   regionIndex: number
   node: KnowledgeNode
   canCloseOnEscape?: boolean
   fallbackFocus?: RefObject<HTMLButtonElement | null>
   tutorVisible?: boolean
   onClose: () => void
-  onAskNode: (node: KnowledgeNode, draft?: string, page?: ReadingPageContext | null) => void
+  onAskNode: (node: KnowledgeNode, draft?: string, page?: ReadingPageContext | null, independent?: boolean) => void
   initialPageId?: string | null
+  returnIndex?: number
   onReadingPageChange?: (page: ReadingPageContext | null) => void
   modelConfigured: boolean
-  onLessonCreated: (next: Project, nodeId: string) => void
+  onLessonCreated: (next: Project, nodeId: string, requested: KnowledgeNode) => void
   onRelated: (nodeId: string) => void
   onSource: (materialId: string, page: number) => void
   onProgress: (projectId: string, nodeId: string, progress: NodeProgress) => void
@@ -51,6 +54,7 @@ function NodeDocumentViewer({
   project,
   region,
   regionIndex,
+  owner,
   node,
   canCloseOnEscape = true,
   fallbackFocus,
@@ -58,6 +62,7 @@ function NodeDocumentViewer({
   onClose,
   onAskNode,
   initialPageId,
+  returnIndex,
   onReadingPageChange,
   modelConfigured,
   onLessonCreated,
@@ -66,6 +71,8 @@ function NodeDocumentViewer({
   onProgress,
 }: DocumentFloatingViewerProps) {
   const currentPage = useRef<ReadingPageContext | null>(null)
+  const acceptExperiment = useCallback((next: Project, id: string) =>
+    onLessonCreated(next, id, node), [node, onLessonCreated])
   const closeButton = useRef<HTMLButtonElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -98,7 +105,8 @@ function NodeDocumentViewer({
   const [reconnecting, setReconnecting] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
-  const shouldPrepare = modelConfigured && (node.lesson ? regenerating
+  const teachable = isTeachingTarget(node)
+  const shouldPrepare = teachable && modelConfigured && (node.lesson ? regenerating
     : requested || (project.format === 'custom' && node.blocks.length === 0))
   const preparing = shouldPrepare && job.state !== 'failed'
   const previewPages = job.state === 'running' ? job.preview_pages ?? [] : []
@@ -162,7 +170,7 @@ function NodeDocumentViewer({
           }
           setJob(next)
           setRegenerating(false)
-          onLessonCreated(next.project, node.id)
+          onLessonCreated(next.project, node.id, node)
           return
         }
         if (next.state === 'idle') {
@@ -225,11 +233,10 @@ function NodeDocumentViewer({
   const bookmark = useMemo(()=>{
     const root=project.exploration_map
     if(!root)return undefined
-    const owner=courseIndex(root,project.regions.flatMap(r=>r.nodes)).paths.get(node.id)?.[1]
     const keys=assignAtlasBiomes(project.id,root.children.map(m=>m.id))
-    const colors=atlasBiomes[owner && keys.get(owner.id) || 'astral']
+    const colors=atlasBiomes[owner && keys.get(owner) || 'astral']
     return 'color-mix(in srgb, '+colors.glow+' 72%, '+colors.fog+')'
-  },[project.id,project.exploration_map,project.regions,node.id])
+  },[project.id,project.exploration_map,owner])
   const generationLabel = reconnecting ? '本地服务暂时断开，正在恢复连接。'
     : job.retrying ? '模型服务暂时繁忙，本节会自动重试。'
     : job.state === 'queued' ? '本节已优先排队。'
@@ -244,6 +251,7 @@ function NodeDocumentViewer({
       ref={backdrop}
       className="absolute inset-0 z-20 flex items-center justify-center terra-sanctum-backdrop p-3 sm:p-6"
       role="dialog"
+      data-reading-node={node.id}
       data-tutor-open={tutorVisible || undefined}
       data-fullscreen={fullscreen || undefined}
       aria-label={node.title}
@@ -257,7 +265,8 @@ function NodeDocumentViewer({
         className={`terra-sanctum @container/reader flex max-h-full w-full flex-col gap-0 overflow-hidden py-0 ${hasContent ? 'h-full max-h-[62rem]' : ''}`}
         style={{ maxWidth: fullscreen ? undefined : hasContent ? '94rem' : '48rem', '--bookmark':bookmark } as CSSProperties}
       >
-        <div className="terra-sanctum-header flex shrink-0 flex-wrap items-center justify-between gap-1 border-b px-2 py-2 @lg/reader:px-5">
+        <div data-study-surface="" className="terra-sanctum-header flex shrink-0 flex-wrap items-center justify-between gap-1 border-b px-2 py-2 @lg/reader:px-5">
+          <StudyBackdrop />
           <div ref={setTabBar} className="min-w-0 empty:hidden" />
           {!hasContent && <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted-foreground">
             <span className="truncate">{region.title}</span>
@@ -265,10 +274,10 @@ function NodeDocumentViewer({
             <span className="truncate font-medium text-foreground">{node.title}</span>
           </div>}
           <div className="ml-auto flex shrink-0 items-center gap-0.5 @lg/reader:gap-2">
-            {!node.lesson && modelConfigured && !shouldPrepare && (
-              <Button type="button" size="sm" onClick={() => setRequested(true)}>生成微课</Button>
+            {teachable && !node.lesson && modelConfigured && !shouldPrepare && (
+              <StudyButton clear type="button" size="sm" onClick={() => setRequested(true)}>生成微课</StudyButton>
             )}
-            <Button
+            <StudyButton clear
               type="button"
               variant="outline"
               size="sm"
@@ -277,15 +286,15 @@ function NodeDocumentViewer({
               onClick={() => onAskNode(node, undefined, currentPage.current)}
             >
               <MessageSquare className="size-3.5" />
-              <span className="hidden @lg/reader:inline">关联到问答</span>
-            </Button>
-            <Button type="button" variant="ghost" size="icon-sm" aria-pressed={fullscreen}
+              <span className="hidden @lg/reader:inline">AI 助教</span>
+            </StudyButton>
+            <StudyButton clear type="button" variant="ghost" size="icon-sm" aria-pressed={fullscreen}
               aria-label={fullscreen ? '退出全屏阅读' : '全屏阅读'}
               title={fullscreen ? '退出全屏阅读' : '全屏阅读'}
               onClick={() => setFullscreen(open => !open)}>
               {fullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
-            </Button>
-            <Button
+            </StudyButton>
+            <StudyButton clear
               type="button"
               variant="ghost"
               size="icon-sm"
@@ -294,7 +303,7 @@ function NodeDocumentViewer({
               onClick={onClose}
             >
               <X className="size-4" />
-            </Button>
+            </StudyButton>
           </div>
         </div>
 
@@ -324,17 +333,19 @@ function NodeDocumentViewer({
               </div>
             ))}
             {lesson ? (
-              <LessonReader key={initialPageId ?? undefined} tabBar={tabBar} initialPageId={initialPageId} onReadingPageChange={handleReadingPage} project={project} node={node} lesson={lesson} preview={preview}
+              <LessonReader returnIndex={returnIndex} tabBar={tabBar} initialPageId={initialPageId} onReadingPageChange={handleReadingPage} project={project} node={node} lesson={lesson} preview={preview}
                 modelConfigured={modelConfigured}
                 onProgress={onProgress} onSource={onSource} onRelated={onRelated} onClose={onClose}
-                onExperimentReady={onLessonCreated} onRetry={modelConfigured ? retryLesson : undefined}
+                onExperimentReady={acceptExperiment} onRetry={modelConfigured ? retryLesson : undefined}
                 retryDisabled={preparing || job.state === 'failed'}
-                onAsk={modelConfigured ? (question, page) => onAskNode(node, question, page) : undefined} />
+                onAsk={modelConfigured ? (question, page, independent) => onAskNode(node, question, page, independent) : undefined} />
             ) : node.blocks.length === 0 || shouldPrepare ? (
               <section className="min-w-0 space-y-4 wrap-anywhere" aria-label="微课准备状态">
                 <h2 className="text-2xl font-bold">{node.title}</h2>
                 <p className="text-sm leading-relaxed text-muted-foreground">{node.summary}</p>
-                {!shouldPrepare && <p className="text-sm text-muted-foreground">配置模型后即可生成这一节的微课。</p>}
+                {!shouldPrepare && <p className="text-sm text-muted-foreground">{teachable
+                  ? '配置模型后即可生成这一节的微课。'
+                  : node.teaching_reason || '此处为课程导览，可在目录中选择知识点。'}</p>}
                 <div className="flex flex-wrap gap-2" aria-label="课件依据">
                   {node.source_refs.map(source => (
                     <Button key={`${source.material_id}:${source.page}`} type="button" size="sm" variant="outline" className="h-auto max-w-full whitespace-normal text-start"

@@ -1,10 +1,12 @@
 import { ClassroomGate, AccountButton } from '@/components/ClassroomGate'
 import { canConfigure, identity, projectPreference } from '@/lib/identity'
-import { courseIndex } from '@/lib/study-route'
+import { isTeachingTarget, readingTargets, routeSteps } from '@/lib/study-route'
+import { courseWorld } from '@/lib/course-world'
+import { mergeCompletedLesson, mergeDeliveries } from '@/lib/lesson-sync'
 import {
-  AlertCircle, Backpack, ClipboardList, LoaderCircle, MessageSquare, Moon, Settings2, Sun,
+  AlertCircle, Backpack, ClipboardList, LoaderCircle, Map as MapIcon, MessageSquare, Moon, Mountain, Settings2, Sun,
 } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -33,21 +35,19 @@ import {
 import { ExplorationAtlas } from './components/ExplorationAtlas'
 import { OverviewAtlas } from './components/OverviewAtlas'
 import { ThemeProvider, useTheme } from './components/ThemeProvider'
-import { TeacherWorkbench } from './components/TeacherWorkbench'
-import { Tutor } from './components/Tutor'
+const TeacherWorkbench = lazy(() => import('./components/TeacherWorkbench').then(m => ({default:m.TeacherWorkbench})))
+const Tutor = lazy(() => import('./components/Tutor').then(m => ({default:m.Tutor})))
 
 type Overlay = 'create' | 'settings' | 'source' | 'material' | null
 
-function learningNodes(project:Project) {
-  const nodes=project.regions.flatMap(region=>region.nodes)
-  if(!project.exploration_map)return nodes
-  const index=courseIndex(project.exploration_map,nodes)
-  const targets=new Set([...index.ids,...index.unassigned])
-  return nodes.filter(n=>targets.has(n.id))
+const CourseLandscape = lazy(() => import('./components/CourseLandscape'))
+
+function attemptCount(project: Project) {
+  return Object.values(project.progress).reduce((n, state) => n + (state?.attempts ?? 0), 0)
 }
 
 function summaryOf(project: Project): ProjectSummary {
-  const allNodes = learningNodes(project)
+  const allNodes = readingTargets(project.regions)
   const exploredCount = allNodes.filter(node => project.progress[node.id]?.explored || project.progress[node.id]?.mastered).length
   return {
     id: project.id,
@@ -81,6 +81,25 @@ function ThemeToggleButton() {
 }
 
 function KnowTerraShell() {
+  const [landscape, setLandscape] = useState(() => {
+    const atlas = new URLSearchParams(location.search).get('atlas')
+    if (atlas === 'classic' || atlas === 'landscape') return atlas === 'landscape'
+    return localStorage.getItem(projectPreference() + ':atlas') !== 'classic'
+  })
+  useEffect(() => {
+    // Start the optional shader while the course is still being fetched.
+    if (landscape) void import('../prototypes/V4.7-实验交互/src/components/liquid-glass/engine')
+      .then(m => m.warmGlassEngine())
+      .catch(error => console.warn('玻璃预热失败，保留标准控件', error))
+  }, [landscape])
+  function switchAtlas() {
+    const next = landscape ? 'classic' : 'landscape'
+    setLandscape(!landscape)
+    localStorage.setItem(projectPreference() + ':atlas', next)
+    const url = new URL(location.href)
+    url.searchParams.set('atlas', next)
+    history.replaceState(history.state, '', url)
+  }
   const [list, setList] = useState<ProjectSummary[]>([])
   const [project, setProject] = useState<Project | null>(null)
   const [service, setService] = useState<ServiceStatus | null>(null)
@@ -90,6 +109,7 @@ function KnowTerraShell() {
   const [initialPageId, setInitialPageId] = useState<string | null>(null)
   const [readingPage, setReadingPage] = useState<ReadingPageContext | null>(null)
   const [deleting, setDeleting] = useState<string>()
+  const [teacherMounted, setTeacherMounted] = useState(false)
   const [teacherOpen, setTeacherOpen] = useState(false)
   const [tutorDraft, setTutorDraft] = useState<{ text: string } | null>(null)
   const [tutorPage, setTutorPage] = useState<{ page: ReadingPageContext | null; followReading: boolean } | null>(null)
@@ -115,15 +135,22 @@ function KnowTerraShell() {
   } | null>(null)
 
   const latestProject = useRef(0)
+  // A quiz changes cumulative errors independently of the lesson draft.
+  // Keep the refresh above both map views and never replay a project snapshot.
+  const [lastErrors, setLastErrors] = useState<Map<string, number>>()
+  const seenAttempts = useRef(0)
   const sourceRequest = useRef(0)
   const materialRequest = useRef(0)
 
   function showProject(next: Project) {
     setFollowNode(undefined)
+    setLastErrors(undefined)
+    seenAttempts.current = attemptCount(next)
     setProject(next)
     setOpenNodeId(null)
     setInitialPageId(null)
     setTeacherOpen(false)
+    setTeacherMounted(false)
     setTutorPage(null)
     setTutorNodeId(null)
     setTutorDraft(null)
@@ -136,8 +163,7 @@ function KnowTerraShell() {
     }
   }
 
-  async function loadProject(id: string) {
-    const request = ++latestProject.current
+  async function loadProject(id: string, request = ++latestProject.current) {
     setLoadingProject(true)
     setError('')
     try {
@@ -151,10 +177,12 @@ function KnowTerraShell() {
   }
 
   async function boot() {
+    const request = ++latestProject.current
     setLoadingProject(true)
     setError('')
     try {
       const [status, projects] = await Promise.all([api.status(), api.projects()])
+      if (request !== latestProject.current) return
       setService(status)
       setList(projects)
       const last = localStorage.getItem(projectPreference()) ?? (identity().mode === 'local' ? localStorage.getItem('knowterra-world') : null)
@@ -162,9 +190,10 @@ function KnowTerraShell() {
       const exists = (id?: string | null) => projects.find(item => item.id === id)?.id
       const initial = exists(requested) ?? exists(last) ?? exists(status.atlas_example_id) ?? exists(status.example_id) ?? projects[0]?.id
       if (!initial) throw new Error('此账号尚未分配课程。')
-      await loadProject(initial)
-      if (requested && requested !== initial) setError('链接中的课程不存在，已打开可用课程。')
+      await loadProject(initial, request)
+      if (latestProject.current === request && requested && requested !== initial) setError('链接中的课程不存在，已打开可用课程。')
     } catch (cause) {
+      if (request !== latestProject.current) return
       setError(errorText(cause))
       setLoadingProject(false)
     }
@@ -213,7 +242,8 @@ function KnowTerraShell() {
   const openNodeCard = useCallback((next: KnowledgeNode, _area: Region, pageId: string | null = null) => {
     setInitialPageId(pageId)
     setOpenNodeId(next.id)
-    if (project && !project.progress[next.id]) {
+    if (isTeachingTarget(next)) setFollowNode(next.id)
+    if (project && isTeachingTarget(next) && !project.progress[next.id]) {
       const id = project.id
       void api.progress(id, next.id, 'open')
         .then(result => updateProgress(id, next.id, result.progress))
@@ -266,8 +296,9 @@ function KnowTerraShell() {
     }
   }, [])
 
-  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string, page?: ReadingPageContext | null) => {
-    setTutorNodeId(target.id)
+  const handleAskNode = useCallback((target: KnowledgeNode, draft?: string, page?: ReadingPageContext | null, independent = false) => {
+    // An independent example is not evidence from the open course page.
+    setTutorNodeId(independent ? null : target.id)
     setTutorPage({ page: page ?? null, followReading: !draft })
     if (draft) setTutorDraft({ text: draft })
     changeTutorOpen(true)
@@ -302,15 +333,53 @@ function KnowTerraShell() {
   }
 
   const prefetchProjectId = project?.format === 'custom' && service?.model_configured ? project.id : null
+  // One owner for both renderers, reader and route. Progress refreshes
+  // the journey without rebuilding the map or the foreground job.
+  const course = useMemo(() => project && courseWorld(project), [
+    project?.id, project?.created_at, project?.regions, project?.exploration_map,
+    project?.atlas_world, project?.edges, project?.study_route,
+  ])
+  const route = useMemo(() => project && course && routeSteps(course.index, project.edges,
+    project.progress, project.study_route, course.destinations), [course, project?.progress])
+  const targets = course?.targets ?? []
+  const delivery = useMemo(() => {
+    let ready=0, available=0
+    for (const {lesson,blocks} of targets) {
+      if (!lesson && !blocks.length || lesson?.status === 'failed') continue
+      available++
+      if (lesson?.status !== 'partial' && !lesson?.publication_issue) ready++
+    }
+    return {ready,available}
+  },[targets])
+  const live = useRef({project,delivery,openNodeId})
+  live.current = {project,delivery,openNodeId}
   useEffect(() => {
     if (!prefetchProjectId) return
     const projectId = prefetchProjectId
     const controller = new AbortController()
+    let synced = live.current.delivery
+    let deferredId: string | null = null
     let timer: number
     async function update() {
       try {
         const counts = await api.lessonPrefetchStatus(projectId, controller.signal)
-        if (!controller.signal.aborted) setPrefetch({ projectId, counts })
+        if (controller.signal.aborted) return
+        setPrefetch({ projectId, counts })
+        const delivered = counts.ready + counts.partial
+        const {project:requested,delivery:cached} = live.current
+        // An actively repaired chapter can improve the ready count alone.
+        if (requested?.id === projectId && (delivered > Math.max(cached.available,synced.available) ||
+            counts.ready > Math.max(cached.ready,synced.ready) || (deferredId && deferredId !== live.current.openNodeId))) {
+          const fresh = await api.project(projectId, controller.signal)
+          if (controller.signal.aborted) return
+          const active = live.current.openNodeId
+          setProject(current => current ? mergeDeliveries(current, fresh, requested, active) : null)
+          // If reading a draft, give it a chance to update after close.
+          const reading = active && requested.regions.flatMap(r=>r.nodes).find(n=>n.id===active)?.lesson
+          deferredId = reading && reading.status !== 'ready' &&
+            fresh.regions.some(r => r.nodes.some(n => n.id === active && n.lesson?.status === 'ready')) ? active : null
+          synced = { ready: counts.ready, available: delivered }
+        }
       } catch {
         // Keep polling when the local server is temporarily unavailable.
       }
@@ -326,15 +395,8 @@ function KnowTerraShell() {
   }, [prefetchProjectId])
   const generation = prefetch?.projectId === prefetchProjectId ? prefetch?.counts : undefined
 
-  const mergeLesson = useCallback((next: Project, nodeId: string) => {
-    const generated = next.regions.flatMap(region => region.nodes).find(node => node.id === nodeId)
-    if (!generated?.lesson) return
-    setProject(current => current?.id === next.id ? {
-      ...current,
-      regions: current.regions.map(region => ({
-        ...region, nodes: region.nodes.map(node => node.id === nodeId ? generated : node),
-      })),
-    } : current)
+  const mergeLesson = useCallback((next: Project, nodeId: string, requested?: KnowledgeNode) => {
+    setProject(current => current ? mergeCompletedLesson(current, next, nodeId, requested) : current)
   }, [])
 
   const mergePublication = useCallback((projectId: string, published: PublishLessonResponse) => {
@@ -350,18 +412,24 @@ function KnowTerraShell() {
     } : current)
   }, [])
 
-  const targets = useMemo(() => project ? learningNodes(project) : [], [project])
-  const openEntry = useMemo(() => {
-    if (!project || !openNodeId) return null
-    for (let regionIndex = 0; regionIndex < project.regions.length; regionIndex++) {
-      const region = project.regions[regionIndex]
-      const node = region.nodes.find(item => item.id === openNodeId)
-      if (node) return { region, regionIndex, node }
-    }
-    return null
-  }, [project, openNodeId])
+  const openEntry = openNodeId ? course?.entries.get(openNodeId) : undefined
 
-  if (!project) {
+  const weakCounts = useMemo(() => new Map(targets.map(node =>
+    [node.id, lastErrors?.get(node.id) ?? node.weak_count ?? 0] as const)), [targets, lastErrors])
+  const attempts = project ? attemptCount(project) : 0
+  useEffect(() => {
+    if (!project || openEntry || attempts === seenAttempts.current) return
+    const controller = new AbortController()
+    const { id, created_at } = project
+    void api.project(id, controller.signal).then(fresh => {
+      if (controller.signal.aborted || fresh.id !== id || fresh.created_at !== created_at) return
+      seenAttempts.current = attempts
+      setLastErrors(new Map(fresh.regions.flatMap(r => r.nodes.map(n => [n.id, n.weak_count ?? 0] as const))))
+    }).catch(() => { /* Keep the last verified count until a later refresh. */ })
+    return () => controller.abort()
+  }, [project?.id, project?.created_at, attempts, landscape, !!openEntry])
+
+  if (!project || !course || !route) {
     return (
       <main className="flex min-h-dvh flex-col items-center justify-center gap-4 p-6">
         {loadingProject ? (
@@ -391,10 +459,18 @@ function KnowTerraShell() {
 
   const mainWorkspace = (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {project.exploration_map ? (
+      {landscape ? (
+        <Suspense fallback={<LoaderCircle role="status" aria-label="载入大陆" className="m-auto animate-spin" />}>
+          <CourseLandscape key={project.id} project={project} course={course} route={route} weakCounts={weakCounts}
+            initialNodeId={followNode} onLocate={setFollowNode}
+            activeNodeId={openNodeId} onOpenNode={openNodeCard}
+            onSource={openSource} paused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)} />
+        </Suspense>
+      ) : project.exploration_map ? (
         <ExplorationAtlas
           key={project.id}
-          root={project.exploration_map}
+          root={project.exploration_map} course={course} route={route} weakCounts={weakCounts}
+          onLocate={setFollowNode}
           atlasVersion={service?.atlas_version}
           feedbackPaused={Boolean(openEntry || overlay || bagOpen || tutorOpen || teacherOpen)}
           project={project}
@@ -402,12 +478,14 @@ function KnowTerraShell() {
           followNode={followNode}
         />
       ) : (
-        <OverviewAtlas project={project} activeNodeId={openNodeId} onOpenNode={openNodeCard} />
+        <OverviewAtlas project={project} activeNodeId={openNodeId ?? followNode ?? null} onOpenNode={openNodeCard} />
       )}
       {openEntry && (
         <DocumentFloatingViewer
-          key={openEntry.node.id + '/' + returnIndex}
+          key={openEntry.node.id}
+          returnIndex={returnIndex}
           project={project}
+          owner={course.index.owners.get(openEntry.node.id)?.[1]?.id}
           region={openEntry.region}
           regionIndex={openEntry.regionIndex}
           node={openEntry.node}
@@ -421,12 +499,8 @@ function KnowTerraShell() {
           modelConfigured={Boolean(service?.model_configured)}
           onLessonCreated={mergeLesson}
           onRelated={id => {
-            const region = project.regions.find(item => item.nodes.some(node => node.id === id))
-            const next = region?.nodes.find(node => node.id === id)
-            if (region && next) {
-              setFollowNode(next.id)
-              openNodeCard(next, region)
-            }
+            const entry = course.entries.get(id)
+            if (entry) openNodeCard(entry.node, entry.region)
           }}
           onSource={(materialId, number) => void openSource(materialId, number)}
           onProgress={updateProgress}
@@ -440,7 +514,7 @@ function KnowTerraShell() {
       if (open) bagOpeningDestination.current = false
       setBagOpen(open)
     }}>
-      <SheetContent side="left" className="terra-utility-panel dark w-[min(90vw,22rem)] max-w-none gap-0 p-0 sm:max-w-none"
+      <SheetContent side="left" className="terra-utility-panel terra-sanctum w-[min(90vw,22rem)] max-w-none gap-0 p-0 sm:max-w-none"
         showCloseButton={false} aria-describedby={undefined}
         onCloseAutoFocus={event => {
           if (bagOpeningDestination.current) event.preventDefault()
@@ -468,7 +542,7 @@ function KnowTerraShell() {
       </SheetContent>
 
       <main className="flex h-dvh min-w-0 flex-col overflow-hidden bg-background">
-        <header className="terra-world-header dark flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 text-foreground sm:px-4">
+        <header className="terra-world-header flex h-14 shrink-0 items-center justify-between gap-3 border-b px-3 text-foreground sm:px-4">
           <div className="flex min-w-0 items-center gap-2">
             <SheetTrigger asChild>
               <Button ref={bagTrigger} variant="ghost" size="icon-sm" className="terra-bag-trigger -ml-1"
@@ -506,12 +580,17 @@ function KnowTerraShell() {
             </Breadcrumb>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-3">
+            <Button variant="ghost" size="sm" className="px-2" onClick={switchAtlas}
+              aria-label={landscape ? '切换到原地图' : '切换到连续大陆'}>
+              {landscape ? <MapIcon /> : <Mountain />}
+              <span className="hidden lg:inline">{landscape ? '原地图' : '连续大陆'}</span>
+            </Button>
             <Tooltip>
               <TooltipTrigger asChild>
                 <div className="flex items-center gap-2 rounded-md border bg-muted/30 px-2.5 py-1.5">
                   <span className="hidden text-xs text-muted-foreground sm:inline">进度</span>
-                  <Progress value={progressPercent} aria-label="学习进度" className="h-1.5 w-10 sm:w-24" />
+                  <Progress value={progressPercent} aria-label="学习进度" className="hidden h-1.5 w-10 sm:block sm:w-24" />
                   <span className="text-xs font-medium tabular-nums">
                     {exploredCount}/{allNodes.length}
                   </span>
@@ -530,8 +609,9 @@ function KnowTerraShell() {
             {generation && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <span className="text-xs text-muted-foreground tabular-nums" role="status">
-                    微课 {generation.ready}/{project.regions.reduce((n,r)=>n+r.nodes.length,0)}
+                  <span className="hidden text-xs text-muted-foreground tabular-nums sm:inline" role="status">
+                    微课 {generation.ready}/{allNodes.length}
+                    {generation.partial > 0 && <span className="hidden md:inline"> · {generation.partial} 节待补全</span>}
                     {generation.running > 0 && <span className="hidden sm:inline"> · {generation.running} 节生成中</span>}
                     {generation.failed > 0 && <span className="hidden sm:inline"> · {generation.failed} 节失败</span>}
                   </span>
@@ -556,7 +636,7 @@ function KnowTerraShell() {
               </Tooltip>}
 
               {identity().role !== 'student' && <Button variant="outline" size="sm" aria-label="教师工作台" title="教师工作台"
-                className="px-2 sm:px-3" onClick={() => setTeacherOpen(true)}>
+                className="px-2 sm:px-3" onClick={() => { setTeacherMounted(true); setTeacherOpen(true) }}>
                 <ClipboardList aria-hidden="true" />
                 <span className="hidden sm:inline">教师工作台</span>
               </Button>}
@@ -598,9 +678,10 @@ function KnowTerraShell() {
                 </Button>
               </CollapsibleTrigger>
             </div>
-            <CollapsibleContent forceMount ref={tutorPanel} tabIndex={-1}
+            <CollapsibleContent forceMount ref={tutorPanel} data-reading={!!openEntry || undefined} tabIndex={-1}
               className="terra-sanctum terra-tutor-panel data-[state=closed]:hidden">
               {tutorMounted && (
+                <Suspense fallback={<Button variant="ghost" className="m-3" onClick={() => changeTutorOpen(false)}>载入助教中 · 关闭</Button>}>
                 <Tutor
                   key={project.id}
                   project={project}
@@ -608,8 +689,7 @@ function KnowTerraShell() {
                   draftRequest={tutorDraft}
                   following={Boolean(tutorPage?.followReading && openNodeId === tutorNodeId && openEntry)}
                   onReturn={(id, pageId) => {
-                    const region = project.regions.find(item => item.nodes.some(node => node.id === id))
-                    const node = region?.nodes.find(item => item.id === id)
+                    const { node, region } = course.entries.get(id) ?? {}
                     if (!region || !node?.lesson?.pages.some(page => page.id === pageId)) {
                       setError('这页讲解已更新')
                       return
@@ -620,30 +700,32 @@ function KnowTerraShell() {
                   }}
                   selectedPage={tutorPage?.followReading && openNodeId === tutorNodeId && openEntry
                     ? readingPage : tutorPage?.page}
-                  onSelectNodeId={nodeId => {
+                  onSelectNodeId={(nodeId, page) => {
                     setTutorNodeId(nodeId)
-                    setTutorPage(null)
+                    setTutorPage(page ? { page, followReading: false } : null)
                   }}
                   canChat={Boolean(service?.model_configured)}
                   onConfig={() => setOverlay('settings')}
                   onSource={(materialId, number) => void openSource(materialId, number)}
                   onClose={() => changeTutorOpen(false)}
                 />
+                </Suspense>
               )}
             </CollapsibleContent>
           </Collapsible>
         </div>
       </main>
 
-      {identity().role !== 'student' && <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
+      {teacherMounted && identity().role !== 'student' && <Suspense fallback={teacherOpen &&
+        <Button className="fixed right-4 top-16 z-50" variant="outline" onClick={() => setTeacherOpen(false)}>载入教师工作台中 · 关闭</Button>}>
+        <TeacherWorkbench key={project.id} project={project} open={teacherOpen} onOpenChange={setTeacherOpen}
         modelConfigured={Boolean(service?.model_configured)} onLessonUpdated={mergeLesson} onPublished={mergePublication}
         onOpenLesson={(nodeId, pageId) => {
-          const region = project.regions.find(item => item.nodes.some(node => node.id === nodeId))
-          const node = region?.nodes.find(item => item.id === nodeId)
+          const { node, region } = course.entries.get(nodeId) ?? {}
           if (!region || !node?.lesson) return
           setTeacherOpen(false)
           openNodeCard(node, region, pageId)
-        }} />}
+        }} /></Suspense>}
 
       <Dialog open={Boolean(deleting)} onOpenChange={open => { if (!open) setDeleting(undefined) }}>
         <DialogContent aria-describedby={undefined}>
